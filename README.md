@@ -196,6 +196,13 @@ settings.
 
 Numpad works too (8 / 2 / 4 / 6 / 5). Your settings are saved between sessions.
 
+## Translations
+
+The menu can speak your language, and the translations are made by players: one file per
+language in [`translations/`](translations), picked in game under **Menu > Language**. Every
+release includes every language that's there. Want to add yours, or fix one? See
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Built the game's way
 
 worldsmith runs on the game's own script commands, the same ones its missions use. That's why
