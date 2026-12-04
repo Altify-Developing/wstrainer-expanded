@@ -1,0 +1,18 @@
+[package]
+name = "worldsmith-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+embed = []
+
+[dependencies]
+windows-sys.workspace = true
+
+[build-dependencies]
+toml = "0.9"

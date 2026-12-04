@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Tests that need the game exe or the data lists skip themselves: neither is ever in this repo.
+      # A broken translation file fails here with its name.
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worldsmith-dev-build
+          path: |
+            target/release/worldsmith.dll
+            target/release/worldsmith_core.dll
+          retention-days: 14

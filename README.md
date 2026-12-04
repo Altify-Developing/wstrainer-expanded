@@ -203,6 +203,21 @@ language in [`translations/`](translations), picked in game under **Menu > Langu
 release includes every language that's there. Want to add yours, or fix one? See
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Building
+
+The source is all here: Rust, Windows x64. You need [Rust](https://rustup.rs) (stable).
+
+```powershell
+cargo test --release
+cargo build --release
+```
+
+`target\release` then holds `worldsmith.dll` (the loader a launcher loads) and `worldsmith_core.dll`
+(the mod, hot-reloaded while the game runs: put a `worldsmith.dev` file holding the core's path
+beside the loader). The release is one DLL with the core and its data lists built in:
+`python tools\package.py --data <folder>`. Those lists (model names, vehicles, liveries, ...) are
+made from the game, so they are never in this repository.
+
 ## Built the game's way
 
 worldsmith runs on the game's own script commands, the same ones its missions use. That's why
@@ -215,6 +230,10 @@ stops that one thing, never the game.
 - [openrage](https://github.com/ragetools/openrage) (MIT): archive and script tools used for research.
 - The reverse-engineering community index and the native databases it lists.
 - Fonts in the images: [Lilita One](https://fonts.google.com/specimen/Lilita+One) and [Fredoka](https://fonts.google.com/specimen/Fredoka), SIL Open Font License.
+
+## License
+
+[GPL-3.0-or-later](LICENSE). Banner and logo art by Cavs ([assets/CREDITS.md](assets/CREDITS.md)).
 
 ---
 
