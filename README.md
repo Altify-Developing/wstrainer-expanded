@@ -1,5 +1,6 @@
 <p align="center">
-  <img src="images/banner.svg" alt="worldsmith" width="100%">
+  <img src="images/banner.png" alt="WorldSmith trainer" width="100%">
+  <br><sub>Banner and logo art by <b>Cavs</b></sub>
 </p>
 
 <p align="center">
@@ -11,6 +12,18 @@
 
 <h3 align="center">Press F8. It knows what you need.</h3>
 <p align="center">Not a cheat list: a menu that reads the room, built on the game's own commands.</p>
+
+---
+
+## New in this update
+
+- **Search the whole menu**: Tab (or the search bar on top) and type, e.g. "wanted". PgUp / PgDn jump 10 rows.
+- **No wallet limit**: cash on hand past the game's $20,000.
+- **Reputation pickers**: pick Jason & Lucia's relationship (Running on Empty to Hot Together) and the Criminal Profile (Psycho, Violent, Hardened, Professional). Held until you pick Natural.
+- **Bodyguards, upgraded**: 1, 2, 3 or 5 guards. Mandy & Vicki fight instead of running. No seat left? They take a car of their own and follow you.
+- **Car switches**: engine, lights, doors, hazards, a speedometer. Bring your car to you, autopilot to the waypoint, teleports take your car along.
+- **More**: fast run, see-through, free camera, hide HUD, swap Jason / Lucia, play as the nearest person, clear area, aggressive traffic, nuke the waypoint.
+- **New look**: the menu wears the new sunset theme (art by Cavs).
 
 ---
 
