@@ -28,7 +28,8 @@ env = dict(os.environ, WORLDSMITH_DATA=str(a.data.resolve()))
 def cargo(*args, **extra):
     subprocess.run(['cargo', 'build', '--release', '--target-dir', str(target), *args], cwd=ws, check=True, env=dict(env, **extra))
 
-cargo('-p', 'worldsmith-core', '--no-default-features', '--features', 'embed')
+features = 'embed'
+cargo('-p', 'worldsmith-core', '--no-default-features', '--features', features)
 core = target / 'release' / 'worldsmith_core.dll'
 cargo('-p', 'worldsmith', '--features', 'embed', WORLDSMITH_CORE=str(core))
 

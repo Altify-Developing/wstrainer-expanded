@@ -25,19 +25,19 @@ pub fn data_file(name: &str) -> Option<PathBuf> {
 }
 
 pub fn data_text(name: &str) -> Option<String> {
-    data_file(name).and_then(|p| std::fs::read_to_string(p).ok()).or_else(|| embedded(name).map(str::to_string))
+    data_file(name).and_then(|p| std::fs::read_to_string(p).ok()).or_else(|| embedded(name).and_then(|v| String::from_utf8(v).ok()))
 }
 
 #[cfg(feature = "embed")]
-fn embedded(name: &str) -> Option<&'static str> {
+fn embedded(name: &str) -> Option<Vec<u8>> {
     macro_rules! files {
-        ($($f:literal),*) => { match name { $($f => Some(include_str!(concat!(env!("WORLDSMITH_DATA"), "/", $f))),)* _ => None } };
+        ($($f:literal),*) => { match name { $($f => Some(include_bytes!(concat!(env!("WORLDSMITH_DATA"), "/", $f)).to_vec()),)* _ => None } };
     }
     files!("names.txt", "names2.txt", "vehicles.txt", "props.txt", "vehicle-names.txt", "property-names.tsv", "liveries.tsv", "unique-variants.tsv", "vehicle-presets.tsv", "ped-models.tsv", "weapon-models.txt")
 }
 
 #[cfg(not(feature = "embed"))]
-fn embedded(_: &str) -> Option<&'static str> {
+fn embedded(_: &str) -> Option<Vec<u8>> {
     None
 }
 
