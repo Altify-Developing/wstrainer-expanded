@@ -29,7 +29,7 @@ whenever you want.
 <img src="images/art-rep.svg" alt="Your reputation" width="100%">
 <h3>Your reputation, your call</h3>
 Set <b>Jason &amp; Lucia's relationship</b> to the max and keep it there, whatever the story does.
-Pick the <b>criminal tier</b> the law knows you by and lock it: no more drifting up or down.
+Pick your <b>criminal status</b>, the tier the law knows you by, and lock it: no more drifting up or down.
 </td>
 </tr>
 <tr>
@@ -101,7 +101,7 @@ its own overlay and matched to the game's own screen math, so the boxes sit exac
 | Section | What you get |
 |---|---|
 | **Player** | God mode · bulletproof · fireproof · explosion proof · no ragdoll · stagger proof · no fall damage · infinite ammo · no reload · explosive ammo · unlimited focus · infinite stamina · fast regen · armor vest · noclip with 4 fly speeds · first person · heal · give weapons · weapons anywhere · cash · fill the bank · Jason & Lucia relationship (max, keep max) · no clothes |
-| **Police** | Clear wanted level and heat · wanted +1 · never wanted · police ignore me · everyone ignores me · criminal tier (cycle, lock) |
+| **Police** | Clear wanted level and heat · wanted +1 · never wanted · police ignore me · everyone ignores me · criminal status (pick, lock) |
 | **Vehicles** | Spawn any of 327 vehicles (cars, bikes, planes, helicopters, boats) · get in · bring nearest · lock / unlock · remove spawned |
 | **My cars** | Make the car you're in yours · call any car from your garages · copy · remove · remove trackers |
 | **Car tuning** | Fix · flip upright · boost · refuel · infinite fuel · can't be damaged · auto-repair · always clean · make it filthy · nitrous · more power · paint · finish · unique looks · randomize · randomize maxed out |
