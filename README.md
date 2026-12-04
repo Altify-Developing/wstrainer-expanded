@@ -26,14 +26,20 @@ worldsmith makes it a switch: on foot and behind the wheel, and back to your nor
 whenever you want.
 </td>
 <td width="50%" valign="top">
+<img src="images/art-rep.svg" alt="Your reputation" width="100%">
+<h3>Your reputation, your call</h3>
+Set <b>Jason &amp; Lucia's relationship</b> to the max and keep it there, whatever the story does.
+Pick the <b>criminal tier</b> the law knows you by and lock it: no more drifting up or down.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 <img src="images/art-mine.svg" alt="Make any car yours" width="100%">
 <h3>Make any car yours. For real.</h3>
 Sit in any car and make it your <b>active car</b>: it gets your map marker, your old one goes
 back to the garage, and the game's own phone app treats it as yours. Call any car from any
 garage, with its exact look. Advanced trackers? Gone.
 </td>
-</tr>
-<tr>
 <td width="50%" valign="top">
 <img src="images/art-guards.svg" alt="Bodyguards that fight" width="100%">
 <h3>Bodyguards that fight</h3>
@@ -41,6 +47,8 @@ Five guards who follow you the way your partner does: they keep up, jump in your
 open fire on whoever comes for you. Pick from <b>2,715 people</b>, story characters included,
 or run a <b>Mandy &amp; Vicki</b> squad. Every guard gets a different gun and outfit.
 </td>
+</tr>
+<tr>
 <td width="50%" valign="top">
 <img src="images/art-aware.svg" alt="A menu that knows" width="100%">
 <h3>A menu that knows</h3>
@@ -48,8 +56,6 @@ Rows show up only when they make sense: <i>Fix car</i> when it's damaged, <i>Fli
 when it's on its roof, <i>Unlock</i> next to a locked car. With the menu closed, a prompt pops up
 when something needs you: <b>F6</b> does it, <b>F8</b> opens the menu right on it.
 </td>
-</tr>
-<tr>
 <td width="50%" valign="top">
 <img src="images/art-heat.svg" alt="Clear wanted and heat" width="100%">
 <h3>Clear wanted <i>and</i> heat</h3>
@@ -57,25 +63,19 @@ Other menus drop your stars and leave the rest. worldsmith clears what the polic
 crime records, <b>outfit heat</b> and <b>appearance heat</b>, the same way the game does after a
 mission reset. Want a reputation instead? Pick a criminal tier and lock it.
 </td>
+</tr>
+<tr>
 <td width="50%" valign="top">
 <img src="images/art-skip.svg" alt="Skip the hard part" width="100%">
 <h3>Skip the hard part</h3>
 Stuck on a stage? <b>Skip checkpoint</b> uses the game's own skip. Or let it skip for you when you
 fail. Skip cutscenes, and teleport straight to the mission objective.
 </td>
-</tr>
-<tr>
 <td width="50%" valign="top">
 <img src="images/art-esp.svg" alt="ESP" width="100%">
 <h3>ESP that lines up</h3>
 Boxes and labels on people, police, hostiles and vehicles, through walls, up to 400 m. Drawn on
 its own overlay and matched to the game's own screen math, so the boxes sit exactly on target.
-</td>
-<td width="50%" valign="top">
-<img src="images/art-filthy.svg" alt="Make it filthy" width="100%">
-<h3>Make it filthy (or spotless)</h3>
-Every dirt layer the game has (dirt, mud, interior grime, wet) plus random mud splats, all
-at once. Or flip on <i>Always clean</i> and never wash a car again.
 </td>
 </tr>
 </table>
