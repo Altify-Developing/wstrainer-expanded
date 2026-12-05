@@ -17,6 +17,8 @@
 
 ## New in this update
 
+- **First person hotkey**: flip the first person camera without the menu — **F5** (or **LB+RB** on a controller), both configurable in `settings.txt`.
+- **Simplified Chinese (简体中文)**: a full menu translation — pick it in Menu > Language. More languages welcome.
 - **Search the whole menu**: Tab (or the search bar on top) and type, e.g. "wanted". PgUp / PgDn jump 10 rows.
 - **No wallet limit**: cash on hand past the game's $20,000.
 - **Reputation pickers**: pick Jason & Lucia's relationship (Running on Empty to Hot Together) and the Criminal Profile (Psycho, Violent, Hardened, Professional). Held until you pick Natural.
