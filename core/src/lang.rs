@@ -54,6 +54,62 @@ pub fn set_code(code: &str) {
     CUR.store(LANGS.iter().position(|l| l.code.eq_ignore_ascii_case(code)).map_or(0, |k| k + 1), Ordering::Relaxed);
 }
 
+pub fn detect() -> &'static str {
+    let prefs = preferred_ui_languages();
+    let code = pick(&prefs, &LANGS.iter().map(|l| l.code).collect::<Vec<_>>());
+    crate::log!("language: {code} from the Windows display languages {prefs:?} (change it in Menu > Language)");
+    code
+}
+
+fn preferred_ui_languages() -> Vec<String> {
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let (mut n, mut len) = (0u32, 0u32);
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, std::ptr::null_mut(), &mut len) } == 0 || len == 0 || len > 4096 {
+        return Vec::new();
+    }
+    let mut buf = vec![0u16; len as usize];
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, buf.as_mut_ptr(), &mut len) } == 0 {
+        return Vec::new();
+    }
+    String::from_utf16_lossy(&buf).split('\0').filter(|s| !s.is_empty()).map(str::to_string).collect()
+}
+
+fn zh_simplified(tag: &str) -> Option<bool> {
+    let parts: Vec<&str> = tag.split('-').collect();
+    if parts[0] != "zh" {
+        return None;
+    }
+    let has = |s: &[&str]| parts.iter().any(|p| s.contains(p));
+    Some(has(&["hans"]) || !has(&["hant", "tw", "hk", "mo"]))
+}
+
+fn pick(prefs: &[String], codes: &[&'static str]) -> &'static str {
+    for p in prefs {
+        let p = p.trim().to_ascii_lowercase().replace('_', "-");
+        let base = p.split('-').next().unwrap_or("");
+        if base.is_empty() {
+            continue;
+        }
+        if let Some(c) = codes.iter().find(|c| c.eq_ignore_ascii_case(&p)) {
+            return c;
+        }
+        if base == "en" {
+            return "en";
+        }
+        let same = |c: &&&str| {
+            let c = c.to_ascii_lowercase();
+            match zh_simplified(&p) {
+                Some(s) => zh_simplified(&c) == Some(s),
+                None => c.split('-').next() == Some(base),
+            }
+        };
+        if let Some(c) = codes.iter().find(same) {
+            return c;
+        }
+    }
+    "en"
+}
+
 pub fn slider() -> (usize, usize) {
     (CUR.load(Ordering::Relaxed), LANGS.len() + 1)
 }
@@ -83,5 +139,27 @@ mod tests {
             assert_eq!(english(|| tr(k)), k);
             set_code("en");
         }
+    }
+
+    #[test]
+    fn picks_from_windows_languages() {
+        let codes = ["de", "pt-BR", "zh-CN"];
+        let p = |prefs: &[&str]| pick(&prefs.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &codes);
+        assert_eq!(p(&["zh-CN", "en-US"]), "zh-CN");
+        assert_eq!(p(&["zh-Hans-CN"]), "zh-CN");
+        assert_eq!(p(&["zh-SG"]), "zh-CN");
+        assert_eq!(p(&["zh"]), "zh-CN");
+        assert_eq!(p(&["ZH_cn"]), "zh-CN");
+        assert_eq!(p(&["en-US", "zh-CN"]), "en");
+        assert_eq!(p(&["en-GB", "de-DE"]), "en");
+        assert_eq!(p(&["zh-TW"]), "en");
+        assert_eq!(p(&["zh-Hant-HK", "de-AT"]), "de");
+        assert_eq!(p(&["zh-MO"]), "en");
+        assert_eq!(p(&["zh-Hans-TW"]), "zh-CN");
+        assert_eq!(p(&["de-CH"]), "de");
+        assert_eq!(p(&["pt-PT"]), "pt-BR");
+        assert_eq!(p(&["fr-FR", "ja-JP"]), "en");
+        assert_eq!(p(&[]), "en");
+        assert_eq!(p(&["", " ", "-"]), "en");
     }
 }

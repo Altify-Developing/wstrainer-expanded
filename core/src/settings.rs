@@ -9,7 +9,7 @@ static LAST: Mutex<String> = Mutex::new(String::new());
 fn current() -> String {
     let b = |f: &AtomicBool| u8::from(f.load(Ordering::Relaxed));
     format!(
-        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nfly_speed={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={:x}\nkey_act={:x}\nvignette={}\nlang={}\nkey_fp={:x}\npad_fp={:x}\n",
+        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nfly_speed={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={:x}\nkey_act={:x}\nvignette={}\nlang={}\nlang_chosen=1\nkey_fp={:x}\npad_fp={:x}\n",
         crate::toggles::bits(),
         crate::toggles::LEVEL[0].load(Ordering::Relaxed),
         crate::toggles::LEVEL[1].load(Ordering::Relaxed),
@@ -104,7 +104,9 @@ pub fn load(g: &Game) {
         crate::menu::KEY_OPEN.store(o, Ordering::Relaxed);
         crate::menu::KEY_ACT.store(a, Ordering::Relaxed);
     }
-    crate::lang::set_code(get("lang").unwrap_or("en"));
+    let saved = get("lang").filter(|c| get("lang_chosen") == Some("1") || !c.eq_ignore_ascii_case("en"));
+    let detected = saved.is_none();
+    crate::lang::set_code(saved.unwrap_or_else(|| crate::lang::detect()));
     if let Some(k) = get("key_fp").and_then(|v| u16::from_str_radix(v, 16).ok()).filter(|&v| v < 0xff) {
         crate::hotkey::KEY_FP.store(k, Ordering::Relaxed);
     }
@@ -123,7 +125,7 @@ pub fn load(g: &Game) {
             crate::wanted::set_never(g, ped, true);
         }
     }
-    *LAST.lock().unwrap() = current();
+    *LAST.lock().unwrap() = if detected { String::new() } else { current() };
     LOADED.store(true, Ordering::Relaxed);
     crate::log!("settings: restored ({} toggles on)", crate::toggles::bits().count_ones());
 }
