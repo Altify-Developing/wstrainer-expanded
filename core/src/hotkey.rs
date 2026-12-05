@@ -1,26 +1,10 @@
-//! A hotkey for the first person switch, so it can be flipped without opening the menu.
-//!
-//! Two values in `settings.txt` drive it:
-//!
-//! * `key_fp`  - keyboard virtual-key code, hex. `73` is F4 (the default), `0` turns it off.
-//! * `pad_fp`  - gamepad button mask, hex. Every button in the mask has to be held at the
-//!               same time, so a combination is just the bits added together. `0` turns it off.
-//!
-//! The mask uses the XInput button bits plus two bits of our own for the triggers:
-//!
-//! ```text
-//! 0001 dpad up      0002 dpad down    0004 dpad left    0008 dpad right
-//! 0010 start        0020 back         0040 L3           0080 R3
-//! 0100 LB           0200 RB           1000 A            2000 B
-//! 4000 X            8000 Y            10000 LT          20000 RT
-//! ```
-//!
-//! So `LB+RB` is `300` (the default), `LT+RT` is `30000`, `LB+A` is `1100`.
+
+#![allow(dead_code)]
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 
-pub static KEY_FP: AtomicU16 = AtomicU16::new(0x73);
+pub static KEY_FP: AtomicU16 = AtomicU16::new(0x74);
 pub static PAD_FP: AtomicU32 = AtomicU32::new(PAD_LB | PAD_RB);
 
 pub const PAD_DPAD_UP: u32 = 0x0001;
@@ -40,7 +24,6 @@ pub const PAD_Y: u32 = 0x8000;
 pub const PAD_LT: u32 = 0x1_0000;
 pub const PAD_RT: u32 = 0x2_0000;
 
-/// A trigger counts as pressed past this point, so resting a finger on it does nothing.
 const TRIGGER_ON: u8 = 60;
 
 #[repr(C)]
@@ -64,8 +47,6 @@ struct State {
 
 type GetState = unsafe extern "system" fn(u32, *mut State) -> u32;
 
-/// `XInputGetState` from whichever XInput the machine has, or `None` when there is none.
-/// Loaded by hand so the mod still starts on a box without a controller stack.
 fn xinput() -> Option<GetState> {
     static FOUND: OnceLock<Option<GetState>> = OnceLock::new();
     *FOUND.get_or_init(|| {
@@ -109,7 +90,6 @@ fn pad_held(mask: u32) -> bool {
     false
 }
 
-/// True while the keyboard key or the gamepad combination is held.
 pub fn down() -> bool {
     let key = KEY_FP.load(Ordering::Relaxed);
     if key != 0 && crate::pressed(key) {

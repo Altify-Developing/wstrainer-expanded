@@ -105,7 +105,6 @@ pub fn load(g: &Game) {
         crate::menu::KEY_ACT.store(a, Ordering::Relaxed);
     }
     crate::lang::set_code(get("lang").unwrap_or("en"));
-    // First person hotkey: any key up to 0xfe (0 turns it off), and a gamepad mask in hex.
     if let Some(k) = get("key_fp").and_then(|v| u16::from_str_radix(v, 16).ok()).filter(|&v| v < 0xff) {
         crate::hotkey::KEY_FP.store(k, Ordering::Relaxed);
     }

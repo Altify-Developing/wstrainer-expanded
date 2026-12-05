@@ -151,14 +151,12 @@ fn run() {
             player::tick(&g);
             settings::save();
         });
-        let dev = log::dev();
-        // First person hotkey: one keyboard key and/or a gamepad combination from settings.txt.
-        // Ignored while the menu is open, so rebinding keys with the menu does not flip the camera.
         let now_fp = guard("first person hotkey", || hotkey::down() && !menu::is_open());
         if now_fp && !fp {
             toggles::toggle(toggles::FIRST_PERSON);
         }
         fp = now_fp;
+        let dev = log::dev();
         let (n5, n11) = (dev && pressed(VK_F5), dev && pressed(VK_F11));
         if n11 && !f11 {
             if pressed(VK_CONTROL) { props::remove_last() } else { props::spawn(&g) }
