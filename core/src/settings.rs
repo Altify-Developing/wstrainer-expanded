@@ -9,7 +9,7 @@ static LAST: Mutex<String> = Mutex::new(String::new());
 fn current() -> String {
     let b = |f: &AtomicBool| u8::from(f.load(Ordering::Relaxed));
     format!(
-        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nfly_speed={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={:x}\nkey_act={:x}\nvignette={}\nlang={}\n",
+        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nfly_speed={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={:x}\nkey_act={:x}\nvignette={}\nlang={}\nkey_fp={:x}\npad_fp={:x}\n",
         crate::toggles::bits(),
         crate::toggles::LEVEL[0].load(Ordering::Relaxed),
         crate::toggles::LEVEL[1].load(Ordering::Relaxed),
@@ -26,6 +26,8 @@ fn current() -> String {
         crate::menu::KEY_ACT.load(Ordering::Relaxed),
         crate::toggles::VIGNETTE.load(Ordering::Relaxed),
         crate::lang::code(),
+        crate::hotkey::KEY_FP.load(Ordering::Relaxed),
+        crate::hotkey::PAD_FP.load(Ordering::Relaxed),
     ) + &reputation()
         + &crate::positions::to_settings()
         + &crate::people::saved_to_settings()
@@ -103,6 +105,13 @@ pub fn load(g: &Game) {
         crate::menu::KEY_ACT.store(a, Ordering::Relaxed);
     }
     crate::lang::set_code(get("lang").unwrap_or("en"));
+    // First person hotkey: any key up to 0xfe (0 turns it off), and a gamepad mask in hex.
+    if let Some(k) = get("key_fp").and_then(|v| u16::from_str_radix(v, 16).ok()).filter(|&v| v < 0xff) {
+        crate::hotkey::KEY_FP.store(k, Ordering::Relaxed);
+    }
+    if let Some(p) = get("pad_fp").and_then(|v| u32::from_str_radix(v, 16).ok()) {
+        crate::hotkey::PAD_FP.store(p, Ordering::Relaxed);
+    }
     crate::menu::CORNER.store(get("menu_corner").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) % 4, Ordering::Relaxed);
     if let Ok(ped) = crate::game::player_ped(g) {
         for (k, f, set) in [("god", &crate::player::GOD, crate::player::set_god as fn(&Game, u64, bool)), ("ammo", &crate::player::AMMO, crate::player::set_ammo), ("stamina", &crate::player::STAMINA, crate::player::set_stamina)] {
