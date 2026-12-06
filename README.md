@@ -142,8 +142,8 @@ they come along.
 
 <p align="center"><img src="images/install.svg" alt="Download, double-click Install.cmd, press F8" width="100%"></p>
 
-**1. Download.** Open **[Releases](../../releases/latest)** and, under *Assets*, click
-**`worldsmith.dll`** and **`Install.cmd`**. Both land in your **Downloads** folder, next to each other.
+**1. Download.** Open **[Releases](../../releases/latest)** and, under *Assets*, click the
+**`worldsmith-….zip`**. Right-click it › **Extract All**, then open the `worldsmith` folder inside.
 
 **2. Double-click `Install.cmd`.** It finds your launcher, creates the `mods` folder if it's missing,
 copies the mod in, and tells you where it went:
@@ -155,8 +155,8 @@ copies the mod in, and tells you where it went:
 
 **3. Start the game and press F8** (controller: **RB + D-pad left**). The menu opens at the top left.
 
-**Updating:** download the new release and run `Install.cmd` again. It replaces the old version and
-keeps your settings.
+**Updating:** download the new zip and run its `Install.cmd`. It replaces the old version and keeps
+your settings.
 
 <details>
 <summary><b>Rather do it by hand?</b></summary>
@@ -177,9 +177,9 @@ address bar). **No `mods` folder yet? Just create it.**
 CNF's build of Larp has **no mods folder**, so `Install.cmd` can't help there. A small loader puts
 the mod into the game each time you play instead.
 
-**1. Download into one folder.** From **[Releases](../../releases/latest)**, download
-**`worldsmith.dll`**, **`cnf-larp-inject.cmd`** and **`cnf-larp-inject.ps1`**. Put all three in a
-folder you keep (for example `Documents\worldsmith`). Keep them together.
+**1. Download and extract somewhere you keep.** From **[Releases](../../releases/latest)**, download
+the **`worldsmith-….zip`** and extract it (right-click › **Extract All**), for example into
+`Documents`. You get a `worldsmith` folder; keep its files together.
 
 **2. Double-click `cnf-larp-inject.cmd`.** A window opens and waits:
 
@@ -193,7 +193,7 @@ folder you keep (for example `Documents\worldsmith`). Keep them together.
 **Every time you play:** run `cnf-larp-inject.cmd` first, then start the game. It needs no admin
 rights and installs nothing; close its window once it says *loaded*.
 
-**Updating:** download the three files again over the old ones.
+**Updating:** extract the new zip over the old `worldsmith` folder.
 **Removing:** stop running `cnf-larp-inject.cmd` and delete the folder.
 
 ### Windows warnings and problems
@@ -208,12 +208,12 @@ rights and installs nothing; close its window once it says *loaded*.
 | What you see | What to do |
 |---|---|
 | F8 does nothing (A) | Make sure the DLL is in the `mods` folder of the launcher you actually start, then restart the game. |
-| F8 does nothing (CNF Larp) | Run `cnf-larp-inject.cmd` before the game, with the three files in one folder. Its window must say *loaded*. |
+| F8 does nothing (CNF Larp) | Run `cnf-larp-inject.cmd` before the game, from the extracted `worldsmith` folder. Its window must say *loaded*. |
 | The loader says *could not load* | Close the game, run `cnf-larp-inject.cmd` again, then start the game. |
 | `Install.cmd` says *no launcher folder found* | Start your launcher once and close it, then run `Install.cmd` again. On CNF Larp, use B instead. |
 | `Install.cmd` says *could not copy* | Close the game first: it keeps the DLL open while running. |
 | The menu stays off after a game update | worldsmith only runs on game versions it knows. Grab the newest release. |
-| You want it gone | A: download `Uninstall.cmd` from the release and double-click it. B: delete the folder. Your settings stay in `%LOCALAPPDATA%\worldsmith`; delete it too for a clean slate. |
+| You want it gone | A: double-click `Uninstall.cmd` (in the zip). B: delete the folder. Your settings stay in `%LOCALAPPDATA%\worldsmith`; delete it too for a clean slate. |
 
 </details>
 
