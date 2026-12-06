@@ -26,8 +26,8 @@ extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut core::ffi::c_
     if reason == DLL_PROCESS_ATTACH {
         let mut buf = [0u16; 1024];
         let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        let dir = PathBuf::from(String::from_utf16_lossy(&buf[..n])).parent().map(Path::to_path_buf).unwrap_or_default();
-        std::thread::spawn(move || run(dir));
+        let me = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+        std::thread::spawn(move || run(me));
     }
     1
 }
@@ -118,44 +118,34 @@ fn clean_old_install(dir: &Path) {
     }
 }
 
-/// Where the player's files live: the settings, the vehicle list, the log.
-///
-/// The dll is loaded by whatever mod loader the player has (Darner, Larp, the
-/// next one), and a loader's folder can change with an update. One folder under
-/// `%LOCALAPPDATA%` keeps a single set of settings for all of them, and keeps
-/// them when the dll is replaced. An install that already has a `worldsmith\`
-/// folder next to the dll is copied over on first run.
-///
-/// `WORLDSMITH_DATA_DIR` overrides the whole choice.
+fn writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".write-{}", std::process::id()));
+    let ok = std::fs::create_dir_all(dir).is_ok() && std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
 fn data_dir(dll_dir: &Path) -> PathBuf {
-    if let Some(dir) = std::env::var_os("WORLDSMITH_DATA_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir);
-        }
+    if dll_dir.join("worldsmith.dev").exists() {
+        return dll_dir.to_path_buf();
     }
-    let local = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .filter(|p| !p.as_os_str().is_empty());
-    let Some(local) = local else {
-        return dll_dir.join("worldsmith");
-    };
-    let home = local.join("worldsmith");
     let legacy = dll_dir.join("worldsmith");
-    if !home.exists() && legacy.is_dir() {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let home = env("WORLDSMITH_DATA_DIR")
+        .or_else(|| env("LOCALAPPDATA").map(|p| p.join("worldsmith")).filter(|p| writable(p)))
+        .or_else(|| env("USERPROFILE").map(|p| p.join(r"AppData\LocalLow\worldsmith")).filter(|p| writable(p)))
+        .unwrap_or_else(|| legacy.clone());
+    if home != legacy && legacy.is_dir() && !home.join("settings.txt").exists() {
         copy_tree(&legacy, &home);
     }
     home
 }
 
-/// Copies a folder once: a file that is already in `to` stays as it is.
 fn copy_tree(from: &Path, to: &Path) {
-    let Ok(entries) = std::fs::read_dir(from) else {
-        return;
-    };
+    let Ok(entries) = std::fs::read_dir(from) else { return };
     let _ = std::fs::create_dir_all(to);
-    for entry in entries.flatten() {
-        let src = entry.path();
-        let dst = to.join(entry.file_name());
+    for e in entries.flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
         if src.is_dir() {
             copy_tree(&src, &dst);
         } else if !dst.exists() {
@@ -164,12 +154,25 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-fn run(dll_dir: PathBuf) {
+fn first_in_process() -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let name: Vec<u16> = format!("Local\\worldsmith-loader-{}", std::process::id()).encode_utf16().chain([0]).collect();
+    let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    h.is_null() || unsafe { GetLastError() } != ERROR_ALREADY_EXISTS
+}
+
+fn run(me: PathBuf) {
+    let dll_dir = me.parent().map(Path::to_path_buf).unwrap_or_default();
+    let dir = data_dir(&dll_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    if !first_in_process() {
+        log(&dir, &format!("{} stays idle: another worldsmith already runs in this process", me.display()));
+        return;
+    }
     if EMBEDDED_CORE.is_some() {
         clean_old_install(&dll_dir);
     }
-    let dir = data_dir(&dll_dir);
-    let _ = std::fs::create_dir_all(&dir);
     let live = std::env::temp_dir().join("worldsmith-live");
     let _ = std::fs::create_dir_all(&live);
     if let Ok(old) = std::fs::read_dir(&live) {
@@ -253,19 +256,23 @@ mod tests {
     }
 
     #[test]
-    fn copy_tree_keeps_an_existing_file() {
-        let dir = std::env::temp_dir().join(format!("ws-copy-{}", std::process::id()));
-        let from = dir.join("from");
-        let to = dir.join("to");
-        std::fs::create_dir_all(from.join("sub")).unwrap();
-        std::fs::write(from.join("settings.txt"), "a").unwrap();
-        std::fs::write(from.join("sub").join("vehicles.txt"), "b").unwrap();
-        super::copy_tree(&from, &to);
-        assert_eq!(std::fs::read_to_string(to.join("settings.txt")).unwrap(), "a");
-        assert_eq!(std::fs::read_to_string(to.join("sub").join("vehicles.txt")).unwrap(), "b");
-        std::fs::write(from.join("settings.txt"), "changed").unwrap();
-        super::copy_tree(&from, &to);
-        assert_eq!(std::fs::read_to_string(to.join("settings.txt")).unwrap(), "a");
-        let _ = std::fs::remove_dir_all(&dir);
+    fn data_dir_migrates_once_and_keeps_dev() {
+        let root = std::env::temp_dir().join(format!("ws-data-{}", std::process::id()));
+        let (dll, home) = (root.join("mods"), root.join("home"));
+        std::fs::create_dir_all(dll.join("worldsmith").join("sub")).unwrap();
+        std::fs::write(dll.join("worldsmith").join("settings.txt"), "old").unwrap();
+        std::fs::write(dll.join("worldsmith").join("sub").join("p.txt"), "pos").unwrap();
+        unsafe { std::env::set_var("WORLDSMITH_DATA_DIR", &home) };
+        assert_eq!(super::data_dir(&dll), home);
+        assert_eq!(std::fs::read_to_string(home.join("settings.txt")).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(home.join("sub").join("p.txt")).unwrap(), "pos");
+        std::fs::write(home.join("settings.txt"), "new").unwrap();
+        std::fs::write(dll.join("worldsmith").join("settings.txt"), "changed").unwrap();
+        super::data_dir(&dll);
+        assert_eq!(std::fs::read_to_string(home.join("settings.txt")).unwrap(), "new");
+        std::fs::write(dll.join("worldsmith.dev"), "x").unwrap();
+        assert_eq!(super::data_dir(&dll), dll);
+        unsafe { std::env::remove_var("WORLDSMITH_DATA_DIR") };
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

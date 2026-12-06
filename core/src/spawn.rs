@@ -324,6 +324,10 @@ pub fn model_info(g: &Game, model: u32) -> Option<u64> {
     read::<u64>(read::<u64>(g.base + 0x76d_5c98)? + u64::from(model) * 8).filter(|&p| ptr_ok(p))
 }
 
+pub fn vehicle_class(g: &Game, model: u32) -> Option<u8> {
+    model_info(g, model).and_then(|mi| read::<u8>(mi + 0x3da)).map(|c| c & 0x1f)
+}
+
 pub fn model_by_hash(g: &Game, hash: u64) -> Option<u32> {
     let lookup: unsafe extern "system" fn(u64, *mut u32, u32) -> u64 = unsafe { std::mem::transmute(g.base + 0x000b_f810) };
     let mut out = 0x3f_ffffu32;

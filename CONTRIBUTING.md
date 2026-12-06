@@ -1,5 +1,7 @@
 # Contributing
 
+AI coding agents: read [`AGENTS.md`](AGENTS.md) first.
+
 ## Translating the menu
 
 The menu's text can be shown in any language, and the translations come from players. Each
@@ -28,8 +30,14 @@ under **Menu > Language**.
 
 5. Open a pull request with just your file.
 
-You don't have to translate everything at once: a line you delete or leave empty shows the
-English. Partial translations are welcome.
+Translate every line. The tests (`cargo test`, also run on every pull request) check that each
+language has every line of `en.toml` and list any that are missing. Not sure about a line? Ask in
+the pull request.
+
+**Translate the meaning, not the words.** Think about what the line does in the menu, then write
+what a player of your language would call it: the word your language's games and car magazines
+use, not a word-for-word copy. The same English word can need two different words: "Muscle" is a
+body slider, "Muscle cars" a vehicle group.
 
 ### Keep in mind
 
@@ -44,8 +52,10 @@ English. Partial translations are welcome.
 
 ### Update a language
 
-When the mod gets new or changed text, `en.toml` changes with it. Compare it with your file (any
-diff tool, or the pull request that changed it) and add or fix the lines. Lines whose English
+When the mod gets new or changed text, `en.toml` changes with it, and the same change adds the
+new lines to **every** language file (so no language falls behind). Native speakers are welcome to
+improve those lines: compare with `en.toml` (any diff tool, or the pull request that changed it)
+and fix them. Lines whose English
 changed or went away are simply not used anymore; they do no harm, but you can delete them.
 
 ### Rules

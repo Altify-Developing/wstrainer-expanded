@@ -388,8 +388,21 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
+const VEHICLE_CLASSES: [(u8, &str); 26] = [
+    (0, "Compacts"), (1, "Sedans"), (3, "Coupes"), (6, "Sports"), (5, "Sports classics"), (7, "Super"),
+    (4, "Muscle cars"), (2, "SUVs"), (29, "Pickups"), (12, "Vans"), (9, "Off-road"), (8, "Motorcycles"),
+    (13, "Cycles"), (14, "Boats"), (15, "Helicopters"), (16, "Planes"), (18, "Emergency"), (19, "Military"),
+    (27, "Armored"), (26, "Weaponized"), (17, "Service"), (20, "Commercial"), (10, "Industrial"),
+    (28, "Industrial"), (11, "Utility"), (21, "Trains"),
+];
+
+fn class_rank(group: &str) -> usize {
+    VEHICLE_CLASSES.iter().position(|c| c.1 == group).unwrap_or(if group == "Other" { VEHICLE_CLASSES.len() } else { usize::MAX })
+}
+
 fn load(file: &str, kind: Kind, keep: impl Fn(&str, f32) -> bool) -> Vec<Entry> {
     let text = crate::props::data_text(file).unwrap_or_default();
+    let g = if kind == Kind::Vehicle { crate::locate::find_game() } else { None };
     let mut v: Vec<Entry> = text
         .lines()
         .filter_map(|l| {
@@ -400,14 +413,25 @@ fn load(file: &str, kind: Kind, keep: impl Fn(&str, f32) -> bool) -> Vec<Entry> 
             if !keep(n, size) {
                 return None;
             }
-            let path = match kind {
-                Kind::Vehicle => vec![n.chars().next()?.to_ascii_uppercase().to_string(), n.to_string()],
+            let hash = u64::from_str_radix(h, 16).ok()?;
+            let path: Vec<String> = match kind {
+                Kind::Vehicle if n.contains('|') => n.split('|').filter(|p| !p.is_empty()).map(str::to_string).collect(),
+                Kind::Vehicle => {
+                    let c = g.as_ref().and_then(|g| crate::spawn::model_by_hash(g, hash).and_then(|m| crate::spawn::vehicle_class(g, m)));
+                    let group = VEHICLE_CLASSES.iter().find(|v| Some(v.0) == c).map_or("Other", |v| v.1);
+                    vec![group.to_string(), n.to_string()]
+                }
                 _ => n.split('_').map(str::to_string).collect(),
             };
-            Some(Entry { name: n.to_string(), hash: u64::from_str_radix(h, 16).ok()?, size, path })
+            let name = if kind == Kind::Vehicle { path.last()?.clone() } else { n.to_string() };
+            Some(Entry { name, hash, size, path })
         })
         .collect();
-    v.sort_by(|a, b| a.name.cmp(&b.name));
+    if kind == Kind::Vehicle {
+        v.sort_by(|a, b| (class_rank(&a.path[0]), &a.path).cmp(&(class_rank(&b.path[0]), &b.path)));
+    } else {
+        v.sort_by(|a, b| a.name.cmp(&b.name));
+    }
     v.dedup_by(|a, b| a.hash == b.hash);
     v
 }
@@ -509,7 +533,10 @@ fn rebuild(m: &mut Menu) {
 
 fn row_label(m: &Menu, r: &Row) -> String {
     match r {
-        Row::Group(t, n) => format!("{t}  \u{25b8}  ({n})"),
+        Row::Group(t, n) => {
+            let t: &str = match VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other"]).find(|&c| c == t) { Some(c) => tr(c), None => t };
+            format!("{t}  \u{25b8}  ({n})")
+        }
         Row::Leaf(i) => m.at.and_then(|k| m.cats[k as usize].get(*i)).map_or(String::new(), |e| {
             if m.at == Some(Kind::Vehicle) && crate::spawn::has_unique_variants(e.hash) { format!("{}  +", e.name) } else { e.name.clone() }
         }),
@@ -2558,6 +2585,7 @@ mod tests {
         v.extend(SECTIONS.iter().flat_map(|s| [s.0, s.1]));
         v.extend(ROOT.iter().copied().filter(|r| !["Jason", "Lucia"].contains(r)));
         v.extend(toggles::NAMES);
+        v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other"]));
         v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS));
         v.extend(TIMES.iter().map(|t| t.1).chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
         v.extend(toggles::WEATHERS.iter().map(|w| w.0).chain(toggles::VIGNETTES.iter().map(|w| w.0)).chain(toggles::FLY.iter().map(|w| w.0)).chain(esp::MODES.iter().map(|m| m.0)));
@@ -2595,6 +2623,34 @@ mod tests {
         keys
     }
 
+    fn translations_dir() -> std::path::PathBuf {
+        std::env::var_os("WORLDSMITH_TRANSLATIONS").map(std::path::PathBuf::from).unwrap_or_else(|| {
+            let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            [core.join("../translations"), core.join("../../worldsmith-public/translations")].into_iter().find(|d| d.is_dir()).unwrap_or_else(|| core.join("../translations"))
+        })
+    }
+
+    #[test]
+    fn every_language_has_every_string() {
+        let keys = english_keys();
+        let mut missing = Vec::new();
+        for e in std::fs::read_dir(translations_dir()).into_iter().flatten().flatten() {
+            let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            if !name.ends_with(".toml") || name == "en.toml" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let have: std::collections::BTreeSet<&str> = text.lines().filter(|l| l.starts_with('"') && !l.trim_end().ends_with("= \"\"")).filter_map(|l| l[1..].split('"').next()).collect();
+            let gone: Vec<&str> = keys.iter().map(String::as_str).filter(|k| !k.contains('"') && !have.contains(k)).collect();
+            if !gone.is_empty() {
+                missing.push(format!("{name}: {} missing: {gone:?}", gone.len()));
+            }
+        }
+        assert!(missing.is_empty(), "translate every new string into every language:
+{}", missing.join("
+"));
+    }
+
     #[test]
     fn en_toml() {
         let keys = english_keys();
@@ -2620,12 +2676,7 @@ mod tests {
         for k in &keys {
             out += &format!("{} = {}\n", q(k), q(k));
         }
-        let dir = std::env::var_os("WORLDSMITH_TRANSLATIONS")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-                [core.join("../translations"), core.join("../../worldsmith-public/translations")].into_iter().find(|d| d.is_dir()).unwrap_or_else(|| core.join("../translations"))
-            });
+        let dir = translations_dir();
         let path = dir.join("en.toml");
         if std::fs::read_to_string(&path).ok().as_deref() != Some(out.as_str()) {
             std::fs::create_dir_all(&dir).unwrap();

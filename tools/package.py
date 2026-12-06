@@ -41,12 +41,17 @@ d.mkdir(parents=True)
 shutil.copy(target / 'release' / 'worldsmith.dll', d / 'worldsmith.dll')
 (d / 'README.txt').write_text('''worldsmith (experimental) - in-game trainer menu
 
-Easiest: double-click Install.cmd (finds Darner and VIctory launchers, creates the mods folder,
-copies the DLL; run it again to update). Uninstall.cmd removes it.
+Easiest: double-click Install.cmd. It finds Darner (in every place it keeps its home), VIctory and
+its forks, and Larp, creates the mods folder and copies the DLL; run it again to update.
+Uninstall.cmd removes it.
 
-By hand (Darner): copy worldsmith.dll into %LOCALAPPDATA%\\darner\\mods\\ (create the mods folder if it
-is not there) and start the game. That one file is the whole mod. It makes a "worldsmith" folder next
-to itself for its settings, saved positions and a small error log.
+A launcher with no mods folder (the CNF build of Larp): keep this folder, double-click cnf-larp-inject.cmd,
+then start the game as usual (series-x.cmd). It waits for larp.exe and loads worldsmith.dll from
+here into it; run it before each game start. Another launcher's exe: cnf-larp-inject.cmd <exe name>.
+
+By hand: copy worldsmith.dll into your launcher's mods folder (Darner: %LOCALAPPDATA%\\darner\\mods\\;
+create the folder if it is not there) and start the game. That one file is the whole mod. Settings,
+saved positions and a small error log are kept in %LOCALAPPDATA%\\worldsmith, one set for every launcher.
 
 F8 opens the menu. Arrows or numpad: up/down move, right or Enter open/run, left or Backspace back,
 PgUp/PgDn jump 10 rows, Home/End go to the top/bottom. Rows with a value (speeds, counts, levels,
@@ -101,7 +106,7 @@ Experimental: back up your saves first (Darner F1 > PAGE > TOOLS > EXPORT SAVE).
 It checks the game's version and stays off if it does not match.
 ''')
 CRLF = '\r\n'
-for src, dst in (('install.cmd', 'Install.cmd'), ('uninstall.cmd', 'Uninstall.cmd')):
+for src, dst in (('install.cmd', 'Install.cmd'), ('uninstall.cmd', 'Uninstall.cmd'), ('cnf-larp-inject.cmd', 'cnf-larp-inject.cmd'), ('cnf-larp-inject.ps1', 'cnf-larp-inject.ps1')):
     lines = (ws / 'tools' / src).read_text(encoding='utf-8').splitlines()
     (d / dst).write_bytes((CRLF.join(lines) + CRLF).encode('ascii'))
 zip_path = shutil.make_archive(str(out / name), 'zip', d)
