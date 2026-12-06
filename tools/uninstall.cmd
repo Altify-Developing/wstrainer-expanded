@@ -8,7 +8,7 @@ set "FOUND=0"
 if defined DARNER_HOME call :mods "%DARNER_HOME%"
 call :mods "%LOCALAPPDATA%\darner"
 call :mods "%USERPROFILE%\AppData\LocalLow\darner"
-call :mods "%LOCALAPPDATA%\victory"
+for /d %%F in ("%LOCALAPPDATA%\*victory") do call :mods "%%~fF"
 if exist "%LOCALAPPDATA%\victory-side\" for /d %%F in ("%LOCALAPPDATA%\victory-side\*") do call :mods "%%~fF\victory"
 call :mods "%LOCALAPPDATA%\larp"
 if "!FOUND!"=="0" echo   worldsmith is not installed.

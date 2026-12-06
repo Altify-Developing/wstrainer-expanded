@@ -1,3 +1,4 @@
+# worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 """Build the one-DLL release: the core with its data lists built in (feature `embed`), then the
 loader carrying that core.
 

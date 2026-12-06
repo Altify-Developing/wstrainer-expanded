@@ -1,3 +1,4 @@
+// worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
 use crate::locate::Game;
 use std::sync::Mutex;
@@ -9,7 +10,7 @@ static LAST: Mutex<String> = Mutex::new(String::new());
 fn current() -> String {
     let b = |f: &AtomicBool| u8::from(f.load(Ordering::Relaxed));
     format!(
-        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nfly_speed={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={:x}\nkey_act={:x}\nvignette={}\nlang={}\nlang_chosen=1\nkey_fp={:x}\npad_fp={:x}\n",
+        "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nfly_speed={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={:x}\nkey_act={:x}\nvignette={}\nlang={}\nlang_chosen=1\nkey_fp={:x}\npad_first_person={:x}\n",
         crate::toggles::bits(),
         crate::toggles::LEVEL[0].load(Ordering::Relaxed),
         crate::toggles::LEVEL[1].load(Ordering::Relaxed),
@@ -110,7 +111,7 @@ pub fn load(g: &Game) {
     if let Some(k) = get("key_fp").and_then(|v| u16::from_str_radix(v, 16).ok()).filter(|&v| v < 0xff) {
         crate::hotkey::KEY_FP.store(k, Ordering::Relaxed);
     }
-    if let Some(p) = get("pad_fp").and_then(|v| u32::from_str_radix(v, 16).ok()) {
+    if let Some(p) = get("pad_first_person").and_then(|v| u32::from_str_radix(v, 16).ok()).filter(|p| crate::hotkey::PAD_CHOICES.iter().any(|c| c.0 == *p)) {
         crate::hotkey::PAD_FP.store(p, Ordering::Relaxed);
     }
     crate::menu::CORNER.store(get("menu_corner").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) % 4, Ordering::Relaxed);

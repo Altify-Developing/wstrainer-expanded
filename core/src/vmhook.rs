@@ -1,3 +1,4 @@
+// worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
 use crate::locate::Game;
 use crate::log;
@@ -79,7 +80,7 @@ extern "system" fn on_call(obj: u64, vtable: u64) {
     IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
 }
 
-fn alloc_near(target: u64) -> Option<u64> {
+pub(crate) fn alloc_near(target: u64) -> Option<u64> {
     let start = target & !0xffff;
     for k in 1..16_000u64 {
         let at = start.checked_sub(k * 0x1_0000)?;

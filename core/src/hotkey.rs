@@ -1,3 +1,4 @@
+// worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
 #![allow(dead_code)]
 
@@ -5,7 +6,33 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 
 pub static KEY_FP: AtomicU16 = AtomicU16::new(0x74);
-pub static PAD_FP: AtomicU32 = AtomicU32::new(PAD_LB | PAD_RB);
+pub static PAD_FP: AtomicU32 = AtomicU32::new(PAD_RB | PAD_DPAD_DOWN);
+
+pub const PAD_CHOICES: [(u32, &str, &str); 6] = [
+    (0, "Off", ""),
+    (PAD_LB | PAD_DPAD_DOWN, "LB", "D-pad down"),
+    (PAD_RB | PAD_DPAD_DOWN, "RB", "D-pad down"),
+    (PAD_L3 | PAD_DPAD_DOWN, "L3", "D-pad down"),
+    (PAD_R3 | PAD_DPAD_DOWN, "R3", "D-pad down"),
+    (PAD_LB | PAD_RB, "LB", "RB"),
+];
+
+pub fn pad_choice() -> usize {
+    let m = PAD_FP.load(Ordering::Relaxed);
+    PAD_CHOICES.iter().position(|c| c.0 == m).unwrap_or(0)
+}
+
+pub fn step_pad(fwd: bool) -> String {
+    let n = PAD_CHOICES.len();
+    let k = (pad_choice() + if fwd { 1 } else { n - 1 }) % n;
+    PAD_FP.store(PAD_CHOICES[k].0, Ordering::Relaxed);
+    pad_label(k)
+}
+
+pub fn pad_label(k: usize) -> String {
+    let (_, a, b) = PAD_CHOICES[k];
+    if b.is_empty() { crate::lang::tr(a).to_string() } else { format!("{a} + {}", crate::lang::tr(b)) }
+}
 
 pub const PAD_DPAD_UP: u32 = 0x0001;
 pub const PAD_DPAD_DOWN: u32 = 0x0002;
@@ -67,10 +94,12 @@ fn xinput() -> Option<GetState> {
 }
 
 fn pad_held(mask: u32) -> bool {
-    if mask == 0 {
-        return false;
-    }
-    let Some(get) = xinput() else { return false };
+    mask != 0 && pad_buttons() & mask == mask
+}
+
+pub fn pad_buttons() -> u32 {
+    let Some(get) = xinput() else { return 0 };
+    let mut all = 0;
     for slot in 0..4 {
         let mut st = State::default();
         if unsafe { get(slot, &mut st) } != 0 {
@@ -83,17 +112,15 @@ fn pad_held(mask: u32) -> bool {
         if st.gamepad.right_trigger > TRIGGER_ON {
             down |= PAD_RT;
         }
-        if down & mask == mask {
-            return true;
-        }
+        all |= down;
     }
-    false
+    all
 }
 
 pub fn down() -> bool {
     let key = KEY_FP.load(Ordering::Relaxed);
-    if key != 0 && crate::pressed(key) {
+    if key != 0 && !crate::menu::is_open() && crate::pressed(key) {
         return true;
     }
-    pad_held(PAD_FP.load(Ordering::Relaxed))
+    !crate::padmenu::active() && pad_held(PAD_FP.load(Ordering::Relaxed))
 }

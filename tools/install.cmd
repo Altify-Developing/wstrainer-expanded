@@ -1,6 +1,6 @@
 @echo off
 rem worldsmith installer: copies worldsmith.dll into the mods folder of every launcher it finds
-rem (Darner in each place it keeps its home, VIctory and its side-by-side forks, Larp), creating the
+rem (Darner in each place it keeps its home, VIctory and its forks incl. ReVictory, Larp), creating the
 rem mods folder when it is missing. Safe to run again to update. Settings live in one place for every
 rem launcher (%LOCALAPPDATA%\worldsmith). Nothing else on the PC is changed.
 setlocal enabledelayedexpansion
@@ -26,7 +26,8 @@ rem written) %USERPROFILE%\AppData\LocalLow\darner.
 if defined DARNER_HOME if /i not "%DARNER_HOME%"=="%LOCALAPPDATA%\darner" call :mods "%DARNER_HOME%" "Darner (DARNER_HOME)"
 call :mods "%LOCALAPPDATA%\darner" "Darner"
 call :mods "%USERPROFILE%\AppData\LocalLow\darner" "Darner (LocalLow)"
-call :mods "%LOCALAPPDATA%\victory" "VIctory"
+rem VIctory and the forks that keep their home under another name ending in "victory" (ReVictory: revictory).
+for /d %%F in ("%LOCALAPPDATA%\*victory") do call :mods "%%~fF" "%%~nxF"
 if exist "%LOCALAPPDATA%\victory-side\" for /d %%F in ("%LOCALAPPDATA%\victory-side\*") do call :mods "%%~fF\victory" "VIctory fork %%~nxF"
 call :mods "%LOCALAPPDATA%\larp" "Larp"
 

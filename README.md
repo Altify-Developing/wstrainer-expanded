@@ -5,7 +5,7 @@
 
 <p align="center">
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/worldsmithh/WorldSmithTrainerVI?label=DOWNLOAD&style=for-the-badge&color=e5533d" alt="Download"></a>
-  <img src="https://img.shields.io/badge/WORKS%20WITH-DARNER%20%C2%B7%20EVERY%20VICTORY%20FORK-17a398?style=for-the-badge" alt="Darner and every VIctory fork">
+  <img src="https://img.shields.io/badge/WORKS%20WITH-DARNER%20%C2%B7%20LARP%20%C2%B7%20CNF%20LARP%20%C2%B7%20EVERY%20VICTORY%20FORK-17a398?style=for-the-badge" alt="Darner, Larp, CNF Larp and every VIctory fork">
   <img src="https://img.shields.io/badge/MENU-F8-f2b134?style=for-the-badge&labelColor=16130f" alt="F8">
   <img src="https://img.shields.io/badge/ONE-DLL-3d7be5?style=for-the-badge" alt="One DLL">
 </p>
@@ -125,35 +125,41 @@ its own overlay and matched to the game's own screen math, so the boxes sit exac
 
 </details>
 
-## Install in 3 steps
+## Install
+
+Before you start, **back up your saves** (in Darner: F1 › PAGE › TOOLS › EXPORT SAVE).
+
+**Which launcher do you start the game with?** Find your row, then follow only that section.
+
+| Your launcher | How you start the game | Install with |
+|---|---|---|
+| **Darner** | `darner.exe` | [A. `Install.cmd`](#a-darner-victory-and-its-forks-larp-installcmd) |
+| **VIctory**, VIctory-NVIDIA, ReVictory and the launchers built on them | `victory.exe` | [A. `Install.cmd`](#a-darner-victory-and-its-forks-larp-installcmd) |
+| **Larp** | `larp.exe`, installed by its own installer | [A. `Install.cmd`](#a-darner-victory-and-its-forks-larp-installcmd) |
+| **CNF Larp** (CNF's build of Larp) | `series-x.cmd` | [B. The CNF Larp loader](#b-cnf-larp-the-loader) |
+
+Your settings, saved positions and saved people are shared by every launcher: switch launchers and
+they come along.
+
+### A. Darner, VIctory and its forks, Larp: `Install.cmd`
 
 <p align="center"><img src="images/install.svg" alt="Download, double-click Install.cmd, press F8" width="100%"></p>
 
-Works with **Darner** and **every VIctory fork** (VIctory, VIctory-NVIDIA and the launchers built on
-them). Before you start, **back up your saves** (in Darner: F1 › PAGE › TOOLS › EXPORT SAVE).
+**1. Download.** Open **[Releases](../../releases/latest)** and, under *Assets*, click
+**`worldsmith.dll`** and **`Install.cmd`**. Both land in your **Downloads** folder, next to each other.
 
-### 1. Download
-
-Open **[Releases](../../releases/latest)** and, under *Assets*, click **`worldsmith.dll`** and
-**`Install.cmd`**. Both land in your **Downloads** folder, next to each other. That's all you need.
-
-### 2. Double-click `Install.cmd`
-
-It finds your launcher, creates the `mods` folder if it's missing, copies the mod in, and tells you
-where it went:
+**2. Double-click `Install.cmd`.** It finds your launcher, creates the `mods` folder if it's missing,
+copies the mod in, and tells you where it went:
 
 ```
   [OK] Installed for darner:  C:\Users\you\AppData\Local\darner\mods\worldsmith.dll
   Done. Start the game and press F8 to open the menu.
 ```
 
-> **Windows says "Windows protected your PC"?** That's the normal warning for any downloaded
-> script. Click **More info** › **Run anyway**. `Install.cmd` is a short text file: right-click ›
-> **Edit** to read every line before you run it.
+**3. Start the game and press F8** (controller: **RB + D-pad left**). The menu opens at the top left.
 
-### 3. Start the game and press **F8**
-
-The menu opens at the top left. That's it.
+**Updating:** download the new release and run `Install.cmd` again. It replaces the old version and
+keeps your settings.
 
 <details>
 <summary><b>Rather do it by hand?</b></summary>
@@ -164,27 +170,55 @@ address bar). **No `mods` folder yet? Just create it.**
 | Launcher | Folder |
 |---|---|
 | Darner | `%LOCALAPPDATA%\darner\mods\` |
-| VIctory and its forks | `%LOCALAPPDATA%\victory\mods\` |
+| VIctory and its forks | `%LOCALAPPDATA%\victory\mods\` (ReVictory: `%LOCALAPPDATA%\revictory\mods\`) |
+| Larp | `%LOCALAPPDATA%\larp\mods\` |
 
 </details>
+
+### B. CNF Larp: the loader
+
+CNF's build of Larp has **no mods folder**, so `Install.cmd` can't help there. A small loader puts
+the mod into the game each time you play instead.
+
+**1. Download into one folder.** From **[Releases](../../releases/latest)**, download
+**`worldsmith.dll`**, **`cnf-larp-inject.cmd`** and **`cnf-larp-inject.ps1`**. Put all three in a
+folder you keep (for example `Documents\worldsmith`). Keep them together.
+
+**2. Double-click `cnf-larp-inject.cmd`.** A window opens and waits:
+
+```
+  worldsmith: waiting for larp.exe (start the game now; Ctrl+C to cancel)
+```
+
+**3. Start the game as usual** (`series-x.cmd`). The window says
+`worldsmith: loaded into larp.exe`. Press **F8** in game (controller: **RB + D-pad left**).
+
+**Every time you play:** run `cnf-larp-inject.cmd` first, then start the game. It needs no admin
+rights and installs nothing; close its window once it says *loaded*.
+
+**Updating:** download the three files again over the old ones.
+**Removing:** stop running `cnf-larp-inject.cmd` and delete the folder.
+
+### Windows warnings and problems
+
+> **Windows says "Windows protected your PC"?** That's the normal warning for any downloaded
+> script. Click **More info** › **Run anyway**. `Install.cmd`, `cnf-larp-inject.cmd` and
+> `cnf-larp-inject.ps1` are short text files: right-click › **Edit** to read every line first.
 
 <details>
 <summary><b>Something not working?</b></summary>
 
 | What you see | What to do |
 |---|---|
-| F8 does nothing | Make sure the DLL is in the `mods` folder of the launcher you actually start, then restart the game. |
-| `Install.cmd` says *no launcher folder found* | Start your launcher once and close it, then run `Install.cmd` again. |
+| F8 does nothing (A) | Make sure the DLL is in the `mods` folder of the launcher you actually start, then restart the game. |
+| F8 does nothing (CNF Larp) | Run `cnf-larp-inject.cmd` before the game, with the three files in one folder. Its window must say *loaded*. |
+| The loader says *could not load* | Close the game, run `cnf-larp-inject.cmd` again, then start the game. |
+| `Install.cmd` says *no launcher folder found* | Start your launcher once and close it, then run `Install.cmd` again. On CNF Larp, use B instead. |
 | `Install.cmd` says *could not copy* | Close the game first: it keeps the DLL open while running. |
 | The menu stays off after a game update | worldsmith only runs on game versions it knows. Grab the newest release. |
-| You want it gone | Download `Uninstall.cmd` from the release and double-click it. Your settings stay in the `worldsmith` folder; delete it too for a clean slate. |
+| You want it gone | A: download `Uninstall.cmd` from the release and double-click it. B: delete the folder. Your settings stay in `%LOCALAPPDATA%\worldsmith`; delete it too for a clean slate. |
 
 </details>
-
-### Updating
-
-Download the new release and run `Install.cmd` again. It replaces the old version and keeps your
-settings.
 
 ## Keys
 
@@ -197,6 +231,22 @@ settings.
 | **F6** | do what the prompt suggests |
 
 Numpad works too (8 / 2 / 4 / 6 / 5). Your settings are saved between sessions.
+
+**On a controller** the whole menu works too:
+
+| Button | |
+|---|---|
+| **RB + D-pad left** | open / close the menu (the controller drives it) |
+| **D-pad ↑ ↓** | move (hold to scroll) |
+| **D-pad → / A** | open, run, switch |
+| **D-pad ←** | back, or less on a slider |
+| **B** | back (closes on the first page) |
+| **Y** | search |
+| **RB + D-pad down** | first person (not while the controller drives the menu; Menu › Keys: pick another or Off) |
+
+While the controller drives the menu, the game ignores those buttons (no phone, no jumping) and
+your character stands still; the right stick still looks around. A menu opened with F8 leaves the
+controller to the game.
 
 ## Translations
 
@@ -236,6 +286,7 @@ stops that one thing, never the game.
 ## License
 
 [GPL-3.0-or-later](LICENSE). Banner and logo art by Cavs ([assets/CREDITS.md](assets/CREDITS.md)).
+Reusing, porting or re-implementing anything from here (code or method)? Credit **"worldsmith by worldsmithh"**: see [NOTICE.md](NOTICE.md).
 
 ---
 

@@ -1,3 +1,4 @@
+// worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
 use crate::game::{player_ped, world_position};
 use crate::lang::tr;
@@ -261,7 +262,7 @@ const SECTIONS: [(&str, &str, &[usize]); 25] = [
     ("Traffic", "Remove people, remove traffic, aggressive, kill near, clear area", &[TOGGLE + 5, TOGGLE + 6, TOGGLE + 34, 73, 75]),
     ("Spawn", "Props and buildings", &[0, 1]),
     ("Money", "Cash, bank, wallet & bank status, no wallet limit, empty the bank", &[85, 13, TOGGLE + 30, 35, 86]),
-    ("Keys", "Rebind the menu keys", &[92, 93]),
+    ("Keys", "Rebind the menu keys", &[92, 93, 99]),
 ];
 
 fn parent(k: usize) -> Option<usize> {
@@ -294,7 +295,7 @@ fn var_group(v: &(String, u32, bool)) -> &'static str {
     }
 }
 
-const ROOT: [&str; 99] = [
+const ROOT: [&str; 100] = [
     "Props", "Buildings", "Spawn a vehicle", "Bring nearest vehicle", "Remove last spawn", "50 m forward", "20 m up", "Saved positions", "(retired: Go to saved position)", "To map waypoint", "Get in last spawned vehicle", "Remove spawned vehicles", "Dirt colour", "Give cash (fill wallet)", "Paint (next colour)", "Paint finish (next)", "Respawn as next variant", "Respawn with next upgrade", "Unique look (next)", "Randomize looks", "Copy an owned car to a free garage", "Remove an owned car", "Make this vehicle mine", "Clear wanted level and heat", "Wanted level +1", "Never wanted",
     "Invincible (god mode)", "Infinite ammo", "Infinite stamina", "Heal", "Fix vehicle", "Time of day",
     "Remove tracker", "Max out upgrades", "Call a vehicle from a garage", "Fill the bank",
@@ -317,7 +318,7 @@ const ROOT: [&str; 99] = [
     "Put your clothes back on",
     "Unload worldsmith", "Open the menu", "Act on a prompt",
     "Weight", "Muscle", "Body type", "Apply body shape",
-    "Language",
+    "Language", "First person on controller",
 ];
 
 const QUICK_PICKS: [(&str, u64); 11] = [
@@ -581,6 +582,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             94..=96 => crate::body::label(*i - 94),
             92 => format!("{}: {}", tr(ROOT[92]), key_name(KEY_OPEN.load(Ordering::Relaxed))),
             93 => format!("{}: {}", tr(ROOT[93]), key_name(KEY_ACT.load(Ordering::Relaxed))),
+            99 => format!("{}: {}", tr(ROOT[99]), crate::hotkey::pad_label(crate::hotkey::pad_choice())),
             85 => match crate::wallet::BALANCES.lock().unwrap().as_str() {
                 "" => format!("{}: {}", tr(ROOT[85]), tr("reading...")),
                 b => format!("{}: {b}", tr(ROOT[85])),
@@ -758,6 +760,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         }
         92 => format!("open the menu: {}", key_name(next_key(&KEY_OPEN, &KEY_ACT))),
         93 => format!("act on a prompt: {}", key_name(next_key(&KEY_ACT, &KEY_OPEN))),
+        99 => format!("{}: {}", tr(ROOT[99]), crate::hotkey::step_pad(true)),
         89 => (0..crate::people::SAVED_COUNT).map(crate::people::saved_label).collect::<Vec<_>>().join(" | "),
         67 => crate::car::engine(),
         68 => crate::car::lights(),
@@ -1022,6 +1025,7 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         94..=96 => Some(crate::body::slider(i - 94)),
         42 => at(CORNER.load(Ordering::Relaxed), CORNERS.len()),
         98 => Some((Some(crate::lang::slider().0), crate::lang::slider().1)),
+        99 => at(crate::hotkey::pad_choice(), crate::hotkey::PAD_CHOICES.len()),
         52 => at(HERE.lock().unwrap().crime, 7),
         31 => at1(TIME.load(Ordering::Relaxed), TIMES.len()),
         12 => at1(DIRT.load(Ordering::Relaxed), DIRTS.len()),
@@ -1049,6 +1053,7 @@ fn slide_back(g: &Game, i: usize) -> String {
             format!("{}: {}", tr("Menu"), tr(CORNERS[c]))
         }
         98 => crate::lang::step(false),
+        99 => format!("{}: {}", tr(ROOT[99]), crate::hotkey::step_pad(false)),
         52 => crate::wanted::prev_crime_tier(),
         31 => time_of_day(g, false),
         12 => dirt_colour(g, false),
@@ -1541,6 +1546,14 @@ const FLY_KEYS: [(usize, &str); 3] = [
     (TOGGLE + 23, "Noclip: WASD move, Space/Ctrl up/down, Shift faster"),
 ];
 
+pub(crate) fn pad_back() {
+    let root = {
+        let m = MENU.lock().unwrap();
+        m.at.is_none() && m.section.is_none() && m.pick.is_none() && !m.slots && !m.saved && m.cars.is_none() && m.var.is_none() && m.search.is_none()
+    };
+    remote(if root { "close" } else { "back" });
+}
+
 fn close_with(hint: &'static str) {
     let mut m = MENU.lock().unwrap();
     m.open = false;
@@ -1642,6 +1655,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             96 => "The game's 17 body types (each sets its weight and muscle): Left / Right, then Apply",
             97 => "Dresses the body now, as waking up does (in a mission: once it lets go)",
             93 => "Enter: the next F-key for doing what a prompt offers (saved)",
+            99 => "Left / Right: buttons held together flip first person (saved); each still does its own thing in the game",
             98 => "Menu language: Left / Right (saved). Translations are made by players: see the project page",
             89 => "10 slots: Enter spawns a saved person (empty: saves the closest); Right saves over it",
             _ => "",
@@ -2061,6 +2075,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
         }
         let close = key_name(KEY_OPEN.load(Ordering::Relaxed));
         let keys = match foot_keys {
+            1 | 2 if crate::padmenu::active() => format!("\u{2191}\u{2193} {}   \u{2190}\u{2192} {}   A {}   B {}   Y {}   RB + \u{2190} {}", tr("Move"), tr("Change"), tr("Select"), tr("Back"), tr("Search"), tr("Close")),
             2 => format!("\u{2191}\u{2193} {}   \u{2190}\u{2192} {}   Bksp {}   Tab {}   {close} {}", tr("Move"), tr("Change"), tr("Back"), tr("Search"), tr("Close")),
             1 => format!("\u{2191}\u{2193} {}   \u{2192} {}   \u{2190} {}   Tab {}   {close} {}", tr("Move"), tr("Select"), tr("Back"), tr("Search"), tr("Close")),
             _ => format!("{}   \u{2191}\u{2193} {}   Enter {}   Esc {}", tr("Type to search"), tr("Move"), tr("Run"), tr("Cancel")),
@@ -2539,7 +2554,7 @@ mod tests {
     fn sections_nest_and_keep_every_row() {
         let old = [26, 29, 51, 28, 103, 116, 132, 133, 129, 135, 136, 123, 43, 83, 84, 76, 77, 78, 138, 139, 81, 82, 50, 65, 79, 119, 120, 104, 101, 118, 102, 49, 27, 100, 110, 137, 124, 23, 24, 25, 109, 117, 52, 126, 64, 45, 46, 44, 63, 47, 66, 48, 61, 57, 58, 59, 54, 2, 10, 3, 40, 67, 68, 69, 70, 131, 4, 11, 71, 72, 22, 34, 20, 21, 32, 30, 36, 37, 38, 121, 111, 112, 107, 113, 39, 19, 33, 14, 15, 18, 16, 17, 12, 55, 56, 41, 122, 31, 115, 114, 105, 106, 134, 75, 73, 74, 0, 1, 53, 62, 128, 127, 9, 5, 6, 7, 13, 130, 35, 60];
         let all: Vec<usize> = SECTIONS.iter().flat_map(|x| x.2.iter().copied()).collect();
-        assert!([85, 86, 87, 88, 89, 92, 93, TOGGLE + 40, TOGGLE + 41].iter().all(|i| all.contains(i)));
+        assert!([85, 86, 87, 88, 89, 92, 93, 99, TOGGLE + 40, TOGGLE + 41].iter().all(|i| all.contains(i)));
         assert!(old.iter().all(|i| all.contains(i)), "{:?}", old.iter().filter(|i| !all.contains(i)).collect::<Vec<_>>());
         assert!((0..TOP).all(|k| parent(k).is_none()));
         assert!((TOP..SECTIONS.len()).all(|k| all.iter().filter(|&&i| i == SUB + k).count() == 1 && chain(k)[0] < TOP));
@@ -2585,7 +2600,7 @@ mod tests {
         v.extend(SECTIONS.iter().flat_map(|s| [s.0, s.1]));
         v.extend(ROOT.iter().copied().filter(|r| !["Jason", "Lucia"].contains(r)));
         v.extend(toggles::NAMES);
-        v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other"]));
+        v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "D-pad down"]));
         v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS));
         v.extend(TIMES.iter().map(|t| t.1).chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
         v.extend(toggles::WEATHERS.iter().map(|w| w.0).chain(toggles::VIGNETTES.iter().map(|w| w.0)).chain(toggles::FLY.iter().map(|w| w.0)).chain(esp::MODES.iter().map(|m| m.0)));
