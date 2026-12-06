@@ -17,15 +17,12 @@
 
 ## New in this update
 
-- **First person hotkey**: flip the first person camera without the menu — **F5** (or **LB+RB** on a controller), both configurable in `settings.txt`.
-- **Simplified Chinese (简体中文)**: a full menu translation — pick it in Menu > Language. More languages welcome.
-- **Search the whole menu**: Tab (or the search bar on top) and type, e.g. "wanted". PgUp / PgDn jump 10 rows.
-- **No wallet limit**: cash on hand past the game's $20,000.
-- **Reputation pickers**: pick Jason & Lucia's relationship (Running on Empty to Hot Together) and the Criminal Profile (Psycho, Violent, Hardened, Professional). Held until you pick Natural.
-- **Bodyguards, upgraded**: 1, 2, 3 or 5 guards. Mandy & Vicki fight instead of running. No seat left? They take a car of their own and follow you.
-- **Car switches**: engine, lights, doors, hazards, a speedometer. Bring your car to you, autopilot to the waypoint, teleports take your car along.
-- **More**: fast run, see-through, free camera, hide HUD, swap Jason / Lucia, play as the nearest person, clear area, aggressive traffic, nuke the waypoint.
-- **New look**: the menu wears the new sunset theme (art by Cavs).
+- **CNF Larp support**: a small loader for CNF's build of Larp, which has no mods folder (see [Install › B](#b-cnf-larp-the-loader)). Plain Larp is found by `Install.cmd` too.
+- **Full controller support**: **RB + D-pad left** opens the menu; the D-pad, A, B and Y drive all of it, and the game stays off those buttons meanwhile.
+- **Vehicles sorted by kind**: the spawn list follows the game's own vehicle classes (Sedans, Super, Muscle cars, Boats, Helicopters...).
+- **Русский** (by sysrootix) and **Türkçe**: four menu languages, every line in each.
+- **One settings folder for every launcher** (`%LOCALAPPDATA%\worldsmith`).
+- **Fixes**: first person no longer sticks on a controller (new default **RB + D-pad down**, or Off in Menu › Keys); `Install.cmd` finds **ReVictory**.
 
 ---
 
