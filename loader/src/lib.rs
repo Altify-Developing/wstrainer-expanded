@@ -118,10 +118,58 @@ fn clean_old_install(dir: &Path) {
     }
 }
 
-fn run(dir: PathBuf) {
-    if EMBEDDED_CORE.is_some() {
-        clean_old_install(&dir);
+/// Where the player's files live: the settings, the vehicle list, the log.
+///
+/// The dll is loaded by whatever mod loader the player has (Darner, Larp, the
+/// next one), and a loader's folder can change with an update. One folder under
+/// `%LOCALAPPDATA%` keeps a single set of settings for all of them, and keeps
+/// them when the dll is replaced. An install that already has a `worldsmith\`
+/// folder next to the dll is copied over on first run.
+///
+/// `WORLDSMITH_DATA_DIR` overrides the whole choice.
+fn data_dir(dll_dir: &Path) -> PathBuf {
+    if let Some(dir) = std::env::var_os("WORLDSMITH_DATA_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
     }
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty());
+    let Some(local) = local else {
+        return dll_dir.join("worldsmith");
+    };
+    let home = local.join("worldsmith");
+    let legacy = dll_dir.join("worldsmith");
+    if !home.exists() && legacy.is_dir() {
+        copy_tree(&legacy, &home);
+    }
+    home
+}
+
+/// Copies a folder once: a file that is already in `to` stays as it is.
+fn copy_tree(from: &Path, to: &Path) {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(to);
+    for entry in entries.flatten() {
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        if src.is_dir() {
+            copy_tree(&src, &dst);
+        } else if !dst.exists() {
+            let _ = std::fs::copy(&src, &dst);
+        }
+    }
+}
+
+fn run(dll_dir: PathBuf) {
+    if EMBEDDED_CORE.is_some() {
+        clean_old_install(&dll_dir);
+    }
+    let dir = data_dir(&dll_dir);
+    let _ = std::fs::create_dir_all(&dir);
     let live = std::env::temp_dir().join("worldsmith-live");
     let _ = std::fs::create_dir_all(&live);
     if let Ok(old) = std::fs::read_dir(&live) {
@@ -135,14 +183,7 @@ fn run(dir: PathBuf) {
             let _ = std::fs::write(&p, bytes);
             p
         }
-        None => core_path(&dir),
-    };
-    if EMBEDDED_CORE.is_some() {
-        let _ = std::fs::create_dir_all(dir.join("worldsmith"));
-    }
-    let dir = match dir.join("worldsmith") {
-        home if home.is_dir() => home,
-        _ => dir,
+        None => core_path(&dll_dir),
     };
     log(&dir, &format!("watching {}", src.display()));
     let request = dir.join("unload.request");
@@ -208,6 +249,23 @@ mod tests {
         assert!(!dir.join("names.txt").exists() && !home.join("liveries.tsv").exists());
         assert!(dir.join("vehicles.txt").exists() && dir.join("README.txt").exists() && dir.join("other.log").exists());
         assert!(!home.join("worldsmith_core.dll").exists() && !dir.join("worldsmith.log").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_tree_keeps_an_existing_file() {
+        let dir = std::env::temp_dir().join(format!("ws-copy-{}", std::process::id()));
+        let from = dir.join("from");
+        let to = dir.join("to");
+        std::fs::create_dir_all(from.join("sub")).unwrap();
+        std::fs::write(from.join("settings.txt"), "a").unwrap();
+        std::fs::write(from.join("sub").join("vehicles.txt"), "b").unwrap();
+        super::copy_tree(&from, &to);
+        assert_eq!(std::fs::read_to_string(to.join("settings.txt")).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(to.join("sub").join("vehicles.txt")).unwrap(), "b");
+        std::fs::write(from.join("settings.txt"), "changed").unwrap();
+        super::copy_tree(&from, &to);
+        assert_eq!(std::fs::read_to_string(to.join("settings.txt")).unwrap(), "a");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
