@@ -36,7 +36,8 @@ they come along.
 <p align="center"><img src="images/install.svg" alt="Download, double-click Install.cmd, press F8" width="100%"></p>
 
 **1. Download.** Open **[Releases](../../releases/latest)** and, under *Assets*, click the
-**`worldsmith-….zip`**. Right-click it › **Extract All**, then open the `worldsmith` folder inside.
+**`worldsmith-….zip`**. Right-click it › **Extract All**, then open the `worldsmith` folder inside. (Or click just
+**`worldsmith.dll`** and **`Install.cmd`**: they land side by side in Downloads.)
 
 **2. Double-click `Install.cmd`.** It finds your launcher, creates the `mods` folder if it's missing,
 copies the mod in, and tells you where it went:
@@ -72,7 +73,8 @@ the mod into the game each time you play instead.
 
 **1. Download and extract somewhere you keep.** From **[Releases](../../releases/latest)**, download
 the **`worldsmith-….zip`** and extract it (right-click › **Extract All**), for example into
-`Documents`. You get a `worldsmith` folder; keep its files together.
+`Documents`. You get a `worldsmith` folder; keep its files together. (Or download just
+**`worldsmith.dll`**, **`cnf-larp-inject.cmd`** and **`cnf-larp-inject.ps1`** into one folder you keep.)
 
 **2. Double-click `cnf-larp-inject.cmd`.** A window opens and waits:
 
