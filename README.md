@@ -15,6 +15,103 @@
 
 ---
 
+## Install
+
+Before you start, **back up your saves** (in Darner: F1 › PAGE › TOOLS › EXPORT SAVE).
+
+**Which launcher do you start the game with?** Find your row, then follow only that section.
+
+| Your launcher | How you start the game | Install with |
+|---|---|---|
+| **Darner** | `darner.exe` | [A. `Install.cmd`](#a-darner-victory-and-its-forks-larp-installcmd) |
+| **VIctory**, VIctory-NVIDIA, ReVictory and the launchers built on them | `victory.exe` | [A. `Install.cmd`](#a-darner-victory-and-its-forks-larp-installcmd) |
+| **Larp** | `larp.exe`, installed by its own installer | [A. `Install.cmd`](#a-darner-victory-and-its-forks-larp-installcmd) |
+| **CNF Larp** (CNF's build of Larp) | `series-x.cmd` | [B. The CNF Larp loader](#b-cnf-larp-the-loader) |
+
+Your settings, saved positions and saved people are shared by every launcher: switch launchers and
+they come along.
+
+### A. Darner, VIctory and its forks, Larp: `Install.cmd`
+
+<p align="center"><img src="images/install.svg" alt="Download, double-click Install.cmd, press F8" width="100%"></p>
+
+**1. Download.** Open **[Releases](../../releases/latest)** and, under *Assets*, click the
+**`worldsmith-….zip`**. Right-click it › **Extract All**, then open the `worldsmith` folder inside.
+
+**2. Double-click `Install.cmd`.** It finds your launcher, creates the `mods` folder if it's missing,
+copies the mod in, and tells you where it went:
+
+```
+  [OK] Installed for darner:  C:\Users\you\AppData\Local\darner\mods\worldsmith.dll
+  Done. Start the game and press F8 to open the menu.
+```
+
+**3. Start the game and press F8** (controller: **RB + D-pad left**). The menu opens at the top left.
+
+**Updating:** download the new zip and run its `Install.cmd`. It replaces the old version and keeps
+your settings.
+
+<details>
+<summary><b>Rather do it by hand?</b></summary>
+
+Copy `worldsmith.dll` into your launcher's `mods` folder (paste the path into the File Explorer
+address bar). **No `mods` folder yet? Just create it.**
+
+| Launcher | Folder |
+|---|---|
+| Darner | `%LOCALAPPDATA%\darner\mods\` |
+| VIctory and its forks | `%LOCALAPPDATA%\victory\mods\` (ReVictory: `%LOCALAPPDATA%\revictory\mods\`) |
+| Larp | `%LOCALAPPDATA%\larp\mods\` |
+
+</details>
+
+### B. CNF Larp: the loader
+
+CNF's build of Larp has **no mods folder**, so `Install.cmd` can't help there. A small loader puts
+the mod into the game each time you play instead.
+
+**1. Download and extract somewhere you keep.** From **[Releases](../../releases/latest)**, download
+the **`worldsmith-….zip`** and extract it (right-click › **Extract All**), for example into
+`Documents`. You get a `worldsmith` folder; keep its files together.
+
+**2. Double-click `cnf-larp-inject.cmd`.** A window opens and waits:
+
+```
+  worldsmith: waiting for larp.exe (start the game now; Ctrl+C to cancel)
+```
+
+**3. Start the game as usual** (`series-x.cmd`). The window says
+`worldsmith: loaded into larp.exe`. Press **F8** in game (controller: **RB + D-pad left**).
+
+**Every time you play:** run `cnf-larp-inject.cmd` first, then start the game. It needs no admin
+rights and installs nothing; close its window once it says *loaded*.
+
+**Updating:** extract the new zip over the old `worldsmith` folder.
+**Removing:** stop running `cnf-larp-inject.cmd` and delete the folder.
+
+### Windows warnings and problems
+
+> **Windows says "Windows protected your PC"?** That's the normal warning for any downloaded
+> script. Click **More info** › **Run anyway**. `Install.cmd`, `cnf-larp-inject.cmd` and
+> `cnf-larp-inject.ps1` are short text files: right-click › **Edit** to read every line first.
+
+<details>
+<summary><b>Something not working?</b></summary>
+
+| What you see | What to do |
+|---|---|
+| F8 does nothing (A) | Make sure the DLL is in the `mods` folder of the launcher you actually start, then restart the game. |
+| F8 does nothing (CNF Larp) | Run `cnf-larp-inject.cmd` before the game, from the extracted `worldsmith` folder. Its window must say *loaded*. |
+| The loader says *could not load* | Close the game, run `cnf-larp-inject.cmd` again, then start the game. |
+| `Install.cmd` says *no launcher folder found* | Start your launcher once and close it, then run `Install.cmd` again. On CNF Larp, use B instead. |
+| `Install.cmd` says *could not copy* | Close the game first: it keeps the DLL open while running. |
+| The menu stays off after a game update | worldsmith only runs on game versions it knows. Grab the newest release. |
+| You want it gone | A: double-click `Uninstall.cmd` (in the zip). B: delete the folder. Your settings stay in `%LOCALAPPDATA%\worldsmith`; delete it too for a clean slate. |
+
+</details>
+
+---
+
 ## New in this update
 
 - **CNF Larp support**: a small loader for CNF's build of Larp, which has no mods folder (see [Install › B](#b-cnf-larp-the-loader)). Plain Larp is found by `Install.cmd` too.
@@ -119,101 +216,6 @@ its own overlay and matched to the game's own screen math, so the boxes sit exac
 | **Car tuning** | Fix · flip upright · boost · refuel · infinite fuel · can't be damaged · auto-repair · always clean · make it filthy · nitrous · more power · paint · finish · unique looks · randomize · randomize maxed out |
 | **World** | ESP · people and traffic levels · weather · no rain · slow motion · time of day · freeze time · skip cutscenes · spawn people and enemies ×1 / ×10 / ×20 from 2,715 models · outfits · clothing layers · bodyguards · nearby people: freeze, invincible, flee, calm, angry |
 | **Teleport** | Map waypoint · mission objective · skip checkpoint · 50 m forward · 20 m up · saved positions |
-
-</details>
-
-## Install
-
-Before you start, **back up your saves** (in Darner: F1 › PAGE › TOOLS › EXPORT SAVE).
-
-**Which launcher do you start the game with?** Find your row, then follow only that section.
-
-| Your launcher | How you start the game | Install with |
-|---|---|---|
-| **Darner** | `darner.exe` | [A. `Install.cmd`](#a-darner-victory-and-its-forks-larp-installcmd) |
-| **VIctory**, VIctory-NVIDIA, ReVictory and the launchers built on them | `victory.exe` | [A. `Install.cmd`](#a-darner-victory-and-its-forks-larp-installcmd) |
-| **Larp** | `larp.exe`, installed by its own installer | [A. `Install.cmd`](#a-darner-victory-and-its-forks-larp-installcmd) |
-| **CNF Larp** (CNF's build of Larp) | `series-x.cmd` | [B. The CNF Larp loader](#b-cnf-larp-the-loader) |
-
-Your settings, saved positions and saved people are shared by every launcher: switch launchers and
-they come along.
-
-### A. Darner, VIctory and its forks, Larp: `Install.cmd`
-
-<p align="center"><img src="images/install.svg" alt="Download, double-click Install.cmd, press F8" width="100%"></p>
-
-**1. Download.** Open **[Releases](../../releases/latest)** and, under *Assets*, click the
-**`worldsmith-….zip`**. Right-click it › **Extract All**, then open the `worldsmith` folder inside.
-
-**2. Double-click `Install.cmd`.** It finds your launcher, creates the `mods` folder if it's missing,
-copies the mod in, and tells you where it went:
-
-```
-  [OK] Installed for darner:  C:\Users\you\AppData\Local\darner\mods\worldsmith.dll
-  Done. Start the game and press F8 to open the menu.
-```
-
-**3. Start the game and press F8** (controller: **RB + D-pad left**). The menu opens at the top left.
-
-**Updating:** download the new zip and run its `Install.cmd`. It replaces the old version and keeps
-your settings.
-
-<details>
-<summary><b>Rather do it by hand?</b></summary>
-
-Copy `worldsmith.dll` into your launcher's `mods` folder (paste the path into the File Explorer
-address bar). **No `mods` folder yet? Just create it.**
-
-| Launcher | Folder |
-|---|---|
-| Darner | `%LOCALAPPDATA%\darner\mods\` |
-| VIctory and its forks | `%LOCALAPPDATA%\victory\mods\` (ReVictory: `%LOCALAPPDATA%\revictory\mods\`) |
-| Larp | `%LOCALAPPDATA%\larp\mods\` |
-
-</details>
-
-### B. CNF Larp: the loader
-
-CNF's build of Larp has **no mods folder**, so `Install.cmd` can't help there. A small loader puts
-the mod into the game each time you play instead.
-
-**1. Download and extract somewhere you keep.** From **[Releases](../../releases/latest)**, download
-the **`worldsmith-….zip`** and extract it (right-click › **Extract All**), for example into
-`Documents`. You get a `worldsmith` folder; keep its files together.
-
-**2. Double-click `cnf-larp-inject.cmd`.** A window opens and waits:
-
-```
-  worldsmith: waiting for larp.exe (start the game now; Ctrl+C to cancel)
-```
-
-**3. Start the game as usual** (`series-x.cmd`). The window says
-`worldsmith: loaded into larp.exe`. Press **F8** in game (controller: **RB + D-pad left**).
-
-**Every time you play:** run `cnf-larp-inject.cmd` first, then start the game. It needs no admin
-rights and installs nothing; close its window once it says *loaded*.
-
-**Updating:** extract the new zip over the old `worldsmith` folder.
-**Removing:** stop running `cnf-larp-inject.cmd` and delete the folder.
-
-### Windows warnings and problems
-
-> **Windows says "Windows protected your PC"?** That's the normal warning for any downloaded
-> script. Click **More info** › **Run anyway**. `Install.cmd`, `cnf-larp-inject.cmd` and
-> `cnf-larp-inject.ps1` are short text files: right-click › **Edit** to read every line first.
-
-<details>
-<summary><b>Something not working?</b></summary>
-
-| What you see | What to do |
-|---|---|
-| F8 does nothing (A) | Make sure the DLL is in the `mods` folder of the launcher you actually start, then restart the game. |
-| F8 does nothing (CNF Larp) | Run `cnf-larp-inject.cmd` before the game, from the extracted `worldsmith` folder. Its window must say *loaded*. |
-| The loader says *could not load* | Close the game, run `cnf-larp-inject.cmd` again, then start the game. |
-| `Install.cmd` says *no launcher folder found* | Start your launcher once and close it, then run `Install.cmd` again. On CNF Larp, use B instead. |
-| `Install.cmd` says *could not copy* | Close the game first: it keeps the DLL open while running. |
-| The menu stays off after a game update | worldsmith only runs on game versions it knows. Grab the newest release. |
-| You want it gone | A: double-click `Uninstall.cmd` (in the zip). B: delete the folder. Your settings stay in `%LOCALAPPDATA%\worldsmith`; delete it too for a clean slate. |
 
 </details>
 
