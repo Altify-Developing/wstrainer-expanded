@@ -271,7 +271,7 @@ pub fn step(k: usize, fwd: bool) -> String {
 
 fn steps(g: &[(u32, u32, u32)]) -> [usize; 3] {
     let max = |f: fn(&(u32, u32, u32)) -> u32| g.iter().map(f).max().map_or(1, |x| x as usize + 1);
-    [max(|x| x.1), max(|x| x.0), TYPES]
+    [max(|x| x.1), max(|x| x.0), max(|x| x.2)]
 }
 
 pub fn slider(k: usize) -> (Option<usize>, usize) {
