@@ -594,29 +594,44 @@ const START_GATE_RVA: u64 = 0x03E8_6BE0;
 /// Ok(thread id; 0 = START refused) or Err(reason).
 pub(crate) fn request_and_start(g: &Game, h: u64, stack: u64, tag: &'static str, on_start: impl Fn(u64) + Send + Sync + 'static) -> Result<u64, &'static str> {
     let gate = st::id_at_rva(START_GATE_RVA);
+    // Live reads (2026-12-08): START (rva 0x03DDF420 -> launcher rva 0x029DE990) looks the name
+    // hash up in the script store and returns 0 while the store slot has no resident program. The
+    // gate rva_03E86BE0 is a set of state flags; with it 0 the game does not start at completion
+    // but queues the descriptor and its owner's Method_8 tries func_4B6DD1 on later ticks. So START
+    // is retried once per poll (one frame) on the requesting thread, task still held, until it
+    // returns a thread or run_task_then gives up (~5 s); NO_LONGER_NEEDED only after that.
+    let tries = std::sync::Arc::new(AtomicU64::new(0));
+    let n = tries.clone();
     let r = crate::scriptspawn::run_task_then(g, has_request_type, REQUEST_TYPE, REQUEST_SCRIPT_ASYNC, move |tok| vec![h, 0, u64::from(tok)], move |res| {
         if crate::stopping() {
+            native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
             return Some(Err(tr("unloading, not started")));
         }
+        let k = n.fetch_add(1, Ordering::SeqCst) + 1;
         let open = gate.and_then(|id| native(id, &[])).map(|r| r[0] as u32);
-        // Logged only: the gate read 0 on every poll from our thread (1c645ca waited on it and
-        // timed out with the task done, status 5), so START is called at completion regardless.
         let ld = native(HAS_SCRIPT_WITH_NAME_HASH_LOADED, &[h]).map(|r| r[0] & 0xff);
         // f_58 args null, f_8 stack, f_68 flags 0 (see the crash notes in EVENTS.md)
         let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, 0, stack, 0]).map(|r| r[0] as u32 as u64);
-        native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
-        log!("{tag}: {h:#x} request done (result {res:x?}), gate {gate:x?}={open:?}, 0xBB37={ld:?}, START stack {stack} -> {t:?}");
-        let t = t.ok_or(tr("start command not bound"));
-        if let Ok(t @ 1..) = t {
-            on_start(t);
+        if k == 1 || t != Some(0) || k % 60 == 0 {
+            log!("{tag}: {h:#x} try {k} (result {res:x?}), gate {gate:x?}={open:?}, 0xBB37={ld:?}, START stack {stack} -> {t:?}");
         }
-        Some(t)
+        match t {
+            Some(0) => None,
+            None => Some(Err(tr("start command not bound"))),
+            Some(t) => {
+                native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
+                on_start(t);
+                Some(Ok(t))
+            }
+        }
     });
     match r {
         Some((r, _)) => r,
         None => {
-            log!("{tag}: request {h:#x} failed or timed out (gate {gate:x?})");
-            Err(tr("program did not load (see worldsmith.log scriptspawn lines)"))
+            let k = tries.load(Ordering::SeqCst);
+            log!("{tag}: {h:#x} not started: {k} START tries after the request completed (0 = request never completed)");
+            st::call_for(WAIT, move || native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]));
+            Err(if k > 0 { tr("start refused") } else { tr("program did not load (see worldsmith.log scriptspawn lines)") })
         }
     }
 }
