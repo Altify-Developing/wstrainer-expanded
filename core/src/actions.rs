@@ -309,7 +309,12 @@ fn f(x: f32) -> u64 {
     u64::from(x.to_bits())
 }
 
-/// PLAY_ENTITY_SCRIPTED_ANIM takes the ped and a script object laid out as the scripts build it:
+/// PLAY_ENTITY_SCRIPTED_ANIM (3 cells: the ped's two-cell handle, then the object) takes a script
+/// object of class 0x01666BEF06C0E884 (program 0x48391B87), derived straight from System.Object:
+/// its first 8 bytes are the managed object header (the class's type pointer), not a field; the
+/// scripts never write it and the engine reads fields from +8. Full field list as the scripts set it:
+/// +1C, +34 i32, +40/+48 u64, +58/+68 position/rotation, +84, +89/+8A bytes (meanings unknown).
+/// Used:_ENTITY_SCRIPTED_ANIM
 /// +8 dictionary, +0xC clip, +0x10 start phase, +0x14/+0x18 rates, +0x20/+0x24 blend in/out,
 /// +0x28 duration, +0x38 flags, +0x50 -1.0.
 fn anim_params(dict: u32, clip: u32, flags: u64) -> [u8; 0xA0] {
