@@ -26,7 +26,8 @@ enum At {
 const FIELDS: [(&str, At, f32, f32, f32, f32); 9] = [
     ("Mass (kg)", At::Abs(0x0c), 100.0, 50.0, 100_000.0, 1.0),
     ("Drive force", At::Pair(-4), 0.05, 0.01, 10.0, 1.0),
-    ("Top speed (km/h)", At::Pair(4), 10.0 / 3.6, 1.0, 300.0, 3.6),
+    // within shape()'s 3..150 m/s, or the block is no longer found (and cannot be reset)
+    ("Top speed (km/h)", At::Pair(4), 10.0 / 3.6, 3.0, 150.0, 3.6),
     ("Brake force", At::Pair(8), 0.1, 0.01, 10.0, 1.0),
     ("Grip max", At::Pair(0x24), 0.1, 0.1, 10.0, 1.0),
     ("Grip min", At::Pair(0x2c), 0.1, 0.1, 10.0, 1.0),
@@ -126,8 +127,10 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
     s.game = Some(*g);
     refresh(&mut s, true);
     let Some(f) = s.found else { return tr("handling not found: get in a car").into() };
-    if let Some(b) = read_bytes(f.block, SPAN) {
-        if !s.stock.iter().any(|x| x.0 == f.block) {
+    if !s.stock.iter().any(|x| x.0 == f.block) {
+        // stock kept in a file for this game process, so a hot-reload does not take edited values as stock
+        if let Some(b) = stock_from_file(f.block).or_else(|| read_bytes(f.block, SPAN)) {
+            stock_to_file(f.block, &b);
             s.stock.push((f.block, b));
         }
     }
@@ -151,6 +154,38 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
     }
     log!("handling: {name} {v} -> {n} at {a:#x}");
     if ok { format!("{}: {:.2}", tr(name), n * scale) } else { tr("could not write").into() }
+}
+
+fn stock_file() -> Option<std::path::PathBuf> {
+    crate::log::beside("handling-stock.txt")
+}
+
+/// Lines "pid block hex-bytes"; only this game process's lines count (blocks move between runs).
+fn stock_from_file(block: u64) -> Option<Vec<u8>> {
+    let text = std::fs::read_to_string(stock_file()?).ok()?;
+    let pid = format!("{:x}", std::process::id());
+    text.lines().find_map(|l| {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        (w.len() == 3 && w[0] == pid && u64::from_str_radix(w[1], 16).ok() == Some(block)).then(|| unhex(w[2])).flatten()
+    })
+}
+
+fn stock_to_file(block: u64, b: &[u8]) {
+    let Some(path) = stock_file() else { return };
+    let pid = format!("{:x}", std::process::id());
+    let mut lines: Vec<String> = std::fs::read_to_string(&path).unwrap_or_default().lines().filter(|l| l.split_whitespace().next() == Some(pid.as_str())).map(str::to_string).collect();
+    if lines.iter().any(|l| l.split_whitespace().nth(1).and_then(|x| u64::from_str_radix(x, 16).ok()) == Some(block)) {
+        return;
+    }
+    lines.push(format!("{pid} {block:x} {}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()));
+    let _ = std::fs::write(path, lines.join("
+") + "
+");
+}
+
+fn unhex(h: &str) -> Option<Vec<u8>> {
+    (h.len() == SPAN * 2).then_some(())?;
+    (0..h.len()).step_by(2).map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok()).collect()
 }
 
 pub fn remember(g: &Game) {

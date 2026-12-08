@@ -33,7 +33,30 @@ pub fn mnk() -> Option<bool> {
 
 type LoadBindings = unsafe extern "C" fn(*const u8) -> i32;
 
-static LAYOUT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(6);
+/// The keyboard layout larp has (5 or 6); 0 = not asked yet. After a hot-reload this is read back
+/// from larp (`larp_bindings_path`, the file it last loaded) instead of assumed.
+static LAYOUT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+type BindingsPath = unsafe extern "C" fn(*mut u8, u32) -> u32;
+
+fn layout() -> u8 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let v = LAYOUT.load(Relaxed);
+    if v != 0 {
+        return v;
+    }
+    let v = export(c"larp_bindings_path")
+        .map(|f| {
+            let f: BindingsPath = unsafe { std::mem::transmute(f) };
+            let mut buf = [0u8; 1024];
+            let n = unsafe { f(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+            let path = String::from_utf8_lossy(&buf[..n.min(buf.len() - 1)]).to_ascii_lowercase();
+            if path.ends_with("bindings-gta5.ini") { 5 } else { 6 }
+        })
+        .unwrap_or(6);
+    LAYOUT.store(v, Relaxed);
+    v
+}
 
 fn load_layout(v: u8) -> bool {
     let Some(f) = export(c"larp_load_bindings") else { return false };
@@ -50,7 +73,7 @@ fn load_layout(v: u8) -> bool {
 
 pub fn mnk_label() -> String {
     match mnk() {
-        Some(true) => format!("Mouse & keyboard: on, GTA {} keys", LAYOUT.load(std::sync::atomic::Ordering::Relaxed)),
+        Some(true) => format!("Mouse & keyboard: on, GTA {} keys", layout()),
         Some(false) => "Mouse & keyboard: off (controller)".into(),
         None => "Mouse & keyboard: needs the patched larp".into(),
     }
@@ -59,7 +82,7 @@ pub fn mnk_label() -> String {
 /// Off -> on with GTA 6 keys -> on with GTA 5 keys -> off. Turning it on asks which layout.
 pub fn toggle_mnk() -> String {
     let Some(on) = mnk() else { return "this larp has no switch for mods (needs the patched larp)".into() };
-    if on && LAYOUT.load(std::sync::atomic::Ordering::Relaxed) == 6 {
+    if on && layout() == 6 {
         return if load_layout(5) { "GTA 5 keys: Tab weapon wheel, Ctrl crouch".into() } else { "bindings-gta5.ini not loaded".into() };
     }
     let msg = set_mnk(!on);
@@ -74,7 +97,7 @@ pub fn toggle_mnk() -> String {
 pub const SWITCH_ACTION: usize = 9002;
 
 pub fn switch_layout() -> String {
-    let to = if LAYOUT.load(std::sync::atomic::Ordering::Relaxed) == 5 { 6 } else { 5 };
+    let to = if layout() == 5 { 6 } else { 5 };
     if load_layout(to) { format!("GTA {to} keys") } else { format!("bindings-gta{to}.ini not loaded") }
 }
 
@@ -119,6 +142,14 @@ fn input_context(g: &crate::locate::Game) -> i32 {
 /// bindings file's [foot]/[vehicle]/[aircraft] sections. Worker tick.
 pub fn context_tick(g: &crate::locate::Game) {
     let Some(f) = export(c"larp_set_input_context") else { return };
+    // in a vehicle the check costs a script-thread round trip: at most every 250 ms
+    static NEXT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let t = std::time::Instant::now();
+    let in_vehicle = crate::toggles::in_vehicle();
+    if in_vehicle && CONTEXT.load(std::sync::atomic::Ordering::Relaxed) > 0 && NEXT.lock().unwrap().is_some_and(|n| t < n) {
+        return;
+    }
+    *NEXT.lock().unwrap() = Some(t + std::time::Duration::from_millis(250));
     let now = input_context(g);
     if CONTEXT.swap(now, std::sync::atomic::Ordering::Relaxed) != now {
         let f: SetInputContext = unsafe { std::mem::transmute(f) };

@@ -31,9 +31,14 @@ struct State {
     next_sample: Option<Instant>,
     next_scan: Option<Instant>,
     quiet_until: Option<Instant>,
+    /// Where the player was first seen after the load.
+    loaded_at: Option<[f32; 3]>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { last: None, ped: 0, missing: 0, slots: None, next_sample: None, next_scan: None, quiet_until: None });
+static STATE: Mutex<State> = Mutex::new(State { last: None, ped: 0, missing: 0, slots: None, next_sample: None, next_scan: None, quiet_until: None, loaded_at: None });
+
+/// Inside the quiet window after a load, a save counts once the player is this far from where the load put them.
+const MOVED: f32 = 15.0;
 
 fn file() -> Option<PathBuf> {
     crate::log::beside("resume.txt")
@@ -141,6 +146,7 @@ pub fn tick(g: &Game) {
                 st.last = None;
                 // the game may save right after a load: that is not where the player was
                 st.quiet_until = Some(now + Duration::from_secs(30));
+                st.loaded_at = Some(spot.p);
                 drop(st);
                 offer();
                 return;
@@ -154,7 +160,10 @@ pub fn tick(g: &Game) {
     }
     st.next_scan = Some(now + Duration::from_secs(2));
     let slots = scan_slots();
-    let quiet = st.quiet_until.is_some_and(|t| now < t);
+    // the game's own save right after a load is not where the player was; a save the player makes in
+    // those 30 s after moving away from the loaded spot is
+    let moved = |spot: &Spot| st.loaded_at.is_none_or(|a| (spot.p[0] - a[0]).hypot(spot.p[1] - a[1]) > MOVED);
+    let quiet = st.quiet_until.is_some_and(|t| now < t) && !st.last.as_ref().is_some_and(moved);
     if let (false, Some(before), Some(spot)) = (quiet, st.slots.as_ref(), st.last) {
         for (name, v) in &slots {
             if before.get(name).is_none_or(|old| v > old) {
