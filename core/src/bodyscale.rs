@@ -330,20 +330,25 @@ fn find_ctx(ped: u64, seen: &[u64]) -> Option<u64> {
     if seen.is_empty() || !ptr_ok(ped) {
         return None;
     }
+    let ok = |c: u64| why_not(c).is_none();
     let words = |b: &[u8]| b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>();
-    let near = |v: u64| seen.iter().copied().find(|&c| v >= c && v < c + 0x200);
+    let near = |v: u64| seen.iter().copied().find(|&c| v >= c && v < c + 0x200 && why_not(c).is_none());
     let in_ped = |v: u64| v >= ped && v < ped + 0x2000;
     let top = words(&read_bytes(ped, 0x2000).or_else(|| read_bytes(ped, 0x1000))?);
     if let Some(c) = top.iter().find_map(|&v| near(v)) {
-        log!("body sizes: link: ped holds the skeleton context");
-        return Some(c);
+        if ok(c) {
+            log!("body sizes: link: ped holds the skeleton context");
+            return Some(c);
+        }
     }
     for &p in top.iter().filter(|&&p| ptr_ok(p) && p != ped) {
         if let Some(b) = read_bytes(p, 0x400)
             && let Some(c) = words(&b).iter().find_map(|&v| near(v))
         {
-            log!("body sizes: link: ped -> {p:#x} -> skeleton context");
-            return Some(c);
+            if ok(c) {
+                log!("body sizes: link: ped -> {p:#x} -> skeleton context");
+                return Some(c);
+            }
         }
     }
     let args = ARGS.lock().unwrap().clone().unwrap_or_default();
@@ -351,14 +356,18 @@ fn find_ctx(ped: u64, seen: &[u64]) -> Option<u64> {
         if let Some(a) = args.get(&c)
             && let Some(k) = a.iter().position(|&v| in_ped(v))
         {
-            log!("body sizes: link: hook argument {} points into the ped", [1, 2, 4][k]);
-            return Some(c);
+            if ok(c) {
+                log!("body sizes: link: hook argument {} points into the ped", [1, 2, 4][k]);
+                return Some(c);
+            }
         }
         let Some(b) = read_bytes(c, 0x200) else { continue };
         let first = words(&b);
         if first.iter().any(|&v| in_ped(v)) {
-            log!("body sizes: link: skeleton context points into the ped");
-            return Some(c);
+            if ok(c) {
+                log!("body sizes: link: skeleton context points into the ped");
+                return Some(c);
+            }
         }
         let mut level: Vec<u64> = first.into_iter().chain(args.get(&c).copied().unwrap_or_default()).filter(|&v| ptr_ok(v)).collect();
         for depth in 1..=2 {
@@ -367,8 +376,10 @@ fn find_ctx(ped: u64, seen: &[u64]) -> Option<u64> {
                 let Some(b) = read_bytes(p, 0x100) else { continue };
                 let w = words(&b);
                 if w.iter().any(|&v| in_ped(v)) {
-                    log!("body sizes: link: skeleton context reaches the ped {depth} pointer(s) deep");
-                    return Some(c);
+                    if ok(c) {
+                        log!("body sizes: link: skeleton context reaches the ped {depth} pointer(s) deep");
+                        return Some(c);
+                    }
                 }
                 next.extend(w.into_iter().filter(|&v| ptr_ok(v)));
             }
@@ -378,7 +389,7 @@ fn find_ctx(ped: u64, seen: &[u64]) -> Option<u64> {
     static NOTED: AtomicU64 = AtomicU64::new(0);
     if NOTED.swap(ped, Ordering::Relaxed) != ped {
         for &c in seen.iter().take(16) {
-            log!("body sizes: unlinked context {c:#x} args {:x?} head {:x?}", args.get(&c), read::<[u64; 8]>(c));
+            log!("body sizes: unlinked context {c:#x} ({}) args {:x?} c0..e8 {:x?}", why_not(c).unwrap_or("looks fine"), args.get(&c), read::<[u64; 6]>(c + 0xc0));
         }
     }
     None
@@ -485,7 +496,7 @@ fn before(ctx: u64, args: [u64; 3]) {
             }
             None => {
                 if h.cache.remove(&ctx).is_some() || TARGET_HITS.load(Ordering::Relaxed) < 4 {
-                    log!("body sizes: {} skeleton {ctx:#x} rejected (tracks/skeleton/pool unreadable)", WHO[who]);
+                    log!("body sizes: {} skeleton {ctx:#x} rejected: {}", WHO[who], why_not(ctx).unwrap_or("bone map read failed"));
                 }
                 h.cache.remove(&ctx);
                 return;
@@ -551,6 +562,30 @@ fn put(slot: u64, old: [u32; 3], new: [u32; 3]) -> bool {
         let at = unsafe { &*((slot + 4 * i as u64) as *const AtomicU32) };
         old[i] == new[i] || at.compare_exchange(old[i], new[i], Ordering::SeqCst, Ordering::SeqCst).is_ok()
     })
+}
+
+/// Why a context cannot be the posed skeleton this file reads, or None when it looks right.
+fn why_not(ctx: u64) -> Option<&'static str> {
+    let p = |o: u64| read::<u64>(ctx + o).filter(|&v| ptr_ok(v));
+    let Some(s) = p(0xc8) else { return Some("no skeleton at +0xc8") };
+    if p(0xc0).is_none() {
+        return Some("no track table at +0xc0");
+    }
+    if p(0xd8).is_none() {
+        return Some("no pool at +0xd8");
+    }
+    let Some(n) = bone_count(s) else { return Some("skeleton header unreadable") };
+    if n == 0 || n > MAX_BONES {
+        return Some("bone count out of range");
+    }
+    if read_bytes(ctx + 0xe0, n as usize * 2).is_none() {
+        return Some("bone map at +0xe0 unreadable");
+    }
+    let known = [joaat("SKEL_Head"), joaat("SKEL_Pelvis"), 0xB9F6_05FE, 0x3082_960E];
+    if !known.iter().any(|&h| matches!(bone_lookup(s, h), Some(Some(_)))) {
+        return Some("no head, pelvis, chest or butt bone");
+    }
+    None
 }
 
 fn build(ctx: u64) -> Option<Cache> {
