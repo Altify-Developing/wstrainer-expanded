@@ -81,6 +81,8 @@ pub fn remove() {
     while IN_FLIGHT.load(Ordering::SeqCst) != 0 {
         std::thread::sleep(Duration::from_millis(5));
     }
+    // nothing can be in the stub now: its page may be freed at the end of the unload
+    crate::vmhook::retire(site);
     QUEUE.lock().unwrap().clear();
 }
 

@@ -216,6 +216,8 @@ pub extern "C" fn ws_stop() {
     height::remove();
     race::remove();
     vmhook::remove();
+    // every hook is out and drained: free the stub pages (they leaked a few KB per reload)
+    vmhook::free_retired();
     // dev: an `unload` row: with every thread joined and hook out, mod_threads and hooks read 0
     guard("stress unload row", || stress::mark("unload"));
 }
@@ -253,6 +255,8 @@ fn run() {
     }
     settings::load(&g);
     props::load();
+    // spawned.txt: drop records earlier sessions left and those already deleted
+    guard("spawned.txt trim", || spawn::trim_at_load(&g));
 
     let mut prev: Option<Vec<u8>> = None;
     let (mut f5, mut f11, mut f12) = (false, false, false);

@@ -2718,10 +2718,17 @@ pub fn install() {
         let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         let h = CreateWindowExW(ex, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 640, 480, std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null());
         if h.is_null() {
+            // the class's window procedure is in this DLL: it must not outlive an unload
+            UnregisterClassW(class.as_ptr(), inst);
             return log!("menu: overlay window not created");
         }
         SetTimer(h, 1, 50, None);
         HWND_.store(h as usize, Ordering::Relaxed);
+        // unload began while the window was being made (remove may have given up waiting for
+        // HWND_): close it ourselves so the loop below ends and remove's join returns
+        if crate::stopping() {
+            PostMessageW(h, WM_CLOSE, 0, 0);
+        }
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), inst, 0);
         if hook.is_null() {
             log!("menu: keyboard hook not set: menu keys also reach the game");
@@ -2752,6 +2759,14 @@ pub fn remove() {
     let h = HWND_.swap(0, Ordering::Relaxed);
     if h != 0 {
         unsafe { PostMessageW(h as HWND, WM_CLOSE, 0, 0) };
+    }
+    if h == 0 && !t.is_finished() {
+        // the window came late or never: the thread closes a late window itself (it sees
+        // `stopping`); give it a bounded while longer before giving up on it
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !t.is_finished() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
     if h != 0 || t.is_finished() {
         let _ = t.join();

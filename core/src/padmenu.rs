@@ -178,6 +178,12 @@ pub fn stop() {
     }
     ACTIVE.store(false, Ordering::Relaxed);
     release();
+    // the stubs only jump on into the game, so once no call site leads to the page a thread
+    // can be in it for a few instructions at most; it is freed at the end of the unload
+    let (base, page) = (BASE.load(Ordering::Relaxed), PAGE.load(Ordering::Relaxed));
+    if page != 0 && SITES.iter().all(|(s, _, _)| call_target(base + s).is_none_or(|t| !(page..page + 0x1000).contains(&t))) {
+        crate::vmhook::retire(base + SITES[0].0);
+    }
 }
 
 const DELAY: Duration = Duration::from_millis(300);
