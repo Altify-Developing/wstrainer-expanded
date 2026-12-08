@@ -572,6 +572,8 @@ struct Bone {
 
 struct Cache {
     tracks: u64,
+    /// Which ped (index into TARGET) this pose pool belongs to.
+    who: usize,
     age: u32,
     parts: Vec<Vec<Bone>>,
     face: Vec<FaceBone>,
@@ -580,7 +582,9 @@ struct Cache {
 #[derive(Default)]
 struct Hook {
     cache: HashMap<u64, Cache>,
-    wrote: HashMap<u64, ([u32; 3], [u32; 3])>,
+    /// Recorded (original, written) lanes per ped (index into TARGET), so one ped's clothes
+    /// change undoes only that ped's writes.
+    wrote: [HashMap<u64, ([u32; 3], [u32; 3])>; 2],
     springs: HashMap<(usize, u64), Spring>,
     /// Last (original, written) scale and shift per (ped, bone hash, lane kind), whatever the pool
     /// address: a lane that holds exactly what was last written for that bone was copied from a
@@ -1346,7 +1350,7 @@ pub fn remove() {
     // Scale lanes are refilled every frame, but shift and turn lanes persist: write every
     // recorded original back so a reload or unload does not leave (and later compound) offsets.
     if let Some(mut h) = HOOK.lock().unwrap().take() {
-        restore_all(&mut h.wrote);
+        h.wrote.iter_mut().for_each(restore_all);
     }
 }
 
@@ -1401,23 +1405,19 @@ fn before(ctx: u64, args: [u64; 3]) {
     let ff: [f32; NF] = std::array::from_fn(|p| f32::from_bits(FFACTOR[who][p].load(Ordering::Relaxed)));
     let Ok(mut h) = HOOK.try_lock() else { return };
     let h = h.get_or_insert_with(Hook::default);
-    if outfit_due() {
-        // clothes changed: the kit set (and with it the pose pool and the natural sizes read from
-        // it) may be new. Undo every write, forget the bone maps and measured sizes, start over.
-        restore_all(&mut h.wrote);
-        h.cache.clear();
-        h.springs.clear();
-        h.last.clear();
-        for w in &NATURAL {
-            for n in w {
-                n.store(f32::NAN.to_bits(), Ordering::Relaxed);
-            }
+    if outfit_due(mat.wrapping_sub(0x40)) {
+        // this ped's clothes changed: the kit set (and with it the pose pool and the natural sizes
+        // read from it) may be new. Undo this ped's writes, forget its bone maps and measured
+        // sizes, start over. The other ped keeps its cache.
+        forget_ped(h, who);
+        for n in &NATURAL[who] {
+            n.store(f32::NAN.to_bits(), Ordering::Relaxed);
         }
-        later("body sizes: clothes changed, bone cache and natural sizes reset".into());
+        later(format!("body sizes: {} clothes changed, bone cache and natural sizes reset", WHO[who]));
     }
     if f.iter().all(|&x| x == 1.0) && ff.iter().all(|&x| x == 1.0) {
         // back to the game's sizes (Reset): undo shifts and turns too, which lift() skips at 1x
-        restore_all(&mut h.wrote);
+        h.wrote.iter_mut().for_each(restore_all);
         h.last.clear();
         return;
     }
@@ -1443,7 +1443,7 @@ fn before(ctx: u64, args: [u64; 3]) {
                     let per: Vec<usize> = (0..NF).map(|p| c.face.iter().filter(|b| b.uses.iter().any(|u| u.0 == p)).count()).collect();
                     later(format!("body sizes: {} face bones per part {per:?}: {}", WHO[who], if fl.is_empty() { "none".into() } else { fl.join(", ") }));
                 }
-                h.cache.insert(slot_key, Cache { tracks, ..c });
+                h.cache.insert(slot_key, Cache { tracks, who, ..c });
             }
             None => {
                 if h.cache.remove(&slot_key).is_some() || TARGET_HITS.load(Ordering::Relaxed) < 4 {
@@ -1456,6 +1456,7 @@ fn before(ctx: u64, args: [u64; 3]) {
     }
     let mat = read::<[f32; 16]>(read::<u64>(ctx + 0xd0).unwrap_or(0)).filter(|m| m.iter().all(|x| x.is_finite()));
     let Hook { cache, wrote, springs, last } = h;
+    let wrote = &mut wrote[who];
     if springs.len() > 64 {
         springs.clear();
     }
@@ -2297,23 +2298,39 @@ fn remember(e: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>, orig: [u32; 3]
     }
 }
 
-/// Clothes changed on someone (outfit.rs): the next pose update resets the bone maps and the
-/// measured natural sizes, once soon and once after the new kits have streamed in.
-pub fn outfit_changed() {
+/// Clothes changed on the ped at entity address `ped` (outfit.rs): that ped's next pose update
+/// resets its bone maps and measured natural sizes, once soon and once after the new kits have
+/// streamed in. Other peds (the player, when an NPC is undressed) are left alone. 0 does nothing.
+pub fn outfit_changed(ped: u64) {
+    if ped == 0 {
+        return;
+    }
     let now = std::time::Instant::now();
     if let Ok(mut p) = OUTFIT_AT.lock() {
-        p.extend([now + std::time::Duration::from_millis(300), now + std::time::Duration::from_millis(1500)]);
+        if p.len() > 256 {
+            p.retain(|&(_, t)| t > now);
+        }
+        p.extend([(ped, now + std::time::Duration::from_millis(300)), (ped, now + std::time::Duration::from_millis(1500))]);
     }
 }
 
-static OUTFIT_AT: Mutex<Vec<std::time::Instant>> = Mutex::new(Vec::new());
+static OUTFIT_AT: Mutex<Vec<(u64, std::time::Instant)>> = Mutex::new(Vec::new());
 
-fn outfit_due() -> bool {
+/// Whether a reset for the ped at `ped` fell due since the last call for it.
+fn outfit_due(ped: u64) -> bool {
     let Ok(mut p) = OUTFIT_AT.try_lock() else { return false };
     let now = std::time::Instant::now();
     let n = p.len();
-    p.retain(|&t| t > now);
+    p.retain(|&(e, t)| e != ped || t > now);
     p.len() != n
+}
+
+/// Undo one ped's writes and forget its bone maps, springs and last-written lanes.
+fn forget_ped(h: &mut Hook, who: usize) {
+    restore_all(&mut h.wrote[who]);
+    h.cache.retain(|_, c| c.who != who);
+    h.springs.retain(|k, _| k.0 != who);
+    h.last.retain(|k, _| k.0 != who);
 }
 
 fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>, mut seen: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>) {
@@ -2568,7 +2585,7 @@ fn build(ctx: u64) -> Option<Cache> {
         let sh = tuck(spec.shift, &probe);
         b.uses.push((spec.part, e, sh));
     }
-    Some(Cache { tracks, age: 0, parts, face })
+    Some(Cache { tracks, who: 0, age: 0, parts, face })
 }
 
 fn bone_count(s: u64) -> Option<u32> {
@@ -2644,14 +2661,35 @@ mod tests {
 
     #[test]
     fn outfit_change_is_due_twice() {
-        outfit_changed();
-        assert!(!outfit_due());
+        let (npc, me) = (0x7000_1000u64, 0x7000_2000u64);
+        outfit_changed(npc);
+        outfit_changed(0);
+        assert!(!outfit_due(npc));
         std::thread::sleep(std::time::Duration::from_millis(350));
-        assert!(outfit_due());
-        assert!(!outfit_due());
+        assert!(!outfit_due(me), "an NPC's clothes change must not reset the player");
+        assert!(!outfit_due(0));
+        assert!(outfit_due(npc));
+        assert!(!outfit_due(npc));
         std::thread::sleep(std::time::Duration::from_millis(1200));
-        assert!(outfit_due());
-        assert!(!outfit_due());
+        assert!(!outfit_due(me));
+        assert!(outfit_due(npc));
+        assert!(!outfit_due(npc));
+    }
+
+    #[test]
+    fn forget_ped_keeps_the_other_ped() {
+        let mut h = Hook::default();
+        let c = |who| Cache { tracks: 1, who, age: 0, parts: Vec::new(), face: Vec::new() };
+        h.cache.insert(1, c(0));
+        h.cache.insert(2, c(1));
+        h.last.insert((0, 7, 0), ([1; 3], [2; 3]));
+        h.last.insert((1, 7, 0), ([1; 3], [2; 3]));
+        h.springs.insert((0, 5), Spring { p: [0.0; 3], v: [0.0; 3], at: std::time::Instant::now() });
+        h.springs.insert((1, 5), Spring { p: [0.0; 3], v: [0.0; 3], at: std::time::Instant::now() });
+        forget_ped(&mut h, 1);
+        assert!(h.cache.contains_key(&1) && !h.cache.contains_key(&2));
+        assert!(h.last.contains_key(&(0, 7, 0)) && !h.last.contains_key(&(1, 7, 0)));
+        assert!(h.springs.contains_key(&(0, 5)) && !h.springs.contains_key(&(1, 5)));
     }
 
     #[test]

@@ -146,7 +146,7 @@ pub fn next_outfit(g: &Game) -> String {
     let o = u64::from(list[i]);
     OFF.lock().unwrap().retain(|x| x.0 != ped);
     let ok = put_on(g, ped, REQUEST_OUTFIT_FROM_PED, 0, move |t| vec![ped[0], ped[1], o, 0, u64::from(t)]);
-    crate::bodyscale::outfit_changed();
+    crate::bodyscale::outfit_changed(e);
     format!("{}: outfit {}/{}{}", label(g, e, false), i + 1, list.len(), if ok { "" } else { " (not applied)" })
 }
 
@@ -199,7 +199,7 @@ pub fn put_back(g: &Game) -> String {
         mine.into_iter().map(|x| (x.1, x.2)).collect()
     };
     let n = dress(g, ped, &mine);
-    crate::bodyscale::outfit_changed();
+    crate::bodyscale::outfit_changed(e);
     format!("{}: {n}/{} pieces back on", label(g, e, false), mine.len())
 }
 
@@ -251,7 +251,7 @@ pub fn undress(g: &Game, e: u64, ped: [u64; 2]) -> usize {
     let mut extra = body_clothing(g, e, ped);
     extra.extend(accessories(g, e, ped).into_iter().filter(|w| !extra.contains(w)).collect::<Vec<_>>());
     OFF.lock().unwrap().extend(extra.iter().map(|&(kit, var)| (ped, kit, var)));
-    crate::bodyscale::outfit_changed();
+    crate::bodyscale::outfit_changed(e);
     add_detail(g, e, ped);
     worn.len() + extra.len()
 }
@@ -266,7 +266,7 @@ pub fn dress_back(g: &Game, ped: [u64; 2]) -> usize {
     JOBS.lock().unwrap().retain(|j| j.0 != ped);
     remove_detail(ped);
     let n = dress(g, ped, &mine);
-    crate::bodyscale::outfit_changed();
+    crate::bodyscale::outfit_changed(entity_of(g, ped).unwrap_or(0));
     n
 }
 
@@ -321,7 +321,7 @@ pub fn toggle(g: &Game) -> String {
         JOBS.lock().unwrap().retain(|j| j.0 != ped);
         remove_detail(ped);
         let n = dress(g, ped, &off);
-        crate::bodyscale::outfit_changed();
+        crate::bodyscale::outfit_changed(e);
         if let Some(p) = my_file() {
             let _ = std::fs::remove_file(p);
         }
@@ -363,7 +363,7 @@ fn strip_me(g: &Game, e: u64, ped: [u64; 2]) -> Vec<(u32, u32)> {
     off.extend(extra.into_iter().filter(|w| !off.contains(w)).collect::<Vec<_>>());
     let acc = accessories(g, e, ped);
     off.extend(acc.into_iter().filter(|w| !off.contains(w)).collect::<Vec<_>>());
-    crate::bodyscale::outfit_changed();
+    crate::bodyscale::outfit_changed(e);
     // Same finish as undress() on NPCs: an NPC body (played via swap) needs the chest detail / lower layers added.
     add_detail(g, e, ped);
     off
