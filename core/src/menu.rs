@@ -2913,7 +2913,12 @@ mod tests {
         }
         let dir = translations_dir();
         let path = dir.join("en.toml");
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(out.as_str()) {
+        // A Windows checkout (core.autocrlf) has CRLF: compare without CRs, and write a changed
+        // file with the line endings it had, so a test run leaves an unchanged file alone.
+        let old = std::fs::read_to_string(&path).ok();
+        const CRLF: &str = concat!('\r', '\n');
+        if old.as_deref().map(|t| t.replace(CRLF, "\n")).as_deref() != Some(out.as_str()) {
+            let out = if old.is_some_and(|t| t.contains(CRLF)) { out.replace('\n', CRLF) } else { out };
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(&path, &out).unwrap();
             println!("{} written ({} strings): commit it", path.display(), keys.len());
