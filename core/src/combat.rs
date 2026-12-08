@@ -70,6 +70,13 @@ const GET_VEHICLE_PED_IS_USING: u64 = 0xE5D1_5782_9F6B_52FE;
 const IS_CONTROL_PRESSED: u64 = 0x6A8D_A5B5_0C5D_E432;
 const IS_CONTROL_JUST_PRESSED: u64 = 0xE224_B6D0_A7FB_E8EF;
 const SET_CONTROL_VALUE_NEXT_FRAME: u64 = 0x045C_4FA1_175D_A798;
+// PLAYER::_SET_MODIFIER_FOR_AI_WEAPON_DAMAGE (exe-ghidra-medium): (float 0..1) stores a global the damage
+// code reads; its getter _GET_MODIFIER_FOR_AI_WEAPON_DAMAGE (exe-behaviour-medium). arcadegamesurvivor saves
+// the getter, sets 0, and restores it: we do the same.
+const SET_AI_WEAPON_DAMAGE_MODIFIER: u64 = 0x78ED_A361_3BAC_C1C1;
+const GET_AI_WEAPON_DAMAGE_MODIFIER: u64 = 0x5EB8_5DCA_9490_F214;
+// PED::SET_PED_ACCURACY (listing): (ped, int 0..100)
+const SET_PED_ACCURACY: u64 = 0xE2B6_2149_851E_47A3;
 const INPUT_ATTACK: u64 = joaat("INPUT_ATTACK") as u64;
 const BONES: [(&str, u32, f32); 2] = [("head", joaat("SKEL_Head"), 0.65), ("chest", joaat("SKEL_Spine3"), 0.3)];
 
@@ -91,8 +98,12 @@ pub const FORCE: usize = BASE + 12;
 pub const TELEPORT: usize = BASE + 13;
 /// Weapon damage multiplier (a slider, listed in Weapons, not in IDS: its index is saved apart).
 pub const DAMAGE: usize = BASE + 14;
-pub const END: usize = BASE + 15;
-pub const IDS: [usize; 14] = [AIMBOT, BONE, TARGET, COPS, FOV, SMOOTH, TRIGGER, ONE_SHOT, RAPID, NO_RECOIL, GRAVITY, DELETE, FORCE, TELEPORT];
+/// Damage AI weapons do (a slider; its index is saved apart).
+pub const AI_DAMAGE: usize = BASE + 15;
+/// Enemies fighting you get accuracy 0 (a switch).
+pub const BAD_AIM: usize = BASE + 16;
+pub const END: usize = BASE + 17;
+pub const IDS: [usize; 16] = [AIMBOT, BONE, TARGET, COPS, FOV, SMOOTH, TRIGGER, ONE_SHOT, RAPID, NO_RECOIL, GRAVITY, DELETE, FORCE, TELEPORT, AI_DAMAGE, BAD_AIM];
 
 const SWITCHES: [(usize, &str); 10] = [
     (AIMBOT, "Aimbot"),
@@ -111,6 +122,10 @@ const FOVS: [f32; 5] = [5.0, 10.0, 20.0, 45.0, 90.0];
 const SMOOTHS: [f32; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
 /// Weapon damage multiplier steps; index 0 is the game's (1.0). One-shot kill (100x) overrides it.
 const DAMAGES: [(f32, &str); 6] = [(1.0, ""), (1.5, "1.5x"), (2.0, "2x"), (3.0, "3x"), (5.0, "5x"), (10.0, "10x")];
+/// Damage AI weapons do; index 0 leaves the game's value alone. The native accepts 0..1 only.
+const AI_DAMAGES: [(f32, &str); 5] = [(1.0, ""), (0.5, "50%"), (0.25, "25%"), (0.1, "10%"), (0.0, "0%")];
+/// Bad enemy aim: frames between passes over the people near you.
+const BAD_AIM_EVERY: u32 = 30;
 const ONE_SHOT_DAMAGE: f32 = 100.0;
 const RANGE_M: f32 = 120.0;
 /// Teleport gun: frames to wait for this shot's impact before giving up.
@@ -123,6 +138,7 @@ static TARGET_I: AtomicUsize = AtomicUsize::new(0);
 static FOV_I: AtomicUsize = AtomicUsize::new(2);
 static SMOOTH_I: AtomicUsize = AtomicUsize::new(1);
 static DAMAGE_I: AtomicUsize = AtomicUsize::new(0);
+static AI_DAMAGE_I: AtomicUsize = AtomicUsize::new(0);
 static GAME: Mutex<Option<Game>> = Mutex::new(None);
 
 struct State {
@@ -139,8 +155,15 @@ struct State {
     tp_seen: Option<Option<[f32; 3]>>,
     /// teleport gun: frames left to wait for a new impact after a shot
     tp_left: u32,
+    /// AI damage modifier: the game's value read before we first changed it (None = untouched)
+    ai_orig: Option<f32>,
+    /// AI damage modifier last set (None = the game's)
+    ai_set: Option<f32>,
+    /// bad enemy aim: peds already given accuracy 0, and the frame counter
+    calmed: Vec<[u64; 2]>,
+    aim_frame: u32,
 }
-static STATE: Mutex<State> = Mutex::new(State { peds: Vec::new(), scanned: None, held: None, was_shooting: false, rapid_frame: 0, boosted: 1.0, boost_frame: 0, tp_seen: None, tp_left: 0 });
+static STATE: Mutex<State> = Mutex::new(State { peds: Vec::new(), scanned: None, held: None, was_shooting: false, rapid_frame: 0, boosted: 1.0, boost_frame: 0, tp_seen: None, tp_left: 0, ai_orig: None, ai_set: None, calmed: Vec::new(), aim_frame: 0 });
 
 fn on(row: usize) -> bool {
     ON.load(Ordering::Relaxed) >> (row - BASE) & 1 == 1
@@ -197,6 +220,11 @@ pub fn label(t: usize) -> String {
             0 => format!("{}: {}", tr("Weapon damage"), tr("game")),
             i => format!("{}: {}", tr("Weapon damage"), DAMAGES[i].1),
         },
+        AI_DAMAGE => match AI_DAMAGE_I.load(Ordering::Relaxed) % AI_DAMAGES.len() {
+            0 => format!("{}: {}", tr("Damage enemies do"), tr("game")),
+            i => format!("{}: {}", tr("Damage enemies do"), AI_DAMAGES[i].1),
+        },
+        BAD_AIM => format!("{}: {}", tr("Enemies miss (accuracy 0)"), if on(BAD_AIM) { "on" } else { "off" }),
         t => SWITCHES.iter().find(|s| s.0 == t).map_or_else(String::new, |s| format!("{}: {}", s.1, st(on(t)))),
     }
 }
@@ -218,6 +246,8 @@ pub fn help(t: usize) -> &'static str {
         FORCE => "Whatever you shoot flies away",
         TELEPORT => "You land where your bullet hits",
         DAMAGE => tr("Left / Right: your weapons do 1.5x to 10x damage (One-shot kill overrides it; experimental)"),
+        AI_DAMAGE => tr("Left / Right: AI weapons do 50% to 0% of their damage (experimental)"),
+        BAD_AIM => tr("People fighting you get accuracy 0; it stays on them after you switch it off (experimental)"),
         _ => "",
     }
 }
@@ -230,6 +260,7 @@ pub fn slider(t: usize) -> Option<(Option<usize>, usize)> {
         FOV => at(&FOV_I, FOVS.len()),
         SMOOTH => at(&SMOOTH_I, SMOOTHS.len()),
         DAMAGE => at(&DAMAGE_I, DAMAGES.len()),
+        AI_DAMAGE => at(&AI_DAMAGE_I, AI_DAMAGES.len()),
         _ => None,
     }
 }
@@ -241,6 +272,7 @@ pub fn step(t: usize, up: bool) -> String {
         FOV => (&FOV_I, FOVS.len()),
         SMOOTH => (&SMOOTH_I, SMOOTHS.len()),
         DAMAGE => (&DAMAGE_I, DAMAGES.len()),
+        AI_DAMAGE => (&AI_DAMAGE_I, AI_DAMAGES.len()),
         _ => return String::new(),
     };
     let v = a.load(Ordering::Relaxed) % n;
@@ -270,13 +302,14 @@ pub fn activate(_g: &Game, t: usize) -> String {
 
 pub fn to_settings() -> String {
     format!(
-        "combat={:x},{},{},{},{},{}\n",
+        "combat={:x},{},{},{},{},{},{}\n",
         ON.load(Ordering::Relaxed),
         BONE_I.load(Ordering::Relaxed),
         TARGET_I.load(Ordering::Relaxed),
         FOV_I.load(Ordering::Relaxed),
         SMOOTH_I.load(Ordering::Relaxed),
-        DAMAGE_I.load(Ordering::Relaxed)
+        DAMAGE_I.load(Ordering::Relaxed),
+        AI_DAMAGE_I.load(Ordering::Relaxed)
     )
 }
 
@@ -284,9 +317,9 @@ pub fn from_settings(v: Option<&str>) {
     let Some(v) = v else { return };
     let p: Vec<&str> = v.split(',').map(str::trim).collect();
     if let Some(b) = p.first().and_then(|s| u32::from_str_radix(s, 16).ok()) {
-        ON.store(b & ((1 << IDS.len()) - 1), Ordering::Relaxed);
+        ON.store(b & ((1 << (END - BASE)) - 1), Ordering::Relaxed);
     }
-    for (i, (a, n)) in [(&BONE_I, BONES.len()), (&TARGET_I, TARGETS.len()), (&FOV_I, FOVS.len()), (&SMOOTH_I, SMOOTHS.len()), (&DAMAGE_I, DAMAGES.len())].into_iter().enumerate() {
+    for (i, (a, n)) in [(&BONE_I, BONES.len()), (&TARGET_I, TARGETS.len()), (&FOV_I, FOVS.len()), (&SMOOTH_I, SMOOTHS.len()), (&DAMAGE_I, DAMAGES.len()), (&AI_DAMAGE_I, AI_DAMAGES.len())].into_iter().enumerate() {
         if let Some(x) = p.get(i + 1).and_then(|s| s.parse::<usize>().ok()).filter(|&x| x < n) {
             a.store(x, Ordering::Relaxed);
         }
@@ -300,7 +333,10 @@ pub fn reset_all() {
     FOV_I.store(2, Ordering::Relaxed);
     SMOOTH_I.store(1, Ordering::Relaxed);
     DAMAGE_I.store(0, Ordering::Relaxed);
-    STATE.lock().unwrap().held = None;
+    AI_DAMAGE_I.store(0, Ordering::Relaxed);
+    let mut s = STATE.lock().unwrap();
+    s.held = None;
+    s.calmed.clear();
 }
 
 /// The damage modifier the switches ask for: one-shot kill, else the multiplier.
@@ -308,8 +344,35 @@ fn damage_wanted() -> f32 {
     if on(ONE_SHOT) { ONE_SHOT_DAMAGE } else { DAMAGES[DAMAGE_I.load(Ordering::Relaxed) % DAMAGES.len()].0 }
 }
 
-/// Unload: the frame no longer runs, so put the damage modifier back now.
+/// The AI damage modifier the slider asks for (None = leave the game's).
+fn ai_damage_wanted() -> Option<f32> {
+    match AI_DAMAGE_I.load(Ordering::Relaxed) % AI_DAMAGES.len() {
+        0 => None,
+        i => Some(AI_DAMAGES[i].0),
+    }
+}
+
+/// What to send to the AI damage native this frame: (want, last set, game's original, frame) ->
+/// Some(value) on a change, a re-send every 60 frames, or the original when the slider goes back.
+fn ai_damage_send(want: Option<f32>, set: Option<f32>, orig: Option<f32>, frame: u32) -> Option<f32> {
+    match (want, set) {
+        (Some(w), s) if s != Some(w) || frame % 60 == 0 => Some(w.clamp(0.0, 1.0)),
+        (None, Some(_)) => Some(orig.filter(|o| (0.0..=1.0).contains(o)).unwrap_or(1.0)),
+        _ => None,
+    }
+}
+
+/// Unload: the frame no longer runs, so put the damage modifiers back now.
 pub fn shutdown() {
+    let ai = {
+        let mut s = STATE.lock().unwrap();
+        s.ai_set.take().map(|_| s.ai_orig.filter(|o| (0.0..=1.0).contains(o)).unwrap_or(1.0))
+    };
+    if let Some(v) = ai {
+        crate::scriptthread::call(move || {
+            native(SET_AI_WEAPON_DAMAGE_MODIFIER, &[f(v)]);
+        });
+    }
     if std::mem::replace(&mut STATE.lock().unwrap().boosted, 1.0) != 1.0 {
         crate::scriptthread::call(|| {
             if let Some(me) = native(PLAYER_PED_ID, &[]) {
@@ -491,8 +554,27 @@ pub fn frame() {
     let bits = ON.load(Ordering::Relaxed);
     let boosted = STATE.lock().unwrap().boosted;
     let want = damage_wanted();
-    if bits == 0 && boosted == 1.0 && want == 1.0 {
+    let ai_want = ai_damage_wanted();
+    let ai_set = STATE.lock().unwrap().ai_set;
+    if bits == 0 && boosted == 1.0 && want == 1.0 && ai_want.is_none() && ai_set.is_none() {
         return;
+    }
+    // AI damage modifier (a global): remember the game's value before the first change, put it back
+    // when the slider returns to "game"
+    {
+        let mut s = STATE.lock().unwrap();
+        if let Some(v) = ai_damage_send(ai_want, s.ai_set, s.ai_orig, s.boost_frame) {
+            if s.ai_set.is_none() && ai_want.is_some() {
+                s.ai_orig = native(GET_AI_WEAPON_DAMAGE_MODIFIER, &[]).map(|r| ff(r[0]));
+                crate::log!("combat: AI weapon damage modifier was {:?}, setting {v}", s.ai_orig);
+            }
+            native(SET_AI_WEAPON_DAMAGE_MODIFIER, &[f(v)]);
+            s.ai_set = ai_want;
+            if ai_want.is_none() {
+                crate::log!("combat: AI weapon damage modifier back to {v}");
+                s.ai_orig = None;
+            }
+        }
     }
     let Some(me) = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]]) else { return };
     if me[0] == 0 {
@@ -510,6 +592,35 @@ pub fn frame() {
     }
     if bits == 0 {
         return;
+    }
+    // bad enemy aim: every BAD_AIM_EVERY frames, accuracy 0 on people fighting you (once per ped)
+    if on(BAD_AIM) {
+        let due = {
+            let mut s = STATE.lock().unwrap();
+            s.aim_frame = s.aim_frame.wrapping_add(1);
+            s.aim_frame % BAD_AIM_EVERY == 0
+        };
+        if due {
+            refresh(me, false);
+            let (peds, done) = {
+                let s = STATE.lock().unwrap();
+                (s.peds.clone(), s.calmed.clone())
+            };
+            let mut newly = Vec::new();
+            for p in fresh(&peds, &done) {
+                if yes(IS_PED_IN_COMBAT, &[p[0], p[1], me[0], me[1]]) {
+                    native(SET_PED_ACCURACY, &[p[0], p[1], 0]);
+                    newly.push(p);
+                }
+            }
+            if !newly.is_empty() {
+                crate::log!("combat: accuracy 0 on {} ped(s) fighting you", newly.len());
+            }
+            let mut s = STATE.lock().unwrap();
+            let live = s.peds.clone();
+            s.calmed.retain(|h| live.contains(h));
+            s.calmed.extend(newly);
+        }
     }
     let in_car = native(GET_VEHICLE_PED_IS_USING, &[me[0], me[1], 0]).is_some_and(|r| r[0] != 0);
     let pid = native(GET_PLAYER_INDEX, &[]).map_or(0, |r| r[0] & 0xffff_ffff);
@@ -655,9 +766,37 @@ pub fn frame() {
     }
 }
 
+/// Peds in `peds` not yet in `done`.
+fn fresh(peds: &[[u64; 2]], done: &[[u64; 2]]) -> Vec<[u64; 2]> {
+    peds.iter().copied().filter(|p| !done.contains(p)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_damage_logic() {
+        // untouched: nothing sent
+        assert_eq!(ai_damage_send(None, None, None, 0), None);
+        // first set, then quiet until the 60-frame re-send
+        assert_eq!(ai_damage_send(Some(0.5), None, None, 1), Some(0.5));
+        assert_eq!(ai_damage_send(Some(0.5), Some(0.5), Some(0.8), 1), None);
+        assert_eq!(ai_damage_send(Some(0.5), Some(0.5), Some(0.8), 60), Some(0.5));
+        assert_eq!(ai_damage_send(Some(0.0), Some(0.5), Some(0.8), 7), Some(0.0));
+        // back to the game's: the saved original, or 1.0 if it was unreadable / out of range
+        assert_eq!(ai_damage_send(None, Some(0.5), Some(0.8), 3), Some(0.8));
+        assert_eq!(ai_damage_send(None, Some(0.5), None, 3), Some(1.0));
+        assert_eq!(ai_damage_send(None, Some(0.5), Some(f32::NAN), 3), Some(1.0));
+        assert!(AI_DAMAGES.iter().all(|d| (0.0..=1.0).contains(&d.0)));
+    }
+
+    #[test]
+    fn fresh_skips_done() {
+        let (a, b, c) = ([1, 0], [2, 0], [3, 0]);
+        assert_eq!(fresh(&[a, b, c], &[b]), vec![a, c]);
+        assert!(fresh(&[], &[a]).is_empty());
+    }
 
     #[test]
     fn hashes() {
@@ -698,6 +837,14 @@ mod tests {
         assert_eq!(damage_wanted(), 5.0);
         set(ONE_SHOT, true);
         assert_eq!(damage_wanted(), ONE_SHOT_DAMAGE);
+        AI_DAMAGE_I.store(3, Ordering::Relaxed);
+        set(BAD_AIM, true);
+        let s = to_settings();
+        reset_all();
+        assert_eq!(ai_damage_wanted(), None);
+        from_settings(s.trim().strip_prefix("combat="));
+        assert_eq!(ai_damage_wanted(), Some(0.1));
+        assert!(on(BAD_AIM) && on(ONE_SHOT));
         reset_all();
         assert_eq!(damage_wanted(), 1.0);
         // settings written before the multiplier existed keep it at the game's
