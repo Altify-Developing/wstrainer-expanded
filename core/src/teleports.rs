@@ -10,7 +10,7 @@ use crate::log;
 use std::sync::Mutex;
 
 /// Place names from the game and its marketing; not translated.
-pub const PLACES: [&str; 16] = [
+pub const PLACES: [&str; 24] = [
     "Vice City downtown",
     "Little Cuba",
     "Vice Beach",
@@ -27,6 +27,14 @@ pub const PLACES: [&str; 16] = [
     "Jason's safehouse",
     "Lucia's safehouse",
     "Shared safehouse",
+    "Keys gun shop",
+    "Keys mod shop",
+    "Keys beach",
+    "Keys prison",
+    "Beach hotel",
+    "Gellhorn mechanic",
+    "Car showroom",
+    "Car dealership",
 ];
 
 pub const BASE: usize = 4100;
@@ -41,12 +49,41 @@ pub const IDS: [usize; PLACES.len()] = {
     a
 };
 
-/// Built-in positions, by PLACES index. Strip club: a floor spot inside the club, from the club
-/// program 0x074C5C69 (interior box centred -6373.5, 3575.5, 8.5; stage -6368.2, 3558.8, 7.1;
-/// cage -6371.4, 3589.7, 7.1). The others are unknown.
+/// Built-in positions, by PLACES index, read from the decompiled story scripts (not visited in
+/// game). Each is a ped, prop or area spot the named script uses; script hash and confidence:
+/// - Strip club: a floor spot inside the club, from the club program 0x074C5C69 (interior box
+///   centred -6373.5, 3575.5, 8.5; stage -6368.2, 3558.8, 7.1; cage -6371.4, 3589.7, 7.1).
+/// - Vice City airport: airportheistdatahack 0x41A9F97B (54 spots); airportheistfinale,
+///   -recruit, -scope sit 200-700 m away. Medium.
+/// - Little Cuba: cubancontact 0x13EAF9D3 contact spot. Low (name inferred from the Cuban story).
+/// - Leonida Keys: keysbossshoprent 0xC287757F shop; all keysboss* scripts lie within 1 km. Medium.
+/// - Grassrivers: introairboat 0xE991E78D airboat dock. Low-medium.
+/// - Jason's safehouse: safehousemovefurniture 0xE01162B1 interior (with the Keys stash and
+///   house-attack scripts). Medium-low.
+/// - Shared safehouse: the motel used by motelwakeup 0x2AC6BEA2, billionairemotel, motelcheck.
+///   Low (it may be a story motel rather than a safehouse).
+/// - Extras: gunshoptutorial 0xFD01A51A, keysmodshoptutorial 0xCD3C3C04, recoverdroptipbeach
+///   0x4F16450D, introprison 0x541853B2, hotelwidowintro 0xF30FE93C, mechaniccontact 0x9D86D5EB,
+///   showroomcontact 0x7915DFDF, moneycardealership 0x2E193303. Medium.
+/// Downtown, Vice/Ocean Beach, Port Gellhorn, the raceway, Ambrosia, Mount Kalaga, Kelly County
+/// and Lucia's safehouse are unknown.
 pub const DEFAULTS: [Option<[f32; 3]>; PLACES.len()] = {
     let mut a = [None; PLACES.len()];
+    a[1] = Some([-1220.98, 83.70, 0.87]);
+    a[4] = Some([-1856.86, -986.48, 3.80]);
+    a[7] = Some([-2950.00, -6374.39, 3.63]);
+    a[8] = Some([-5074.70, -1814.51, 6.15]);
     a[12] = Some([-6382.16, 3563.26, 6.69]);
+    a[13] = Some([-2351.61, -5527.48, 6.18]);
+    a[15] = Some([-5367.37, 3483.08, 65.80]);
+    a[16] = Some([-2143.33, -5528.11, 5.07]);
+    a[17] = Some([-3089.28, -6603.54, 3.41]);
+    a[18] = Some([-3330.00, -5293.20, 0.90]);
+    a[19] = Some([-2257.04, -5271.19, 2.96]);
+    a[20] = Some([1993.72, 1583.27, 4.65]);
+    a[21] = Some([-6454.21, 3275.94, 4.24]);
+    a[22] = Some([-2641.57, 825.89, 3.67]);
+    a[23] = Some([-580.08, 1468.32, 2.77]);
     a
 };
 
