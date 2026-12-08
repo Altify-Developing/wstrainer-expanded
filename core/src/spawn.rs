@@ -1062,7 +1062,12 @@ pub fn vehicle_to_world(g: &Game, veh: u64, _world: [f32; 3], _dir: [f32; 2]) ->
         wake(veh, g.base + 0x0ab4_40c8);
         log!("spawn: vehicle {veh:#x} in world {:#x}, woken", read::<u32>(veh + 0xa4).unwrap_or(0));
         LAST_VEHICLE.store(veh, std::sync::atomic::Ordering::Relaxed);
-        SPAWNED_VEHICLES.lock().unwrap().push(veh);
+        {
+            // vehicles the game removed stay listed otherwise: one entry per spawn for the session
+            let mut l = SPAWNED_VEHICLES.lock().unwrap();
+            l.retain(|&v| v != veh && is_live_vehicle(&g, v));
+            l.push(veh);
+        }
     })
     .is_some()
 }
