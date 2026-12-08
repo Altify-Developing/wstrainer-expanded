@@ -173,6 +173,9 @@ fn run() {
             if pressed(VK_CONTROL) { props::remove_last() } else { props::spawn(&g) }
         }
         f11 = n11;
+        if dev {
+            guard("body sizes keys", bodyscale::iso_keys);
+        }
         let n12 = dev && pressed(VK_F12);
         if n12 && !f12 {
             props::step(if pressed(VK_SHIFT) { -1 } else { 1 });

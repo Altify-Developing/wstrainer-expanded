@@ -143,11 +143,11 @@ const NONE: Part = part(&[], &[], EVEN, 1.0, 0.6, [0.0; 3], 10.0, None);
 /// Bone numbers are Lucia's (other leads share the rig). Root space: x left, -y forward, z up.
 const BONES: [Part; N] = [
     // breast L (0xb9f605fe, bone 495) / R (0x9588b38e, 502); their sibling helpers 498 / 505
-    part(&[0xB9F6_05FE, 0x9588_B38E], &[0xD162_4A07, 0xEC1E_6328, 0x357C_CAC0, 0xC20A_F69B, 0x15B4_A0CF, 0x5E8B_E823], BREAST, 1.0, 0.3, [GROW_UP_M, 0.006, -0.006], -1.5, None),
+    part(&[0xB9F6_05FE, 0x9588_B38E], &[0xD162_4A07, 0xEC1E_6328, 0x357C_CAC0, 0xC20A_F69B, 0x15B4_A0CF, 0x5E8B_E823, 0x142C_5DE5, 0x7260_A99F, 0xD319_5E21], BREAST, 1.0, 0.3, [GROW_UP_M, 0.006, -0.006], -1.5, None),
     NONE,
     // MH_L_Butt (77) and its mirror 83; soft: RB_L_Hip 36 / 72 and outer hip helpers 78 / 84.
     // Local x points down, y forward, z sideways: the centre moves down and back.
-    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB, 0x5705_BDD7, 0x948E_8A84, 0x8F1A_A0F9, 0x4FE9_3649, 0x3AC8_C682], BUTT, 0.85, 0.55, [0.0, -0.008, 0.01], -0.8, None),
+    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB, 0x5705_BDD7, 0x948E_8A84, 0x8F1A_A0F9, 0x4FE9_3649, 0x3AC8_C682, 0x2419_545A, 0xA686_292D], BUTT, 0.85, 0.55, [0.0, -0.008, 0.01], -0.8, None),
     // thigh twist helpers at mid thigh: L 33, 35 / R 69, 71 (the roll bones at the hip barely skin)
     part(&[0x15D3_296B, 0x84AF_C49B, 0x953F_F967, 0xA716_77D5], &[], EVEN, 1.0, 0.6, [0.0; 3], 1.5, Some([0.03, 0.013, -0.417])),
     // calf muscle helpers behind the shin: L 25, 26 / R 61, 62 (22 / 58 carry the foot: stumps)
@@ -206,6 +206,7 @@ static PEDS: Mutex<[(u64, u64); 2]> = Mutex::new([(0, 0); 2]);
 
 struct Bone {
     soft: bool,
+    hash: u32,
     /// Lower breast bone: carries the chest lift.
     lower: bool,
     /// Counter-scale against the parent breast (nipples).
@@ -726,6 +727,11 @@ fn before(ctx: u64, args: [u64; 3]) {
                     wrote.clear();
                 }
                 let mut a = axes(f[p], bone);
+                let iso = ISO.load(Ordering::Relaxed);
+                let iso2 = ISO2.load(Ordering::Relaxed);
+                if iso != 0 && ISO_BONES[iso].1.contains(&bone.hash) || iso2 != 0 && ISO_BUTT[iso2].1.contains(&bone.hash) {
+                    a = [0.5; 3];
+                }
                 if p == 0 && bone.lower && !OFFSETS {
                     let l = (1.0 - LIFT_LOWER * (f[LIFT] - 1.0)).clamp(0.6, 1.4);
                     a = a.map(|x| x * l);
@@ -978,6 +984,44 @@ fn chain_of(k: u32, v: u32, own_lane: u16, tracks: u64, defs: u64, total: u32) -
     (up.into_iter().map(|(_, l, r)| (l, r)).collect(), own, rest)
 }
 
+/// Dev bone-isolation test (Numpad + / -): shrinks one candidate pair near the top's knot to
+/// 0.5 so the user can say which one sits under the skin patches.
+static ISO: AtomicUsize = AtomicUsize::new(0);
+const ISO_BONES: [(&str, [u32; 2]); 5] = [
+    ("off", [0, 0]),
+    ("1: bone 531, chest front centre below the breasts", [0x142C_5DE5, 0]),
+    ("2: bones 460 / 462, below-outer breast", [0x7260_A99F, 0xD319_5E21]),
+    ("3: bones 498 / 505, breast neighbour helpers", [0xD162_4A07, 0xEC1E_6328]),
+    ("4: bones 497 / 504, lower breast", [0x15B4_A0CF, 0x5E8B_E823]),
+];
+/// Candidates only in the list for the isolation test: otherwise left alone.
+const ISO_ONLY: [u32; 5] = [0x142C_5DE5, 0x7260_A99F, 0xD319_5E21, 0x2419_545A, 0xA686_292D];
+/// Second list (Numpad * and /): candidates near the shorts' hem at the bottom of the cleft.
+static ISO2: AtomicUsize = AtomicUsize::new(0);
+const ISO_BUTT: [(&str, [u32; 2]); 6] = [
+    ("off", [0, 0]),
+    ("B1: bones 29 / 65, upper thigh helpers", [0x5705_BDD7, 0x948E_8A84]),
+    ("B2: bones 30 / 66, MH thigh helpers", [0x2419_545A, 0xA686_292D]),
+    ("B3: bones 36 / 72, hip helpers", [0xC261_9D2C, 0x5989_73DE]),
+    ("B4: bones 77 / 83, butt main bones", [0x3082_960E, 0xA6CB_B422]),
+    ("B5: bones 78 / 84, outer hip helpers", [0xDC0A_C9BD, 0xFDC3_79BB]),
+];
+
+/// Numpad + / - (dev builds): next / previous isolation candidate.
+pub fn iso_keys() {
+    static HELD: AtomicU32 = AtomicU32::new(0);
+    let keys = [0x6B, 0x6D, 0x6A, 0x6F].iter().enumerate().fold(0u32, |a, (i, &k)| a | (u32::from(crate::pressed(k)) << i));
+    let was = HELD.swap(keys, Ordering::Relaxed);
+    let edge = |i: u32| keys & (1 << i) != 0 && was & (1 << i) == 0;
+    for (list, at, up, down) in [(&ISO_BONES[..], &ISO, 0, 1), (&ISO_BUTT[..], &ISO2, 2, 3)] {
+        let n = list.len();
+        let step = if edge(up) { 1 } else if edge(down) { n - 1 } else { continue };
+        let k = (at.load(Ordering::Relaxed) + step) % n;
+        at.store(k, Ordering::Relaxed);
+        log!("body sizes: isolation test {}", list[k].0);
+    }
+}
+
 static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Log lines queued from the hook thread, written from the worker tick.
@@ -1159,7 +1203,7 @@ fn build(ctx: u64) -> Option<Cache> {
         let lane_of = |i: u16| (i & 0x8000 == 0 && uses_any.get(&(i & 0x7fff)) == Some(&1)).then(|| 4 * u64::from(i & 0x7fff)).filter(|l| l % 16 == 0);
         let rot = lane_of(w[1]).filter(|_| q.iter().all(|x| x.is_finite()) && (q.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 0.01).map(|l| (l, q));
         let pos = lane_of(w[0]).filter(|_| t[..3].iter().all(|x| x.is_finite() && x.abs() < 2.0)).map(|l| (l, [t[0], t[1], t[2]]));
-        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { soft: false, lower: false, counter: false, zout: 1.0, chain, own, rest, spring: false, gain: 1.0, share: 0.6, push: [0.0; 3], rot, pos, shape: EVEN, slot: lane, def })
+        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { soft: false, hash, lower: false, counter: false, zout: 1.0, chain, own, rest, spring: false, gain: 1.0, share: 0.6, push: [0.0; 3], rot, pos, shape: EVEN, slot: lane, def })
     };
     let parts = BONES
         .iter()
@@ -1177,13 +1221,21 @@ fn build(ctx: u64) -> Option<Cache> {
                 if NIPPLES.contains(&h) {
                     bone.counter = true;
                 }
+                if ISO_ONLY.contains(&h) {
+                    bone.share = 0.0;
+                }
                 bone.lower = LOWER_BREAST.contains(&h);
                 // outer hip (78 / 84, waistband height) less, upper thigh (29 / 65) more: growth
                 // tapers toward the waistband and sits low on the outer cheek
                 if OUTER_HIPS.contains(&h) {
                     let low = LOW_HIPS.contains(&h);
-                    bone.share = if low { HIP_SHARE } else { HIP_SHARE * 0.6 };
-                    bone.push = outward([0.0, 0.0, if low { HIP_OUT_M * 0.6 } else { HIP_OUT_M }], bone);
+                    bone.share = if low { 1.0 } else { HIP_SHARE * 0.6 };
+                    // the upper-thigh helpers would also grow inward and close the thigh gap:
+                    // little sideways scale, the width comes from an outward shift instead
+                    if low {
+                        bone.shape = [0.7, 0.6, 0.5];
+                    }
+                    bone.push = outward([0.0, 0.0, if low { HIP_OUT_M * 0.8 } else { HIP_OUT_M }], bone);
                 }
                 if TUCKS.iter().any(|t| t.0 == h) || [0x4FE9_3649_u32, 0x3AC8_C682].contains(&h) {
                     bone.share = SHRINK;
