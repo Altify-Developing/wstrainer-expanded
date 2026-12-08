@@ -433,7 +433,7 @@ fn plan(expect: &[u8], pair: usize, locked: &[i64], patches: &[Patch]) -> Result
 /// write and refuses (and disarms the guard) if any watched byte is not what was validated.
 fn commit(g: &mut Guard, patches: Vec<Patch>, why: &str) -> Result<usize, String> {
     if !g.armed {
-        return Err("editing stopped for this block".into());
+        return Err(tr("editing stopped for this block").into());
     }
     if patches.is_empty() {
         return Ok(0);
@@ -451,10 +451,10 @@ fn commit(g: &mut Guard, patches: Vec<Patch>, why: &str) -> Result<usize, String
         Ok(())
     });
     match r {
-        None => Err("game thread not available".into()),
+        None => Err(tr("game thread not available").into()),
         Some(Err(o)) => {
             g.armed = false;
-            let e = if o == usize::MAX { "block no longer readable".to_string() } else { format!("bytes at +{o:#x} changed since validation") };
+            let e = if o == usize::MAX { tr("block no longer readable").to_string() } else { tr("bytes at {at} changed since validation").replacen("{at}", &format!("+{o:#x}"), 1) };
             log!("handling: refused {why} at {:#x} and stopped editing this block: {e}", g.block);
             Err(e)
         }
@@ -552,7 +552,7 @@ fn refresh(s: &mut State, forced: Option<Option<u64>>) {
             gd.armed = false;
             log!("handling: block {:#x} changed at +{o:#x} outside the editor; editing stopped for it", f.block);
         }
-        s.status = if gd.armed { Status::Ready } else { Status::Stopped("block changed outside the editor".into()) };
+        s.status = if gd.armed { Status::Ready } else { Status::Stopped(tr("block changed outside the editor").into()) };
         return;
     }
     if !verdict.ok() {
@@ -663,11 +663,11 @@ fn label_locked(s: &mut State, k: usize) -> String {
 fn extra_label(x: &Extra, r: usize) -> String {
     let Some(&n) = EXTRA_NAMES.get(r) else { return String::new() };
     let v = match r {
-        0 => (if x.gravity { "on" } else { "off" }).to_string(),
+        0 => (if x.gravity { tr("on") } else { tr("off") }).to_string(),
         1 => format!("{:.1}x", x.power),
         2 => if x.vmax <= 0.0 { tr("game").into() } else { format!("{:.0}", x.vmax) },
-        3 => (if x.grip { "on" } else { "off" }).to_string(),
-        4 => (if x.burst { "on" } else { "off" }).to_string(),
+        3 => (if x.grip { tr("on") } else { tr("off") }).to_string(),
+        4 => (if x.burst { tr("on") } else { tr("off") }).to_string(),
         5 => if x.livery < 0 { tr("game").into() } else { x.livery.to_string() },
         _ => COLOURS[x.colour].0.to_string(),
     };
