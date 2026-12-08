@@ -841,3 +841,12 @@ font = "Microsoft YaHei UI"
 "Mark every item of type" = "标记该类型的全部"
 "Left / Right: people, props or vehicles; Enter selects the next placed item of that type" = "Left / Right：人物、道具或载具；Enter 选中该类型的下一个已放置物体"
 "Left / Right: people, props or vehicles; Enter marks every placed item of that type, or unmarks them when all are marked" = "Left / Right：人物、道具或载具；Enter 标记该类型的所有已放置物体，若已全部标记则取消标记"
+
+# handling9: handling files (Claude translations, unchecked)
+"Save handling to file" = "保存操控数据到文件"
+"Load handling file" = "加载操控文件"
+"Saves every handling number of the car you are in to a file named after the model, beside the log; changes nothing" = "把你所在车辆的全部操控数值保存到日志旁、以车型命名的文件；不改变任何东西"
+"Loads the model's handling file; writes only fields a live test has confirmed, skips the rest (see log; untested)" = "加载该车型的操控文件；只写入已在游戏中验证的字段，其余跳过（见日志；未测试）"
+"Saved, values" = "已保存，数值"
+"Written / skipped (see log)" = "已写入 / 已跳过（见日志）"
+"No handling file for this model yet" = "该车型还没有操控文件"

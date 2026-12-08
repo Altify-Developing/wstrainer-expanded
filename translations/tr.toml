@@ -829,3 +829,12 @@ language = "Türkçe"
 "Mark every item of type" = "Bu türdeki her şeyi işaretle"
 "Left / Right: people, props or vehicles; Enter selects the next placed item of that type" = "Left / Right: insanlar, objeler veya araçlar; Enter o türdeki bir sonraki yerleştirilmiş öğeyi seçer"
 "Left / Right: people, props or vehicles; Enter marks every placed item of that type, or unmarks them when all are marked" = "Left / Right: insanlar, objeler veya araçlar; Enter o türdeki tüm yerleştirilmiş öğeleri işaretler, hepsi işaretliyse işareti kaldırır"
+
+# handling9: handling files (Claude translations, unchecked)
+"Save handling to file" = "Yol tutuşu dosyaya kaydet"
+"Load handling file" = "Yol tutuşu dosyasını yükle"
+"Saves every handling number of the car you are in to a file named after the model, beside the log; changes nothing" = "Bindiğin aracın tüm yol tutuşu değerlerini, günlüğün yanına model adıyla bir dosyaya kaydeder; hiçbir şeyi değiştirmez"
+"Loads the model's handling file; writes only fields a live test has confirmed, skips the rest (see log; untested)" = "Modelin yol tutuşu dosyasını yükler; yalnızca oyunda doğrulanmış alanları yazar, gerisini atlar (günlüğe bak; denenmedi)"
+"Saved, values" = "Kaydedildi, değer"
+"Written / skipped (see log)" = "Yazılan / atlanan (günlüğe bak)"
+"No handling file for this model yet" = "Bu model için henüz yol tutuşu dosyası yok"

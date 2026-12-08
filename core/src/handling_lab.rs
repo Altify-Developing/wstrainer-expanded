@@ -291,9 +291,10 @@ pub const PRESETS: &[Preset] = &[
 
 /// Writes that must happen together: changing the first field also sets the second from it.
 /// Steering lock: the game keeps 1/lock beside it (finaliser 0x140ef9f10).
-const LINKED: &[(&str, u64, u64)] = &[("Wheels", 0x08, 0x0c)];
+/// (handling_vi::LINKED, shared with handling files)
+use vi::LINKED;
 
-fn linked_value(v: f32) -> f32 {
+pub(crate) fn linked_value(v: f32) -> f32 {
     if v > 0.0 { 1.0 / v } else { 1.0 }
 }
 
@@ -395,7 +396,7 @@ fn stock_of(at: u64) -> Option<u32> {
 
 /// The only write path of this module: on the game thread, check that every address still holds the
 /// value seen at planning time, then write all of them; or write nothing.
-fn commit(writes: Vec<Write>) -> Result<usize, String> {
+pub(crate) fn commit(writes: Vec<Write>) -> Result<usize, String> {
     if writes.is_empty() {
         return Ok(0);
     }
@@ -465,7 +466,7 @@ pub fn restore_all() -> String {
 
 // ---- devcmd ----
 
-fn tag_ok(t: &str) -> bool {
+pub(crate) fn tag_ok(t: &str) -> bool {
     !t.is_empty() && t.len() <= 32 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
@@ -473,17 +474,17 @@ fn snap_path(tag: &str) -> Option<std::path::PathBuf> {
     crate::log::beside(&format!("handling-snap-{tag}.txt"))
 }
 
-struct Live {
-    vehicle: u64,
-    name: u32,
-    parent: u32,
-    parts: Vec<(&'static str, u64)>,
+pub(crate) struct Live {
+    pub vehicle: u64,
+    pub name: u32,
+    pub parent: u32,
+    pub parts: Vec<(&'static str, u64)>,
 }
 
 /// The car you are in. Read-only commands (`write` false) fall back to the nearest car within
 /// 3 m; a preset never does, since the nearest car can be one beside you in traffic and a preset
 /// changes every car of its model.
-fn live(g: &Game, write: bool) -> Result<Live, String> {
+pub(crate) fn live(g: &Game, write: bool) -> Result<Live, String> {
     let v = match crate::vehx::my_vehicle(g) {
         Some(v) => v,
         None if write => return Err("get in the car first (presets only change the car you are in)".into()),

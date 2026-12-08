@@ -28,6 +28,7 @@ mod game;
 mod garage;
 mod gamethread;
 mod handling;
+mod handling_file;
 mod handling_lab;
 mod handling_vi;
 mod height;
