@@ -27,7 +27,7 @@ const MARK: u32 = u32::MAX;
 
 pub const PARTS: [&str; 11] = ["Chest", "Stomach", "Buttocks", "Thighs", "Calves", "Upper arms", "Forearms", "Hands", "Feet", "Neck", "Head"];
 pub const WHO: [&str; 2] = ["you", "partner"];
-pub const STEPS: [f32; 14] = [0.25, 0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
+pub const STEPS: [f32; 15] = [0.25, 0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 10.0];
 const ONE: u8 = 4;
 const N: usize = PARTS.len();
 pub const ACTIONS: usize = 600;
@@ -73,6 +73,8 @@ static GATEWAY: AtomicU64 = AtomicU64::new(0);
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
 static TARGET_HITS: AtomicU64 = AtomicU64::new(0);
+static APPLIED: AtomicU64 = AtomicU64::new(0);
+static SAMPLE: AtomicU64 = AtomicU64::new(0);
 static TARGET: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static MODEL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static FACTOR: [[AtomicU32; N]; 2] = [const { [const { AtomicU32::new(0x3f80_0000) }; N] }; 2];
@@ -82,6 +84,7 @@ static STORE: Mutex<Option<HashMap<u32, [u8; N]>>> = Mutex::new(None);
 static PEDS: Mutex<[(u64, u64); 2]> = Mutex::new([(0, 0); 2]);
 
 struct Bone {
+    /// Byte offset of the scale lane inside the pose pool (pools move per frame).
     slot: u64,
     def: [f32; 3],
 }
@@ -218,6 +221,7 @@ pub fn tick(g: &Game) {
 }
 
 fn tick_now(g: &Game) {
+    flush_pending();
     let has_store = STORE.lock().unwrap().as_ref().is_some_and(|s| !s.is_empty());
     let Ok(me) = crate::game::player_ped(g) else {
         clear_targets();
@@ -257,10 +261,13 @@ fn tick_now(g: &Game) {
     if diag {
         let f: Vec<Vec<f32>> = (0..2).map(|w| FACTOR[w].iter().map(|x| f32::from_bits(x.load(Ordering::Relaxed))).collect()).collect();
         log!(
-            "body sizes: diag hooked={} calls={} target_hits={} distinct_ctx_last_500ms={} peds=[{:#x},{:#x}] models=[{:08x},{:08x}] targets=[{:#x},{:#x}] factors_you={:?} factors_partner={:?}",
+            "body sizes: diag hooked={} calls={} target_hits={} scale_writes={} last_x={}->{} distinct_ctx_last_500ms={} peds=[{:#x},{:#x}] models=[{:08x},{:08x}] targets=[{:#x},{:#x}] factors_you={:?} factors_partner={:?}",
             AT.load(Ordering::Relaxed) != 0,
             CALLS.load(Ordering::Relaxed),
             TARGET_HITS.load(Ordering::Relaxed),
+            APPLIED.load(Ordering::Relaxed),
+            f32::from_bits(SAMPLE.load(Ordering::Relaxed) as u32),
+            f32::from_bits((SAMPLE.load(Ordering::Relaxed) >> 32) as u32),
             seen.len(),
             peds[0].0,
             peds[1].0,
@@ -276,19 +283,13 @@ fn tick_now(g: &Game) {
         let (ped, ctx) = peds[who];
         let want = ped != 0 && FACTOR[who].iter().any(|f| f.load(Ordering::Relaxed) != 1.0f32.to_bits());
         if !want {
-            TARGET[who].store(if ped != 0 { ctx } else { 0 }, Ordering::SeqCst);
+            TARGET[who].store(if ped != 0 { ped + 0x40 } else { 0 }, Ordering::SeqCst);
             continue;
         }
-        if ctx != 0 && seen.contains(&ctx) {
-            TARGET[who].store(ctx, Ordering::SeqCst);
-            continue;
-        }
-        let found = find_ctx(ped, &seen).unwrap_or(0);
-        if diag || found != ctx {
-            log!("body sizes: {} skeleton {}", WHO[who], if found != 0 { format!("found at {found:#x}") } else { "not found yet".into() });
-        }
-        peds[who].1 = found;
-        TARGET[who].store(found, Ordering::SeqCst);
+        // The pose block's entity matrix pointer (+0x10) is the ped's matrix at ped + 0x40.
+        let _ = (ctx, &seen);
+        peds[who].1 = ped + 0x40;
+        TARGET[who].store(ped + 0x40, Ordering::SeqCst);
     }
     *PEDS.lock().unwrap() = peds;
     SEEN.lock().unwrap().clear();
@@ -405,7 +406,7 @@ fn ensure_hook(g: &Game) {
         EXPECT,
         |t, back| {
             GATEWAY.store(t + 16, Ordering::SeqCst);
-            stub(detour as extern "system" fn(u64, u64, u64, u64, u64) -> u64 as usize as u64, back)
+            stub(detour as extern "system" fn(u64, u64, f32, u64, u64) -> u64 as usize as u64, back)
         },
         3,
     );
@@ -438,19 +439,18 @@ pub fn remove() {
     while IN_FLIGHT.load(Ordering::SeqCst) != 0 {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    if let Some(h) = HOOK.lock().unwrap().take() {
-        for (slot, (orig, new)) in h.wrote {
-            let _ = put(slot, new, orig);
-        }
-    }
+    // Pose pools are refilled every frame and reused, so nothing is written back here.
+    drop(HOOK.lock().unwrap().take());
 }
 
-extern "system" fn detour(a: u64, b: u64, ctx: u64, d: u64, e: u64) -> u64 {
+/// Hooked on the skeleton update proper (RVA 0x429d220): arg 3 is a float (xmm2), arg 5 is the
+/// pose block (skeleton context + 0xc0), already filled in by the caller.
+extern "system" fn detour(a: u64, b: u64, t: f32, d: u64, pose: u64) -> u64 {
     IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     CALLS.fetch_add(1, Ordering::Relaxed);
-    crate::guard("body sizes", || before(ctx, [a, b, d]));
-    let original: extern "system" fn(u64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(GATEWAY.load(Ordering::SeqCst) as usize) };
-    let r = original(a, b, ctx, d, e);
+    crate::guard("body sizes", || if ptr_ok(pose) { before(pose - 0xc0, [a, b, d]) });
+    let original: extern "system" fn(u64, u64, f32, u64, u64) -> u64 = unsafe { std::mem::transmute(GATEWAY.load(Ordering::SeqCst) as usize) };
+    let r = original(a, b, t, d, pose);
     IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
     r
 }
@@ -472,7 +472,8 @@ fn before(ctx: u64, args: [u64; 3]) {
     {
         s.push(ctx);
     }
-    let Some(who) = TARGET.iter().position(|t| t.load(Ordering::Relaxed) == ctx) else { return };
+    let Some(mat) = read::<u64>(ctx + 0xd0).filter(|&m| m != 0) else { return };
+    let Some(who) = TARGET.iter().position(|t| t.load(Ordering::Relaxed) == mat) else { return };
     TARGET_HITS.fetch_add(1, Ordering::Relaxed);
     let f: [f32; N] = std::array::from_fn(|p| f32::from_bits(FACTOR[who][p].load(Ordering::Relaxed)));
     let Ok(mut h) = HOOK.try_lock() else { return };
@@ -480,8 +481,15 @@ fn before(ctx: u64, args: [u64; 3]) {
     if f.iter().all(|&x| x == 1.0) && h.wrote.is_empty() {
         return;
     }
-    let Some(tracks) = read::<u64>(ctx + 0xc0) else { return };
-    let stale = h.cache.get(&ctx).is_none_or(|c| c.tracks != tracks || c.age > 600);
+    let Some(key) = read::<[u64; 4]>(ctx + 0xc0) else { return };
+    // Cache per pose pool (a ped can have more than one pose block per frame).
+    let tracks = key[0] ^ key[1].rotate_left(16);
+    let slot_key = tracks;
+    let pool = key[3];
+    if !ptr_ok(pool) {
+        return;
+    }
+    let stale = h.cache.get(&slot_key).is_none_or(|c| c.tracks != tracks || c.age > 600);
     if stale {
         if h.cache.len() > 16 {
             h.cache.clear();
@@ -489,33 +497,57 @@ fn before(ctx: u64, args: [u64; 3]) {
         match build(ctx) {
             Some(c) => {
                 let found: Vec<usize> = c.parts.iter().map(Vec::len).collect();
-                if h.cache.get(&ctx).is_none_or(|o| o.tracks != tracks) {
-                    log!("body sizes: {} bones per part {found:?}", WHO[who]);
+                if h.cache.get(&slot_key).is_none_or(|o| o.tracks != tracks) {
+                    later(format!("body sizes: {} bones per part {found:?}", WHO[who]));
                 }
-                h.cache.insert(ctx, c);
+                h.cache.insert(slot_key, Cache { tracks, ..c });
             }
             None => {
-                if h.cache.remove(&ctx).is_some() || TARGET_HITS.load(Ordering::Relaxed) < 4 {
-                    log!("body sizes: {} skeleton {ctx:#x} rejected: {}", WHO[who], why_not(ctx).unwrap_or("bone map read failed"));
+                if h.cache.remove(&slot_key).is_some() || TARGET_HITS.load(Ordering::Relaxed) < 4 {
+                    later(format!("body sizes: {} skeleton {ctx:#x} rejected: {}", WHO[who], why_not(ctx).unwrap_or("bone map read failed")));
                 }
-                h.cache.remove(&ctx);
+                h.cache.remove(&slot_key);
                 return;
             }
         }
     }
     let Hook { cache, wrote } = h;
-    let Some(c) = cache.get_mut(&ctx) else { return };
+    let Some(c) = cache.get_mut(&slot_key) else { return };
     c.age += 1;
     for (p, bones) in c.parts.iter().enumerate() {
         for bone in bones {
-            apply(bone, f[p], wrote);
+            let slot = pool + bone.slot;
+            if slot % 16 == 0 {
+                if wrote.len() > 4096 {
+                    wrote.clear();
+                }
+                apply(slot, bone.def, f[p], wrote);
+            }
         }
     }
 }
 
-fn apply(bone: &Bone, f: f32, wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
-    let Some(cur) = read::<[u32; 3]>(bone.slot) else { return };
-    let prev = wrote.get(&bone.slot).copied();
+static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Log lines queued from the hook thread, written from the worker tick.
+fn flush_pending() {
+    let v = std::mem::take(&mut *PENDING.lock().unwrap());
+    for l in v {
+        log!("{l}");
+    }
+}
+
+fn later(l: String) {
+    if let Ok(mut q) = PENDING.try_lock()
+        && q.len() < 64
+    {
+        q.push(l);
+    }
+}
+
+fn apply(slot: u64, def: [f32; 3], f: f32, wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
+    let Some(cur) = read::<[u32; 3]>(slot) else { return };
+    let prev = wrote.get(&slot).copied();
     let orig = match prev {
         Some((o, w)) if w == cur => o,
         _ => cur,
@@ -523,17 +555,19 @@ fn apply(bone: &Bone, f: f32, wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
     if f == 1.0 {
         if let Some((o, w)) = prev {
             if w == cur {
-                let _ = put(bone.slot, w, o);
+                let _ = put(slot, w, o);
             }
-            wrote.remove(&bone.slot);
+            wrote.remove(&slot);
         }
         return;
     }
-    let Some(new) = scaled(orig, bone.def, f) else { return };
-    if put(bone.slot, cur, new) {
-        wrote.insert(bone.slot, (orig, new));
+    let Some(new) = scaled(orig, def, f) else { return };
+    if put(slot, cur, new) {
+        APPLIED.fetch_add(1, Ordering::Relaxed);
+        SAMPLE.store(u64::from(orig[0]) | (u64::from(new[0]) << 32), Ordering::Relaxed);
+        wrote.insert(slot, (orig, new));
     } else {
-        wrote.remove(&bone.slot);
+        wrote.remove(&slot);
     }
 }
 
@@ -593,8 +627,8 @@ fn build(ctx: u64) -> Option<Cache> {
     let s = read::<u64>(ctx + 0xc8).filter(|&p| ptr_ok(p))?;
     let pool = read::<u64>(ctx + 0xd8).filter(|&p| ptr_ok(p))?;
     let total = bone_count(s)?.min(MAX_BONES);
-    let map = read_bytes(ctx + 0xe0, total as usize * 2)?;
-    let track = |b: u32| u16::from_le_bytes([map[2 * b as usize], map[2 * b as usize + 1]]);
+    // This build keeps one track record per bone, in bone order (record n is bone n).
+    let track = |b: u32| b as u16;
     let mut uses: HashMap<u16, u32> = HashMap::new();
     for b in 0..total {
         let t = track(b);
@@ -622,11 +656,12 @@ fn build(ctx: u64) -> Option<Cache> {
             return None;
         }
         let slot = pool + 4 * u64::from(idx);
+        let lane = 4 * u64::from(idx);
         let sd = read::<u64>(s + 0x18 + 8 * u64::from(k)).filter(|&p| ptr_ok(p))?;
         let defs = read::<u64>(sd + 0x28).filter(|&p| ptr_ok(p))?;
         let d = read::<[f32; 4]>(defs + 0x50 * u64::from(v) + 0x20)?;
         let def = [d[0], d[1], d[2]];
-        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { slot, def })
+        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { slot: lane, def })
     };
     let parts = BONES
         .iter()
@@ -694,7 +729,7 @@ mod tests {
     fn steps_and_range() {
         assert_eq!(STEPS[ONE as usize], 1.0);
         assert_eq!(STEPS[0], 0.25);
-        assert_eq!(STEPS[STEPS.len() - 1], 5.0);
+        assert_eq!(STEPS[STEPS.len() - 1], 10.0);
         assert!(STEPS.windows(2).all(|w| w[0] < w[1]));
         assert!(STEPS.len() <= 16);
         assert_eq!(RESET, ACTIONS + 22);
@@ -707,7 +742,7 @@ mod tests {
         assert_eq!(scaled([MARK, MARK, MARK], [1.0; 3], 0.5), Some([0.5f32.to_bits(); 3]));
         assert_eq!(scaled([f32::NAN.to_bits(), one, one], [1.0; 3], 2.0), None);
         assert_eq!(scaled([0.0f32.to_bits(), one, one], [1.0; 3], 2.0), None);
-        assert_eq!(scaled([one, one, one], [1.0; 3], 100.0), Some([5.0f32.to_bits(); 3]));
+        assert_eq!(scaled([one, one, one], [1.0; 3], 100.0), Some([10.0f32.to_bits(); 3]));
     }
 
     #[test]
