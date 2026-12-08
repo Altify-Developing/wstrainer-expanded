@@ -58,6 +58,7 @@ mod resume;
 mod robbery;
 mod events;
 mod scene;
+mod scenespot;
 mod shot;
 mod spawn;
 mod stress;

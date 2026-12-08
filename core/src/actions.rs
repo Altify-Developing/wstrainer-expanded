@@ -83,6 +83,8 @@ enum Kind {
     Scene(usize),
     /// Cycles who plays scenes.
     SceneCast,
+    /// Teleports you to crate::scenespot::spots()[k] (scenes placed by the game only play there).
+    SpotGo(usize),
     /// A group activity of GROUPS: you and the nearest people, placed around you.
     Group(usize),
 }
@@ -247,6 +249,11 @@ const LIST: &[(&str, &str, usize, Kind)] = &[
     ("smoke_ufo", "Smoking (UFO event)", 8, Anim(joaat("scripted@interactive_events@ie_ufos@ig1_smoking"), 0x76B2_477F, LOOP)),
     // Scenes (anim scenes, see scene.rs): club dances in "Club & sexy dances", robots in "Others".
     ("scene_cast", "Scenes played by", 3, SceneCast),
+    ("spot_club_floor", "Go to scene spot", 3, SpotGo(0)),
+    ("spot_main_stage", "Go to scene spot", 3, SpotGo(1)),
+    ("spot_second_stage", "Go to scene spot", 3, SpotGo(2)),
+    ("spot_cage", "Go to scene spot", 3, SpotGo(3)),
+    ("spot_vip_booth", "Go to scene spot", 3, SpotGo(4)),
     ("scene_private", "Scene: private dance", 3, Scene(0)),
     ("scene_private2", "Scene: private dance (two customers)", 3, Scene(1)),
     ("scene_lapdance", "Scene: VIP lap dance", 3, Scene(2)),
@@ -454,6 +461,11 @@ mod tests {
             }
         }
         assert!(seen.iter().all(|&s| s), "a scene without a menu row");
+        let spots: Vec<_> = LIST.iter().filter_map(|e| if let SpotGo(k) = e.3 { Some((e.0, k)) } else { None }).collect();
+        assert_eq!(spots.len(), crate::scenespot::spots().len());
+        for (name, k) in spots {
+            assert_eq!(name, format!("spot_{}", crate::scenespot::spots()[k].name));
+        }
     }
 
     #[test]
@@ -685,6 +697,10 @@ pub fn label(id: usize) -> String {
         i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SceneCast) => format!("Scenes played by: {}", crate::scene::CAST.lock().unwrap().label()),
         // Paired respawn scenes have translated labels (scene::tr_labels); tr leaves the rest as they are.
         i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Scene(_)) => crate::lang::tr(LIST[i - FIRST].1).into(),
+        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SpotGo(_)) => match LIST[i - FIRST].3 {
+            SpotGo(k) => format!("{}: {}", crate::lang::tr("Go to scene spot"), crate::lang::tr(crate::scenespot::spots()[k].label)),
+            _ => String::new(),
+        },
         i if (FIRST..END).contains(&i) => LIST[i - FIRST].1.into(),
         _ => String::new(),
     }
@@ -695,7 +711,11 @@ pub fn help(id: usize) -> &'static str {
         STOP => "Ends the action on you and on the people you made act",
         TARGET => "Enter / Left / Right: you, or up to 10 people within 15 m",
         i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SceneCast) => "Enter: you + nearest, nearest people, or the two nearest",
-        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Scene(_)) => "Plays the game's own multi-person scene; Stop actions ends it",
+        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Scene(_)) => match LIST[i - FIRST].3 {
+            Scene(k) => crate::scenespot::hint(crate::scene::LIST[k].name).unwrap_or("Plays the game's own multi-person scene; Stop actions ends it"),
+            _ => "",
+        },
+        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SpotGo(_)) => "Teleports the player you control now to this spot (ground probe, else the script's z); the scenes listed for it only play there",
         i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Group(_)) => "You and the 1 to 3 nearest people, placed around you, each playing a game animation; Stop actions ends it",
         _ => "Plays this game animation; loops or holds where it can",
     }
@@ -715,6 +735,7 @@ pub fn activate(g: &Game, id: usize) -> String {
                 format!("Scenes played by: {}", c.label())
             }
             Scene(k) => crate::scene::play(g, k, *crate::scene::CAST.lock().unwrap()),
+            SpotGo(k) => crate::scenespot::go(g, crate::scenespot::spots()[k].name),
             Group(k) => play_group(g, k),
             _ => play(g, i - FIRST, ALL.load(Ordering::Relaxed)),
         },
@@ -732,6 +753,7 @@ pub fn run_by_name(g: &Game, name: &str, all: bool) -> String {
             Some(i) => match LIST[i].3 {
                 Scene(k) => crate::scene::play(g, k, *crate::scene::CAST.lock().unwrap()),
                 SceneCast => String::new(),
+                SpotGo(k) => crate::scenespot::go(g, crate::scenespot::spots()[k].name),
                 Group(k) => play_group(g, k),
                 _ => play(g, i, all),
             },
@@ -810,13 +832,13 @@ fn play(g: &Game, i: usize, all: bool) -> String {
 
 /// Devcmd names of the actions that play on one person (scenes excluded).
 pub fn names() -> Vec<&'static str> {
-    LIST.iter().filter(|e| !matches!(e.3, Scene(_) | SceneCast | Group(_))).map(|e| e.0).collect()
+    LIST.iter().filter(|e| !matches!(e.3, Scene(_) | SceneCast | SpotGo(_) | Group(_))).map(|e| e.0).collect()
 }
 
 /// Director: plays action `name` on one ped (entity address), not on you.
 pub fn run_on(g: &Game, name: &str, ped: u64) -> String {
     match LIST.iter().position(|e| e.0 == name) {
-        Some(i) if matches!(LIST[i].3, Scene(_) | SceneCast) => format!("{name} is a scene: use dir scene"),
+        Some(i) if matches!(LIST[i].3, Scene(_) | SceneCast | SpotGo(_)) => format!("{name} is a scene: use dir scene"),
         Some(i) if matches!(LIST[i].3, Group(_)) => format!("{name} is a group activity: play it with act {name}"),
         Some(i) => play_list(g, i, vec![ped], true, Owner::Ped(ped)),
         None => format!("no action {name} (act list)"),
@@ -913,7 +935,7 @@ fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool, owner: Owner) -> S
                 SkyDive => c(TASK_SKY_DIVE, &[1]),
                 Cower => c(TASK_COWER, &[0xffff_ffff, me[0], me[1], 0]),
                 HandsUp => c(TASK_HANDS_UP, &[0xffff_ffff, 0, 0, 0xffff_ffff, 0]),
-                Scene(_) | SceneCast | Group(_) => {}
+                Scene(_) | SceneCast | SpotGo(_) | Group(_) => {}
             }
             if p != me {
                 c(SET_PED_KEEP_TASK, &[1]);
