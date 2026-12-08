@@ -673,6 +673,7 @@ pub fn devcmd(g: &Game) {
                 "set".into()
             }
             ["back"] => crate::swap::back_to_me(),
+            ["lead"] => crate::swap::switch_lead(),
             ["skin", rest @ ..] => skin(g, rest),
             // raw: nat <hash hex> [f1.0 | i3 | hname]...: a native on the player ped, for probing
             ["nat", h, rest @ ..] => match (crate::game::player_ped(g), u64::from_str_radix(h.trim_start_matches("0x"), 16)) {
@@ -693,6 +694,7 @@ pub fn devcmd(g: &Game) {
             ["move", rest @ ..] => crate::moves::devcmd(g, rest),
             ["pose", rest @ ..] => crate::moves::pose_cmd(g, rest),
             ["group", rest @ ..] => crate::moves::group_cmd(g, rest),
+            ["height", rest @ ..] => crate::height::devcmd(g, rest),
             ["mark", ..] => String::new(),
             _ => "unknown".into(),
         };
@@ -1079,6 +1081,7 @@ fn before(ctx: u64, args: [u64; 3]) {
     let Some(mat) = read::<u64>(ctx + 0xd0).filter(|&m| m != 0) else { return };
     // moves.rs: workout moves and poses on any ped's skeleton
     crate::moves::on_pose(ctx, mat);
+    crate::height::on_pose(ctx, mat);
     let Some(who) = TARGET.iter().position(|t| t.load(Ordering::Relaxed) == mat) else { return };
     if let (Some(t), Some(k)) = (read::<u64>(ctx + 0xc0), read::<u64>(ctx + 0xc8)) {
         LAST_CTX[who].store(t, Ordering::Relaxed);

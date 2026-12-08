@@ -485,6 +485,11 @@ pub fn release_all() {
 
 // ---------------------------------------------------------------- people: actions, scenes, poses
 
+/// For height.rs: the selected placed person, if any.
+pub fn selected_ped() -> Option<u64> {
+    ped_selected().ok().map(|i| i.ent)
+}
+
 fn ped_selected() -> Result<Item, String> {
     let it = selected()?;
     if it.kind != Kind::Ped {

@@ -26,6 +26,7 @@ mod game;
 mod garage;
 mod gamethread;
 mod handling;
+mod height;
 mod hotkey;
 mod scriptthread;
 mod settings;
@@ -49,6 +50,7 @@ mod props;
 mod race;
 mod resume;
 mod robbery;
+mod events;
 mod scene;
 mod shot;
 mod spawn;
@@ -122,6 +124,7 @@ pub extern "C" fn ws_stop() {
     gamethread::remove();
     jiggle::remove();
     bodyscale::remove();
+    height::remove();
     race::remove();
     vmhook::remove();
 }
@@ -149,6 +152,7 @@ fn run() {
                 director::devcmd_file(&g);
                 bodyscale::devcmd(&g);
                 robbery::devcmd_file(&g);
+                events::devcmd_file(&g);
             });
         }
         steady = if game::player_ped(&g).ok().and_then(game::world_position).is_some_and(|p| p[0] != 0.0) { steady + 1 } else { 0 };
@@ -196,6 +200,7 @@ fn run() {
                 director::devcmd_file(&g);
                 bodyscale::devcmd(&g);
                 robbery::devcmd_file(&g);
+                events::devcmd_file(&g);
             });
         }
         let n12 = dev && pressed(VK_F12);

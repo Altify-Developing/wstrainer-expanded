@@ -240,13 +240,13 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 43] = [
+const SECTIONS: [(&str, &str, &[usize]); 44] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere", &[49, 27, TOGGLE, SUB + 13, TOGGLE + 24]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID]),
     ("Character & body", "Switch character, play as someone else, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, 48, 61, 54]),
-    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41]),
+    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
     ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions", &[9, 53, 74, 5, 6, 7]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
@@ -267,7 +267,7 @@ const SECTIONS: [(&str, &str, &[usize]); 43] = [
     ("Money", "Cash, bank, wallet & bank status, no wallet limit, empty the bank", &[85, 13, TOGGLE + 30, 35, 86]),
     ("Keys", "Rebind the menu keys", &[92, 93, 99]),
     ("Handling", "Mass, drive force, top speed, brakes, grip, suspension of the car you are in; reset to stock", &[150, 151, 152, 153, 154, 155, 156, 157, 158, 159]),
-    ("Body sizes", "Size of each body part for you and your partner, 0.25x to 10x, and chest lift, saved per character", &BODY_SIZES),
+    ("Body sizes", "Size of each body part for you and your partner, 0.25x to 10x, and chest lift, saved per character", &BODY_SIZES_H),
     ("Actions", "Play the game's own animations and scenarios on you or nearby people: idle, emotes, dances, poses", &ACT_ROOT),
     (crate::actions::CATEGORIES[0], "Game animations", &ACT_0),
     (crate::actions::CATEGORIES[1], "Game animations", &ACT_1),
@@ -286,11 +286,13 @@ const SECTIONS: [(&str, &str, &[usize]); 43] = [
     ("Group (custom)", "Activities for you and 1 to 3 nearest people: volleyball, photo, pyramid, carries, partner stretches", &crate::moves::GROUP_IDS),
     // robbery.rs: section 42, listed in Story
     ("Robberies", "Start stickups, smash and grabs, store, illegal and bank jobs; keep some running (experimental)", &crate::robbery::IDS),
+    // events.rs: section 43, listed in World
+    ("Random events", "Start the game's random events on demand: street race challenger, chases, crashes, ambushes, encounters; stop", &crate::events::IDS),
 ];
 
 // Director (director.rs): the catalogs, then its own rows.
-const DIRECTOR: [usize; 24] = {
-    let mut a = [0, 1, 2, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const DIRECTOR: [usize; 25] = {
+    let mut a = [0, 1, 2, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, crate::height::SELECTED];
     let mut i = 0;
     while i < 20 {
         a[4 + i] = crate::director::ITEMS[i];
@@ -330,6 +332,19 @@ const BODY_SIZES: [usize; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 
         }
         k += 1;
     }
+    a
+};
+
+// height.rs rows after the body-size rows
+const BODY_SIZES_H: [usize; BODY_SIZES.len() + 2] = {
+    let mut a = [0; BODY_SIZES.len() + 2];
+    let mut i = 0;
+    while i < BODY_SIZES.len() {
+        a[i] = BODY_SIZES[i];
+        i += 1;
+    }
+    a[i] = crate::height::BODY_IDS[0];
+    a[i + 1] = crate::height::BODY_IDS[1];
     a
 };
 
@@ -646,7 +661,9 @@ fn row_label(m: &Menu, r: &Row) -> String {
             t @ crate::director::BASE..crate::director::END => crate::director::label(t),
             t @ crate::actions::BASE..crate::actions::END => crate::actions::label(t),
             t @ crate::moves::BASE..crate::moves::END => crate::moves::label(t),
+            t @ crate::height::BASE..crate::height::END => crate::height::label(t),
             t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::label(t),
+            t @ crate::events::BASE..crate::events::END => crate::events::label(t),
             t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::label(t),
             crate::bodyscale::RESET => tr("Reset body sizes").into(),
             t if t == crate::bodyscale::CLIP[2] => "Restore all worn pieces".into(),
@@ -796,7 +813,9 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         t @ crate::director::BASE..crate::director::END => crate::director::activate(g, t),
         t @ crate::actions::BASE..crate::actions::END => crate::actions::activate(g, t),
         t @ crate::moves::BASE..crate::moves::END => crate::moves::activate(g, t),
+        t @ crate::height::BASE..crate::height::END => crate::height::step(g, t, true),
         t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::activate(g, t),
+        t @ crate::events::BASE..crate::events::END => crate::events::activate(g, t),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, true),
         crate::bodyscale::RESET => crate::bodyscale::reset(g),
         t if t == crate::bodyscale::CLIP[2] => crate::outfit::restore_all(g),
@@ -1118,6 +1137,7 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         t @ crate::director::BASE..crate::director::END => crate::director::slider(t),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => Some(crate::bodyscale::slider(t)),
         t @ crate::moves::BASE..crate::moves::END => crate::moves::slider(t),
+        t @ crate::height::BASE..crate::height::END => crate::height::slider(t),
         41 => at(toggles::WEATHER.load(Ordering::Relaxed) as usize, toggles::WEATHERS.len()),
         55 => at(esp::MODE.load(Ordering::Relaxed), esp::MODES.len()),
         56 => at(esp::RANGE.load(Ordering::Relaxed), 4),
@@ -1146,6 +1166,7 @@ fn slide_back(g: &Game, i: usize) -> String {
         t @ crate::director::BASE..crate::director::END => crate::director::slide(t, false).unwrap_or_default(),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, false),
         t @ (crate::moves::SPEED_ID | crate::moves::INTENSITY_ID) => crate::moves::step(g, t, false),
+        t @ crate::height::BASE..crate::height::END => crate::height::step(g, t, false),
         t if t == crate::bodyscale::CLIP[2] => crate::outfit::restore_all(g),
         t if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_step(t, false),
         41 => toggles::prev_weather(),
@@ -1373,6 +1394,7 @@ pub fn tick(g: &Game) {
     let mut job: Option<Box<dyn FnOnce() -> String>> = None;
     crate::outfit::note_player(g);
     crate::bodyscale::tick(g);
+    crate::height::tick(g);
     crate::race::tick();
     refresh_here(g);
     watch(g);
@@ -1707,7 +1729,9 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             t @ crate::director::BASE..crate::director::END => crate::director::help(t),
             t @ crate::actions::BASE..crate::actions::END => crate::actions::help(t),
             t @ crate::moves::BASE..crate::moves::END => crate::moves::help(t),
+            t @ crate::height::BASE..crate::height::END => crate::height::help(t),
             t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::help(t),
+            t @ crate::events::BASE..crate::events::END => crate::events::help(t),
             crate::bodyscale::ACTIONS..crate::bodyscale::RESET => "Left / Right: size of this part, saved for this character",
             crate::bodyscale::RESET => "Sets every part back to the game's size",
             t if t == crate::bodyscale::CLIP[2] => "Puts back every piece you wore before the hide test",
