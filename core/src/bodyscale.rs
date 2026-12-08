@@ -117,6 +117,12 @@ const SPRING_PARTS: [usize; 3] = [1, 2, 3];
 /// Gravity sag per unit of chest growth (metres along world down, in the bone's parent frame),
 /// capped, and the pitch toward gravity in degrees per unit of growth, capped.
 const SAG_M: f32 = 0.003;
+/// Projection past this much growth (effective factor 1 + PROJ_FROM): forward shift, upper-pole
+/// lift and extra forward scale per unit of growth beyond it.
+const PROJ_FROM: f32 = 0.8;
+const PROJ_OUT_M: f32 = 0.014;
+const PROJ_UP_M: f32 = 0.006;
+const PROJ_SCALE: f32 = 0.18;
 const SAG_MAX_M: f32 = 0.03;
 const SAG_DEG: f32 = 1.5;
 const SAG_MAX_DEG: f32 = 14.0;
@@ -904,6 +910,9 @@ fn before(ctx: u64, args: [u64; 3]) {
                     wrote.clear();
                 }
                 let mut a = axes(f[p], bone);
+                if p == 0 && !bone.soft {
+                    a[1] *= 1.0 + PROJ_SCALE * (f[0] - 1.0 - PROJ_FROM).max(0.0);
+                }
                 let iso = ISO.load(Ordering::Relaxed);
                 a = a.map(|x| x * shape_mod(bone.hash, &f));
                 let iso2 = ISO2.load(Ordering::Relaxed);
@@ -1039,6 +1048,12 @@ fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, m: &[f32; 
     let to_parent = |e: [f32; 3]| qrot(conj(qp), e);
     let mut d = [0.0; 3];
     let mut turn = QI;
+    if part == 0 && grow > PROJ_FROM {
+        // past about 2x the growth goes into forward projection and a fuller upper pole (the
+        // round, projecting profile of large implants): shift the breast out and up
+        let k = grow - PROJ_FROM;
+        d = [d[0] + PROJ_UP_M * k, d[1] + PROJ_OUT_M * k, d[2]];
+    }
     if part == 0 && grow > 0.0 {
         // world down in the entity frame: minus the z of each axis row
         let g = to_parent([-m[2], -m[6], -m[10]]);
