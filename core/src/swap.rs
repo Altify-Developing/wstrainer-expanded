@@ -229,9 +229,16 @@ fn wrap(g: &Game, model: u64, outfit: u32) -> Result<String, String> {
         return Ok("already your partner".into());
     }
     let donor = crate::people::spawn_story_uncapped(g, model)?;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // the 64-bit key left an empty player: the command takes the model's 32-bit name hash
+    let name32 = crate::spawn::model_by_hash(g, model).and_then(|m| crate::spawn::model_info(g, m)).and_then(|mi| crate::mem::read::<u32>(mi + 0x68)).unwrap_or(0);
+    if name32 == 0 {
+        crate::people::delete(donor);
+        return Err("model name hash not found".into());
+    }
     let ok = crate::scriptthread::call(move || {
         let player = native(GET_PLAYER_INDEX, &[]).map_or(0, |r| r[0]);
-        native(SET_PLAYER_MODEL, &[player, model, 0]);
+        native(SET_PLAYER_MODEL, &[player, u64::from(name32), 0]);
         Some(())
     })
     .flatten()
@@ -241,6 +248,14 @@ fn wrap(g: &Game, model: u64, outfit: u32) -> Result<String, String> {
     let after = player_model(g);
     log!("swap: wrap {before:016x} -> {after:016x} (wanted {model:016x}, call {ok})");
     if after != model {
+        // undo: put the lead's own model back so no empty body is left
+        let before32 = crate::spawn::model_by_hash(g, before).and_then(|m| crate::spawn::model_info(g, m)).and_then(|mi| crate::mem::read::<u32>(mi + 0x68)).unwrap_or(0);
+        if before32 != 0 {
+            crate::scriptthread::call(move || {
+                let player = native(GET_PLAYER_INDEX, &[]).map_or(0, |r| r[0]);
+                native(SET_PLAYER_MODEL, &[player, u64::from(before32), 0]);
+            });
+        }
         return Err(format!("the game kept the body ({after:016x})"));
     }
     if LUCIA_MODEL.load(Ordering::Relaxed) == 0 {
@@ -259,10 +274,11 @@ fn unwrap_lucia(g: &Game) -> Option<String> {
     if lucia == 0 {
         return None;
     }
+    let lucia32 = crate::spawn::model_by_hash(g, lucia).and_then(|m| crate::spawn::model_info(g, m)).and_then(|mi| crate::mem::read::<u32>(mi + 0x68)).unwrap_or(0);
     let donor = crate::people::spawn_story_uncapped(g, lucia).ok();
     crate::scriptthread::call(move || {
         let player = native(GET_PLAYER_INDEX, &[]).map_or(0, |r| r[0]);
-        native(SET_PLAYER_MODEL, &[player, lucia, 0]);
+        native(SET_PLAYER_MODEL, &[player, u64::from(lucia32), 0]);
     });
     std::thread::sleep(std::time::Duration::from_millis(400));
     if let Some(d) = donor {
@@ -275,7 +291,7 @@ pub fn partner_go(g: &Game) -> String {
     let Some((model, outfit)) = *PARTNER.lock().unwrap() else { return "no partner set".into() };
     // SET_PLAYER_MODEL left an empty, invisible player in game (wrong hash type?): disabled
     let _ = outfit;
-    match Err::<String, String>("model wrap disabled".into()).or_else(|_: String| if false { wrap(g, model, outfit) } else { Err("disabled".into()) }) {
+    match wrap(g, model, outfit) {
         Ok(m) => m,
         Err(e) => {
             // fall back to taking over a copy
