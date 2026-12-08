@@ -1572,10 +1572,22 @@ fn butt_cap(m: f32, eff: f32) -> f32 {
 const CHEST_TOP_AT: f32 = 1.2;
 const CHEST_TOP_DAMP: f32 = 0.35;
 
+/// The damping fades out with the chest slider: full at or below TOP_FADE_FROM, none from
+/// TOP_FADE_TO up, so the requested implant / H-cup projection above 2x (38f6630, Vicki to 5x)
+/// keeps its full forward reach.
+const TOP_FADE_FROM: f32 = 1.5;
+const TOP_FADE_TO: f32 = 2.0;
+
 fn chest_damp(who: usize) -> f32 {
     let m = f32::from_bits(NATURAL[who][0].load(Ordering::Relaxed));
-    if !m.is_finite() { return 1.0; }
-    1.0 - CHEST_TOP_DAMP * ((m - 1.0) / (CHEST_TOP_AT - 1.0)).clamp(0.0, 1.0)
+    let v = f32::from_bits(FACTOR[who][0].load(Ordering::Relaxed));
+    top_damp(m, v)
+}
+
+fn top_damp(m: f32, v: f32) -> f32 {
+    if !m.is_finite() || !v.is_finite() { return 1.0; }
+    let fade = ((TOP_FADE_TO - v) / (TOP_FADE_TO - TOP_FADE_FROM)).clamp(0.0, 1.0);
+    1.0 - CHEST_TOP_DAMP * fade * ((m - 1.0) / (CHEST_TOP_AT - 1.0)).clamp(0.0, 1.0)
 }
 
 /// Pose terms for the chest from gravity in the breast's own frame (`go`, +y out of the chest):
@@ -1991,6 +2003,20 @@ mod tests {
         // shrinking is never capped
         assert_eq!(butt_cap(1.5, 0.8), 0.8);
         assert_eq!(butt_cap(f32::NAN, 1.4), 1.4);
+    }
+
+    #[test]
+    fn top_damp_fades_with_size() {
+        // vicki-like gauge 1.17
+        let full = 1.0 - CHEST_TOP_DAMP * 0.85;
+        assert!((top_damp(1.17, 1.5) - full).abs() < 1e-4);
+        assert!((top_damp(1.17, 1.25) - full).abs() < 1e-4);
+        let mid = top_damp(1.17, 1.75);
+        assert!(mid > full && mid < 1.0, "{mid}");
+        assert_eq!(top_damp(1.17, 2.0), 1.0);
+        assert_eq!(top_damp(1.17, 5.0), 1.0);
+        // slim chest: never damped
+        assert_eq!(top_damp(1.0, 1.5), 1.0);
     }
 
     #[test]
