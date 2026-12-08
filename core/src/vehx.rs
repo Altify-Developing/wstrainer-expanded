@@ -357,7 +357,8 @@ pub fn tick(g: &Game) {
         return;
     }
     NEXT_PAINT.store(now + RAINBOW_GAP, Ordering::Relaxed);
-    let car = if crate::toggles::in_vehicle() { crate::spawn::nearest_vehicle(g, 3.0).filter(|&v| v != 0) } else { None };
+    // only the car you are in: the nearest car can be one beside you in traffic
+    let car = my_vehicle(g);
     let old = *PAINTED.lock().unwrap();
     if old.is_some_and(|(v, _)| Some(v) != car) {
         unpaint(g);
@@ -368,6 +369,35 @@ pub fn tick(g: &Game) {
         *PAINTED.lock().unwrap() = Some((v, was));
     }
     crate::spawn::set_paint(g, v, None);
+}
+
+/// The car the player is in (GET_VEHICLE_PED_IS_USING), as a vehicle pointer: the script handle
+/// is matched against the cars within 6 m, nearest first. None on foot, or if the script thread
+/// does not answer in time (the next tick asks again).
+fn my_vehicle(g: &Game) -> Option<u64> {
+    let p = crate::game::world_position(crate::game::player_ped(g).ok()?)?;
+    let dist = |v: u64| crate::game::world_position(v).map_or(f32::MAX, |q| (q[0] - p[0]).hypot(q[1] - p[1]));
+    let mut near: Vec<(u64, f32)> = crate::spawn::vehicles_near(g, [p[0], p[1]], 6.0).into_iter().filter(|&v| v != 0).map(|v| (v, dist(v))).collect();
+    if near.is_empty() {
+        return None;
+    }
+    near.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let near: Vec<u64> = near.into_iter().map(|x| x.0).collect();
+    let base = g.base;
+    crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
+        let me = native(PLAYER_PED_ID, &[])?;
+        let v = native(GET_VEHICLE_PED_IS_USING, &[me[0], me[1], 0])?;
+        pick_handle(&near, [v[0], v[1]], |e| crate::scriptthread::handle_of(base, e))
+    })
+    .flatten()
+}
+
+/// The first of `near` whose script handle is `want` (none for the null handle).
+fn pick_handle(near: &[u64], want: [u64; 2], handle: impl Fn(u64) -> [u64; 2]) -> Option<u64> {
+    if want[0] == 0 {
+        return None;
+    }
+    near.iter().copied().find(|&v| handle(v) == want)
 }
 
 /// Put back the paint rainbow mode found on the car.
@@ -522,6 +552,15 @@ junk
         assert_eq!(slot_name(1), "2 (cached)", "the label uses the cache, not the file");
         forget_names();
         assert!(NAMES.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn rainbow_paints_only_the_car_you_are_in() {
+        let handle = |v: u64| [v * 10, 0];
+        // the car beside you (nearest) is skipped, the one you are in is picked
+        assert_eq!(pick_handle(&[1, 2, 3], [20, 0], handle), Some(2));
+        assert_eq!(pick_handle(&[1, 2, 3], [0, 0], handle), None, "on foot: nothing");
+        assert_eq!(pick_handle(&[1, 3], [20, 0], handle), None, "your car not found: nothing, not the nearest");
     }
 
     #[test]
