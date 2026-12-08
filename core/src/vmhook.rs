@@ -142,6 +142,12 @@ pub(crate) fn retire(site: u64) {
     }
 }
 
+/// Like `retire`, for one stub page only (the site may have other pages still in use, such as
+/// a newer vignette stub). Returns whether that page was known.
+pub(crate) fn retire_page(at: u64) -> bool {
+    pages().iter_mut().find(|p| p.at == at).map(|p| p.retired = true).is_some()
+}
+
 /// Where a 5-byte jmp (e9) or call (e8) at `site` goes, if that is what it holds.
 fn branch_target(site: u64, bytes: [u8; 5]) -> Option<u64> {
     matches!(bytes[0], 0xe8 | 0xe9).then(|| (site + 5).wrapping_add(i32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as i64 as u64))
@@ -337,5 +343,23 @@ mod tests {
         retire(site);
         free_retired();
         assert!(!pages().iter().any(|p| p.at == at));
+    }
+
+    #[test]
+    fn retire_page_marks_only_that_page() {
+        // two real pages for one site: retiring one leaves the other in use
+        static HERE2: u8 = 0;
+        let site = &HERE2 as *const u8 as u64;
+        let (Some(a), Some(b)) = (alloc_near(site), alloc_near(site)) else { return };
+        assert_ne!(a, b);
+        assert!(retire_page(a));
+        assert!(!retire_page(1), "unknown page");
+        let state = |at| pages().iter().find(|p| p.at == at).map(|p| p.retired);
+        assert_eq!((state(a), state(b)), (Some(true), Some(false)));
+        free_retired();
+        assert_eq!((state(a), state(b)), (None, Some(false)), "only the retired page is freed");
+        retire(site);
+        free_retired();
+        assert_eq!(state(b), None);
     }
 }

@@ -794,6 +794,46 @@ mod tests {
     }
 
     #[test]
+    fn scenario_words_parse_back() {
+        for sc in [Scenario::Spawn, Scenario::Toggle, Scenario::Reload] {
+            assert_eq!(parse(&[sc.word(), "2", "9"]), Ok(Cmd::Start { sc, n: 2, secs: 9 }));
+            assert!(USAGE.contains(sc.word()), "usage names {}", sc.word());
+        }
+        // reload: n is seconds between samples, at least 1 and at most 60; it plans no entities
+        assert_eq!(parse(&["reload", "0"]), Ok(Cmd::Start { sc: Scenario::Reload, n: 1, secs: DEFAULT_SECS }));
+        assert_eq!(plan(Scenario::Reload, 50), Plan { peds: 0, props: 0, vehicles: 0 });
+        // spawn caps each kind on its own: people stop at MAX_PEDS while props go on
+        assert_eq!(plan(Scenario::Spawn, MAX_PEDS + 1), Plan { peds: MAX_PEDS, props: MAX_PEDS + 1, vehicles: MAX_VEHICLES });
+        assert_eq!(plan(Scenario::Spawn, 8), Plan { peds: 8, props: 8, vehicles: 1 });
+    }
+
+    #[test]
+    fn clean_keeps_300_characters_and_one_line() {
+        let s300 = "x".repeat(300);
+        assert_eq!(clean(&s300), s300, "exactly 300 is kept whole");
+        let c = clean(&"y".repeat(301));
+        assert_eq!((c.chars().count(), c.ends_with("...")), (300, true));
+        // counted in characters, not bytes: no cut inside a multi-byte character
+        let wide = clean(&"\u{00e9}".repeat(400));
+        assert_eq!(wide.chars().count(), 300);
+        assert_eq!(clean("a\r\nb\tc"), "a  b c");
+        // a scenario name with a tab cannot shift the columns
+        let line = row(1, "sp\tawn", 0, &Sample::default(), &[]);
+        assert_eq!(line.split('\t').count(), HEADER.len());
+        assert_eq!(line.split('\t').nth(1), Some("sp awn"));
+    }
+
+    #[test]
+    fn spots_spread_out() {
+        // consecutive entities of a cycle never land on the same spot
+        let p = [0.0, 0.0, 0.0];
+        for k in 0..63 {
+            let (a, b) = (spot(p, k), spot(p, k + 1));
+            assert!((a[0] - b[0]).hypot(a[1] - b[1]) > 1.0, "{k}");
+        }
+    }
+
+    #[test]
     fn stop_and_shutdown_without_a_run() {
         assert_eq!(stop("x"), "stress: not running");
         shutdown();
