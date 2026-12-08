@@ -355,6 +355,41 @@ pub fn worn_dump(g: &Game, me: bool) -> String {
     format!("{} ({:016x}): {} kits: {}", label(g, e, player), model_of(e), l.len(), l.iter().map(|(k, v, i)| format!("{k:08x}:{v:08x}:{i:08x}")).collect::<Vec<_>>().join(" "))
 }
 
+/// Temporary test (Body sizes > Hide worn piece): takes off one worn piece at a time, putting the
+/// previous one back, to find which piece is the floating skin patch.
+static HIDE: Mutex<(usize, Vec<(u32, u32)>, Option<(u32, u32)>)> = Mutex::new((0, Vec::new(), None));
+
+pub fn hide_label() -> String {
+    let h = HIDE.lock().unwrap();
+    match h.2 {
+        Some((k, _)) => format!("Hide worn piece: {} of {} ({k:08x})", h.0, h.1.len()),
+        None => "Hide worn piece: off".into(),
+    }
+}
+
+pub fn hide_step(g: &Game, up: bool) -> String {
+    let Some((e, ped, _)) = target(g, true) else { return "no player".into() };
+    let mut h = HIDE.lock().unwrap();
+    if let Some(prev) = h.2.take() {
+        dress(g, ped, &[prev]);
+    }
+    if h.0 == 0 {
+        h.1 = worn(g, e, true).into_iter().map(|x| (x.0, x.1)).collect();
+    }
+    let n = h.1.len() + 1;
+    h.0 = (h.0 + if up { 1 } else { n - 1 }) % n;
+    if h.0 > 0 {
+        let (k, v) = h.1[h.0 - 1];
+        crate::scriptthread::call(move || {
+            native(REMOVE_OUTFIT_KIT_FROM_PED, &[ped[0], ped[1], u64::from(k)]);
+        });
+        h.2 = Some((k, v));
+        crate::log!("outfit: hide test {} of {}: kit {k:08x} var {v:08x}", h.0, h.1.len());
+    }
+    drop(h);
+    hide_label()
+}
+
 /// Diagnostic for body sizes: the player's worn kits, marking the skin detail kits the
 /// clothes-off code adds (and whether this session still tracks them as added).
 pub fn detail_report(g: &Game) -> String {

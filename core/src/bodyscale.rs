@@ -25,7 +25,7 @@ const GET_ENTITY_MODEL: u64 = 0x6DEF_2C9A_2589_560C;
 const MAX_BONES: u32 = 0x478;
 const MARK: u32 = u32::MAX;
 
-pub const PARTS: [&str; 12] = ["Chest", "Stomach", "Buttocks", "Thighs", "Calves", "Upper arms", "Forearms", "Hands", "Feet", "Neck", "Head", "Chest lift"];
+pub const PARTS: [&str; 16] = ["Chest", "Stomach", "Buttocks", "Thighs", "Calves", "Upper arms", "Forearms", "Hands", "Feet", "Neck", "Head", "Chest lift", "Side fullness", "Underboob", "Butt lift", "Waist tuck"];
 pub const WHO: [&str; 2] = ["you", "partner"];
 pub const STEPS: [f32; 16] = [0.25, 0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 7.5, 10.0];
 const ONE: u8 = 4;
@@ -35,11 +35,33 @@ const LIFT: usize = 11;
 const LIFT_ZERO: u8 = 20;
 const LIFT_MIN: usize = 0;
 const LIFT_MAX: usize = 40;
+/// Shape sliders after the lift (-5 ..= +5, stored 3 ..= 13, one hex digit each after the lift's two).
+const SIDE: usize = 12;
+const UNDER_P: usize = 13;
+const BLIFT: usize = 14;
+const TUCK: usize = 15;
+const SHAPE_ZERO: u8 = 8;
 const DEF: [u8; N] = {
     let mut a = [ONE; N];
     a[LIFT] = LIFT_ZERO;
+    let mut i = LIFT + 1;
+    while i < N {
+        a[i] = SHAPE_ZERO;
+        i += 1;
+    }
     a
 };
+
+/// Stored range of a slider: (lowest, highest, the "no change" value).
+const fn range(part: usize) -> (usize, usize, u8) {
+    if part == LIFT {
+        (LIFT_MIN, LIFT_MAX, LIFT_ZERO)
+    } else if part > LIFT {
+        (SHAPE_ZERO as usize - 5, SHAPE_ZERO as usize + 5, SHAPE_ZERO)
+    } else {
+        (0, STEPS.len() - 1, ONE)
+    }
+}
 /// Per lift step: pitch of the breast bone toward local +x (up) and a small up/forward shift.
 const LIFT_DEG: f32 = 1.75;
 const LIFT_UP_M: f32 = 0.0015;
@@ -143,11 +165,11 @@ const NONE: Part = part(&[], &[], EVEN, 1.0, 0.6, [0.0; 3], 10.0, None);
 /// Bone numbers are Lucia's (other leads share the rig). Root space: x left, -y forward, z up.
 const BONES: [Part; N] = [
     // breast L (0xb9f605fe, bone 495) / R (0x9588b38e, 502); their sibling helpers 498 / 505
-    part(&[0xB9F6_05FE, 0x9588_B38E], &[0xD162_4A07, 0xEC1E_6328, 0x357C_CAC0, 0xC20A_F69B, 0x15B4_A0CF, 0x5E8B_E823, 0x142C_5DE5, 0x7260_A99F, 0xD319_5E21], BREAST, 0.85, 0.45, [GROW_UP_M, 0.004, -0.003], -1.5, None),
+    part(&[0xB9F6_05FE, 0x9588_B38E], &[0xD162_4A07, 0xEC1E_6328, 0x357C_CAC0, 0xC20A_F69B, 0x15B4_A0CF, 0x5E8B_E823, 0x142C_5DE5, 0x7260_A99F, 0xD319_5E21], BREAST, 0.75, 0.5, [GROW_UP_M, 0.004, -0.003], -1.5, None),
     NONE,
     // MH_L_Butt (77) and its mirror 83; soft: RB_L_Hip 36 / 72 and outer hip helpers 78 / 84.
     // Local x points down, y forward, z sideways: the centre moves down and back.
-    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB, 0x5705_BDD7, 0x948E_8A84, 0x8F1A_A0F9, 0x4FE9_3649, 0x3AC8_C682, 0x2419_545A, 0xA686_292D], BUTT, 0.85, 0.55, [0.0, -0.008, 0.01], -0.8, None),
+    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB, 0x5705_BDD7, 0x948E_8A84, 0x8F1A_A0F9, 0x4FE9_3649, 0x3AC8_C682, 0x2419_545A, 0xA686_292D], BUTT, 0.85, 0.55, [0.0, -0.008, 0.02], -0.8, None),
     // thigh twist helpers at mid thigh: L 33, 35 / R 69, 71 (the roll bones at the hip barely skin)
     part(&[0x15D3_296B, 0x84AF_C49B, 0x953F_F967, 0xA716_77D5], &[], EVEN, 1.0, 0.6, [0.0; 3], 1.5, Some([0.03, 0.013, -0.417])),
     // calf muscle helpers behind the shin: L 25, 26 / R 61, 62 (22 / 58 carry the foot: stumps)
@@ -159,6 +181,10 @@ const BONES: [Part; N] = [
     NONE,
     // foot helper carrying the toes: L 12 / R 48 (the whole foot grows)
     part(&[0x41A0_2977, 0x5FCA_6CFF], &[], EVEN, 1.0, 0.6, [0.0; 3], 1.5, None),
+    NONE,
+    NONE,
+    NONE,
+    NONE,
     NONE,
     NONE,
     NONE,
@@ -266,12 +292,14 @@ pub fn physics_gain(mat: u64) -> [f32; 2] {
 fn step_of(who: usize, part: usize) -> usize {
     let m = MODEL[who].load(Ordering::Relaxed);
     let k = STORE.lock().unwrap().as_ref().and_then(|s| s.get(&m)).map_or(DEF[part], |v| v[part]) as usize;
-    if part == LIFT { k.min(LIFT_MAX) } else { k % STEPS.len() }
+    let (lo, hi, _) = range(part);
+    k.clamp(lo, hi)
 }
 
 /// The stored value of a part as published in FACTOR: a size factor, or for the lift 1 + lift.
 fn value(part: usize, k: usize) -> f32 {
-    if part == LIFT { 1.0 + (k.clamp(LIFT_MIN, LIFT_MAX) as f32 - f32::from(LIFT_ZERO)) } else { STEPS[k % STEPS.len()] }
+    let (lo, hi, zero) = range(part);
+    if part >= LIFT { 1.0 + (k.clamp(lo, hi) as f32 - f32::from(zero)) } else { STEPS[k % STEPS.len()] }
 }
 
 fn fmt(f: f32) -> String {
@@ -283,7 +311,7 @@ pub fn label(i: usize) -> String {
     let k = step_of(who, part);
     let v = if MODEL[who].load(Ordering::Relaxed) == 0 {
         "-".to_string()
-    } else if part == LIFT {
+    } else if part >= LIFT {
         format!("{:+}", value(part, k) as i32 - 1)
     } else {
         fmt(STEPS[k])
@@ -293,8 +321,9 @@ pub fn label(i: usize) -> String {
 
 pub fn slider(i: usize) -> (Option<usize>, usize) {
     let (who, part) = ((i - ACTIONS) / N, (i - ACTIONS) % N);
-    if part == LIFT {
-        return (Some(step_of(who, part).clamp(LIFT_MIN, LIFT_MAX) - LIFT_MIN), LIFT_MAX - LIFT_MIN + 1);
+    if part >= LIFT {
+        let (lo, hi, _) = range(part);
+        return (Some(step_of(who, part) - lo), hi - lo + 1);
     }
     (Some(step_of(who, part)), STEPS.len())
 }
@@ -308,8 +337,8 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
     {
         let mut s = STORE.lock().unwrap();
         let e = s.get_or_insert_with(HashMap::new).entry(m).or_insert(DEF);
-        let k = usize::from(e[part]).min(STEPS.len() - 1);
-        let (lo, hi) = if part == LIFT { (LIFT_MIN, LIFT_MAX) } else { (0, STEPS.len() - 1) };
+        let (lo, hi, _) = range(part);
+        let k = usize::from(e[part]).clamp(lo, hi);
         e[part] = if up { (k + 1).min(hi) } else { k.saturating_sub(1).max(lo) } as u8;
         if *e == DEF {
             s.as_mut().unwrap().remove(&m);
@@ -355,7 +384,7 @@ fn any_scaled() -> bool {
 
 pub fn to_settings() -> String {
     let s = STORE.lock().unwrap();
-    let mut v: Vec<String> = s.iter().flatten().map(|(m, k)| format!("{m:08x}:{}{:02x}", k.iter().take(LIFT).map(|x| format!("{x:x}")).collect::<String>(), k[LIFT])).collect();
+    let mut v: Vec<String> = s.iter().flatten().map(|(m, k)| format!("{m:08x}:{}{:02x}{}", k.iter().take(LIFT).map(|x| format!("{x:x}")).collect::<String>(), k[LIFT], k[LIFT + 1..].iter().map(|x| format!("{x:x}")).collect::<String>())).collect();
     v.sort();
     format!("body_sizes={}\n", v.join(","))
 }
@@ -372,11 +401,17 @@ fn parse(text: &str) -> HashMap<u32, [u8; N]> {
             }
             // lift: two digits (current format) or one digit centred on 4 (older format)
             a[LIFT] = match d.len() {
-                n if n == LIFT + 2 => d[LIFT] * 16 + d[LIFT + 1],
+                n if n >= LIFT + 2 => d[LIFT] * 16 + d[LIFT + 1],
                 n if n == LIFT + 1 => (LIFT_ZERO + d[LIFT]).saturating_sub(ONE),
                 _ => LIFT_ZERO,
             }
             .min(LIFT_MAX as u8);
+            for p in LIFT + 1..N {
+                if let Some(&x) = d.get(p + 1) {
+                    let (lo, hi, _) = range(p);
+                    a[p] = x.clamp(lo as u8, hi as u8);
+                }
+            }
             (m != 0 && a != DEF).then_some((m, a))
         })
         .collect()
@@ -684,7 +719,7 @@ fn before(ctx: u64, args: [u64; 3]) {
     TARGET_HITS.fetch_add(1, Ordering::Relaxed);
     let f: [f32; N] = std::array::from_fn(|p| {
         let v = f32::from_bits(FACTOR[who][p].load(Ordering::Relaxed));
-        if p == LIFT { v } else { knee(v, BONES[p].cap) }
+        if p >= LIFT { v } else { knee(v, BONES[p].cap) }
     });
     let Ok(mut h) = HOOK.try_lock() else { return };
     let h = h.get_or_insert_with(Hook::default);
@@ -737,6 +772,7 @@ fn before(ctx: u64, args: [u64; 3]) {
                 }
                 let mut a = axes(f[p], bone);
                 let iso = ISO.load(Ordering::Relaxed);
+                a = a.map(|x| x * shape_mod(bone.hash, &f));
                 let iso2 = ISO2.load(Ordering::Relaxed);
                 if iso != 0 && ISO_BONES[iso].1.contains(&bone.hash) || iso2 != 0 && ISO_BUTT[iso2].1.contains(&bone.hash) {
                     a = [0.5; 3];
@@ -1013,17 +1049,35 @@ const UNDER: [u32; 4] = [0x7260_A99F, 0xD319_5E21, 0x15B4_A0CF, 0x5E8B_E823];
 const UNDER_SHARE: f32 = 0.55;
 /// Second list (Numpad * and /): candidates near the shorts' hem at the bottom of the cleft.
 static ISO2: AtomicUsize = AtomicUsize::new(0);
-const ISO_BUTT: [(&str, [u32; 2]); 6] = [
+const ISO_BUTT: [(&str, [u32; 2]); 8] = [
     ("off", [0, 0]),
     ("B1: bones 29 / 65, upper thigh helpers", [0x5705_BDD7, 0x948E_8A84]),
     ("B2: bones 30 / 66, MH thigh helpers", [0x2419_545A, 0xA686_292D]),
     ("B3: bones 36 / 72, hip helpers", [0xC261_9D2C, 0x5989_73DE]),
     ("B4: bones 77 / 83, butt main bones", [0x3082_960E, 0xA6CB_B422]),
     ("B5: bones 78 / 84, outer hip helpers", [0xDC0A_C9BD, 0xFDC3_79BB]),
+    ("B6: bones 79 / 80, pelvis centre", [0x4FE9_3649, 0x3AC8_C682]),
+    ("B7: bone 81, low centre between the cheeks", [0x8F1A_A0F9, 0]),
 ];
 
+/// The shape sliders (found with the clip test): side fullness trades 460 / 462 against 498 / 505,
+/// underboob 497 / 504 against 496 / 503, butt lift shrinks 30 / 66 and 36 / 72, waist tuck 531.
+fn shape_mod(h: u32, f: &[f32; N]) -> f32 {
+    let v = |p: usize| f[p] - 1.0;
+    let m = match h {
+        0x7260_A99F | 0xD319_5E21 => 1.0 + 0.08 * v(SIDE),
+        0xD162_4A07 | 0xEC1E_6328 => 1.0 - 0.08 * v(SIDE),
+        0x15B4_A0CF | 0x5E8B_E823 => 1.0 + 0.08 * v(UNDER_P),
+        0x357C_CAC0 | 0xC20A_F69B => 1.0 - 0.08 * v(UNDER_P),
+        0x2419_545A | 0xA686_292D | 0xC261_9D2C | 0x5989_73DE => 1.0 - 0.08 * v(BLIFT),
+        0x142C_5DE5 => 1.0 - 0.06 * v(TUCK),
+        _ => 1.0,
+    };
+    m.clamp(0.5, 1.5)
+}
+
 /// Menu rows for the clip test (temporary, at the end of Body sizes): chest list, butt list.
-pub const CLIP: [usize; 2] = [RESET + 1, RESET + 2];
+pub const CLIP: [usize; 3] = [RESET + 1, RESET + 2, RESET + 3];
 
 pub fn clip_label(i: usize) -> String {
     let (name, at, list) = clip_list(i);
@@ -1255,9 +1309,9 @@ fn build(ctx: u64) -> Option<Cache> {
                     bone.shape = HIP;
                     bone.share = HIP_SHARE;
                 }
-                if NIPPLES.contains(&h) {
-                    bone.counter = true;
-                }
+                // 496 / 503 turned out to be lower-breast volume, not the nipple (clip test 5):
+                // there is no scalable nipple bone, it follows the main breast bone
+                let _ = NIPPLES;
                 if ISO_ONLY.contains(&h) {
                     bone.share = 0.0;
                 }

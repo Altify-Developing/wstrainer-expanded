@@ -270,11 +270,11 @@ const SECTIONS: [(&str, &str, &[usize]); 27] = [
     ("Body sizes", "Size of each body part for you and your partner, 0.25x to 10x, and chest lift, saved per character", &BODY_SIZES),
 ];
 
-const BODY_SIZES: [usize; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 3 - 2 * crate::bodyscale::HIDDEN.len()] = {
+const BODY_SIZES: [usize; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 4 - 2 * crate::bodyscale::HIDDEN.len()] = {
     let n = crate::bodyscale::PARTS.len();
-    let mut a = [0; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 3 - 2 * crate::bodyscale::HIDDEN.len()];
+    let mut a = [0; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 4 - 2 * crate::bodyscale::HIDDEN.len()];
     let (mut k, mut j) = (0, 0);
-    while k <= crate::bodyscale::RESET + 2 - crate::bodyscale::ACTIONS {
+    while k <= crate::bodyscale::RESET + 3 - crate::bodyscale::ACTIONS {
         let mut hidden = false;
         let mut h = 0;
         while h < crate::bodyscale::HIDDEN.len() {
@@ -602,7 +602,8 @@ fn row_label(m: &Menu, r: &Row) -> String {
             PARTNER_CLEAR => crate::swap::PARTNER_CLEAR_LABEL.into(),
             t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::label(t),
             crate::bodyscale::RESET => tr("Reset body sizes").into(),
-            t @ (625 | 626) if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_label(t),
+            t if t == crate::bodyscale::CLIP[2] => crate::outfit::hide_label(),
+            t if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_label(t),
             k @ TOGGLE.. => format!("{}: {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::is_on(k - TOGGLE) { "on" } else { "off" }),
             40 => if HERE.lock().unwrap().locked { tr("Unlock car") } else { tr("Lock car") }.into(),
             41 => format!("{}: {}", tr(ROOT[41]), tr(crate::toggles::WEATHERS[crate::toggles::WEATHER.load(Ordering::Relaxed) as usize % crate::toggles::WEATHERS.len()].0)),
@@ -744,7 +745,8 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         143 => crate::toggles::step_vignette(true),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, true),
         crate::bodyscale::RESET => crate::bodyscale::reset(g),
-        t @ (625 | 626) if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_step(t, true),
+        t if t == crate::bodyscale::CLIP[2] => crate::outfit::hide_step(g, true),
+        t if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_step(t, true),
         t if t == TOGGLE + crate::toggles::JETPACK && !crate::toggles::is_on(crate::toggles::JETPACK) && crate::toggles::in_vehicle() => "get out of the car first".into(),
         PARTNER_SET => crate::swap::set_partner(g),
         PARTNER_CLEAR => crate::swap::clear_partner(),
@@ -1085,7 +1087,8 @@ fn slide_back(g: &Game, i: usize) -> String {
         t @ (105 | 106) => toggles::prev_level(t - 105),
         143 => toggles::step_vignette(false),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, false),
-        t @ (625 | 626) if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_step(t, false),
+        t if t == crate::bodyscale::CLIP[2] => crate::outfit::hide_step(g, false),
+        t if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_step(t, false),
         41 => toggles::prev_weather(),
         55 => esp::prev(),
         56 => esp::prev_range(),
@@ -1630,7 +1633,8 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             PARTNER_CLEAR => "Switching to Lucia plays Lucia again",
             crate::bodyscale::ACTIONS..crate::bodyscale::RESET => "Left / Right: size of this part, saved for this character",
             crate::bodyscale::RESET => "Sets every part back to the game's size",
-            625 | 626 => "Left / Right: shrinks one bone pair to 0.5 to find what clips (temporary)",
+            t if t == crate::bodyscale::CLIP[2] => "Left / Right: takes off one worn piece at a time to find the floating patch (temporary)",
+            t if crate::bodyscale::CLIP.contains(&t) => "Left / Right: shrinks one bone pair to 0.5 to find what clips (temporary)",
             t @ TOGGLE.. => ["The clip never runs dry", "Never fall over", "Falls do not hurt", "Focus meter always full", "Explosions do not hurt you", "People walking around: Left / Right", "Moving cars: Left / Right; parked cars stay", "Nitrous never runs out", "Retired", "The police leave you alone", "Bullets explode", "The car you drive takes no damage", "Repairs the car you drive every second", "Keeps the car you drive spotless", "Everything moves in slow motion", "The clock stops", "Health comes back quickly", "Nobody reacts to you", "Hits, bumps and blasts do not knock you over", "Bullets do not hurt you", "Fire does not hurt you", "The tank of the car you drive stays full", "Clear sky, held", "Fly through anything: WASD, Space up, Ctrl down, Shift faster", "Weapons out where the game holsters them", "Retired: Reputation > Relationship status", "Keeps the suspect stars you have now", "Holds skip while a cutscene plays", "Presses Skip on the mission failed screen (offered from the third fail)", "First-person camera, on foot and in cars", "Cash on hand has no $20,000 cap", "Your speed in km/h and mph while you drive (menu closed)", "Sprint up to half again as fast", "You turn half see-through", "Drivers around you drive fast and hard", "Fly the camera: mouse turns, WASD, Space up, Ctrl down, Shift faster", "No HUD on screen", "Bullets set people on fire (the game's own cheat)", "Your punches and kicks send people flying", "Real flight: WASD along the camera, Space up, Ctrl down, Shift faster; no key hovers", "People within 40 m arm up and fight each other; off calms them", "Story characters around you can be killed (missions may break); off protects them again"].get(t - TOGGLE).copied().unwrap_or(""),
             2 => "Pick any vehicle by name",
             10 => "Sit in the vehicle you spawned last",
