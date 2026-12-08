@@ -2,7 +2,8 @@
 
 //! World extras (wind, wind direction, blackout) and the menu dispatch for the extra modules:
 //! worldx, hud, camerafov, walk, teleports, vehlooks, weaponmods, playerx, vehx, cheats (ids 4000..4400).
-//! Freeze time already exists (toggles "Freeze time of day", World section).
+//! Freeze time already exists (toggles "Freeze time of day", World section); gaps4 adds Lock time
+//! at an hour (clock paused and put back to that hour every 2 s, so scripts cannot move it on).
 
 use crate::lang::tr;
 use crate::locate::Game;
@@ -14,6 +15,10 @@ const SET_WIND_DIRECTION: u64 = 0xA0A8_2DD5_D52B_BF6E;
 const CLEAR_WIND_DIRECTION: u64 = 0xA117_AF47_CF2C_2E11;
 const DISABLE_LODLIGHTS: u64 = 0x953D_8116_32D7_B1D0;
 const DISABLE_VEHICLE_DISTANTLIGHTS: u64 = 0x2E0E_737B_E238_08C2;
+const PAUSE_CLOCK: u64 = 0x6D40_C881_B2E5_A6F3;
+const SET_CLOCK_TIME: u64 = 0x04D2_1127_C5AD_3A60;
+const GET_CLOCK_HOURS: u64 = 0x3D4E_6E66_37D3_0DF7;
+const GET_CLOCK_MINUTES: u64 = 0x47DC_2440_B1E9_DDCE;
 
 pub const EXT_BASE: usize = 4000;
 pub const EXT_END: usize = 4400;
@@ -22,8 +27,11 @@ pub const BASE: usize = 4000;
 pub const WIND: usize = BASE;
 pub const WIND_DIR: usize = BASE + 1;
 pub const BLACKOUT: usize = BASE + 2;
-pub const END: usize = BASE + 3;
-pub const IDS: [usize; 3] = [WIND, WIND_DIR, BLACKOUT];
+/// Lock time at: off, or an hour 00..23 (slider value k = hour + 1).
+pub const TIME_LOCK: usize = BASE + 3;
+pub const END: usize = BASE + 4;
+pub const IDS: [usize; 4] = [WIND, WIND_DIR, BLACKOUT, TIME_LOCK];
+const LOCKS: usize = 25;
 
 /// Wind speeds in m/s; index 0 leaves the game's own wind alone.
 const WINDS: [f32; 5] = [-1.0, 0.0, 3.0, 8.0, 12.0];
@@ -33,7 +41,8 @@ const DIRS: [f32; 5] = [-1.0, 0.0, std::f32::consts::FRAC_PI_2, std::f32::consts
 static WIND_K: AtomicUsize = AtomicUsize::new(0);
 static DIR_K: AtomicUsize = AtomicUsize::new(0);
 static DARK: AtomicBool = AtomicBool::new(false);
-/// Something to undo on the next tick (bit 0 wind direction, bit 1 blackout).
+static LOCK_K: AtomicUsize = AtomicUsize::new(0);
+/// Something to undo on the next tick (bit 0 wind direction, bit 1 blackout, bit 2 time lock).
 static UNDO: AtomicUsize = AtomicUsize::new(0);
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -61,6 +70,11 @@ fn dir_name(k: usize) -> &'static str {
     }
 }
 
+/// Lock-time slider value -> hour (None = off).
+fn lock_hour(k: usize) -> Option<u64> {
+    (1..LOCKS).contains(&k).then(|| (k - 1) as u64)
+}
+
 pub(crate) fn on_off(b: bool) -> &'static str {
     if b { tr("on") } else { tr("off") }
 }
@@ -70,6 +84,10 @@ pub fn label(i: usize) -> String {
         WIND => format!("{}: {}", tr("Wind"), wind_name(WIND_K.load(Ordering::Relaxed))),
         WIND_DIR => format!("{}: {}", tr("Wind direction"), dir_name(DIR_K.load(Ordering::Relaxed))),
         BLACKOUT => format!("{}: {}", tr("Blackout (distant lights)"), on_off(DARK.load(Ordering::Relaxed))),
+        TIME_LOCK => match lock_hour(LOCK_K.load(Ordering::Relaxed)) {
+            Some(h) => format!("{}: {h:02}:00", tr("Lock time at")),
+            None => format!("{}: {}", tr("Lock time at"), tr("off")),
+        },
         _ => String::new(),
     }
 }
@@ -78,6 +96,7 @@ pub fn help(i: usize) -> &'static str {
     match i {
         WIND => tr("Left / Right: game, calm, breeze, windy, gale (trees, water, rain; experimental)"),
         WIND_DIR => tr("Left / Right: where the wind blows from (experimental)"),
+        TIME_LOCK => tr("Left / Right: off or an hour; the clock stays at that hour (missions cannot move it on) until off"),
         _ => tr("Turns off the far-away city and car lights (the game has no full blackout command)"),
     }
 }
@@ -86,16 +105,24 @@ pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
     match i {
         WIND => Some((Some(WIND_K.load(Ordering::Relaxed)), WINDS.len())),
         WIND_DIR => Some((Some(DIR_K.load(Ordering::Relaxed)), DIRS.len())),
+        TIME_LOCK => Some((Some(LOCK_K.load(Ordering::Relaxed)), LOCKS)),
         _ => None,
     }
 }
 
 fn step(i: usize, fwd: bool) -> String {
-    let (k, n) = if i == WIND { (&WIND_K, WINDS.len()) } else { (&DIR_K, DIRS.len()) };
+    let (k, n) = match i {
+        WIND => (&WIND_K, WINDS.len()),
+        TIME_LOCK => (&LOCK_K, LOCKS),
+        _ => (&DIR_K, DIRS.len()),
+    };
     let v = (k.load(Ordering::Relaxed) + if fwd { 1 } else { n - 1 }) % n;
     k.store(v, Ordering::Relaxed);
     if i == WIND_DIR && v == 0 {
         UNDO.fetch_or(1, Ordering::Relaxed);
+    }
+    if i == TIME_LOCK && v == 0 {
+        UNDO.fetch_or(4, Ordering::Relaxed);
     }
     NEXT.store(0, Ordering::Relaxed);
     label(i)
@@ -103,7 +130,7 @@ fn step(i: usize, fwd: bool) -> String {
 
 pub fn activate(_g: &Game, i: usize) -> String {
     match i {
-        WIND | WIND_DIR => step(i, true),
+        WIND | WIND_DIR | TIME_LOCK => step(i, true),
         BLACKOUT => {
             let on = !DARK.fetch_xor(true, Ordering::Relaxed);
             if !on {
@@ -118,12 +145,13 @@ pub fn activate(_g: &Game, i: usize) -> String {
 
 pub fn slide_back(i: usize) -> String {
     match i {
-        WIND | WIND_DIR => step(i, false),
+        WIND | WIND_DIR | TIME_LOCK => step(i, false),
         _ => String::new(),
     }
 }
 
-/// Worker tick: reapply wind and blackout every 2 s (weather changes reset them), sample the HUD.
+/// Worker tick: reapply wind, blackout and the time lock every 2 s (weather changes and scripts
+/// reset them), sample the HUD.
 pub fn tick(g: &Game) {
     crate::hud::tick(g);
     crate::vehx::tick(g);
@@ -133,16 +161,32 @@ pub fn tick(g: &Game) {
     }
     NEXT.store(now + 2000, Ordering::Relaxed);
     let (w, d, dark, undo) = (WIND_K.load(Ordering::Relaxed), DIR_K.load(Ordering::Relaxed), DARK.load(Ordering::Relaxed), UNDO.swap(0, Ordering::Relaxed));
-    if w == 0 && d == 0 && !dark && undo == 0 {
+    let lock = lock_hour(LOCK_K.load(Ordering::Relaxed));
+    if w == 0 && d == 0 && !dark && lock.is_none() && undo == 0 {
         return;
     }
-    apply(w, d, dark, undo);
+    apply(w, d, dark, lock, undo);
+}
+
+/// Script thread: hold the clock at the locked hour, or (undo) let it run again unless Freeze
+/// time of day is on.
+fn clock(lock: Option<u64>, undo: bool) {
+    if let Some(h) = lock {
+        native(PAUSE_CLOCK, &[1, 0]);
+        let at = |id| native(id, &[]).map(|r| r[0] & 0xffff_ffff);
+        if at(GET_CLOCK_HOURS) != Some(h) || at(GET_CLOCK_MINUTES) != Some(0) {
+            native(SET_CLOCK_TIME, &[h, 0, 0, 0]);
+        }
+    } else if undo && !crate::toggles::is_on(crate::toggles::FREEZE) {
+        native(PAUSE_CLOCK, &[0, 0]);
+    }
 }
 
 /// Bounded (a stalled script thread must not hold the worker for 5 s); a job not started in time
 /// is dropped, so its undo bits go back for the next tick.
-fn apply(w: usize, d: usize, dark: bool, undo: usize) {
+fn apply(w: usize, d: usize, dark: bool, lock: Option<u64>, undo: usize) {
     let done = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
+        clock(lock, undo & 4 != 0);
         if w != 0 {
             native(SET_WIND_SPEED, &[f(WINDS[w])]);
         }
@@ -172,6 +216,9 @@ pub fn reset_all() {
     if DARK.swap(false, Ordering::Relaxed) {
         UNDO.fetch_or(2, Ordering::Relaxed);
     }
+    if LOCK_K.swap(0, Ordering::Relaxed) != 0 {
+        UNDO.fetch_or(4, Ordering::Relaxed);
+    }
     NEXT.store(0, Ordering::Relaxed);
     crate::hud::off();
     crate::camerafov::reset();
@@ -196,6 +243,7 @@ pub fn shutdown() {
                 native(DISABLE_LODLIGHTS, &[0]);
                 native(DISABLE_VEHICLE_DISTANTLIGHTS, &[0]);
             }
+            clock(None, undo & 4 != 0);
         });
     }
 }
@@ -261,6 +309,7 @@ pub fn ext_slider(i: usize) -> Option<(Option<usize>, usize)> {
         t @ BASE..END => slider(t),
         t @ crate::camerafov::BASE..crate::camerafov::END => crate::camerafov::slider(t),
         t @ crate::walk::BASE..crate::walk::END => crate::walk::slider(t),
+        crate::teleports::TYPE => None,
         crate::teleports::BASE..crate::teleports::END => Some((None, 1)),
         t @ crate::vehlooks::BASE..crate::vehlooks::END => crate::vehlooks::slider(t),
         t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::slider(t),
@@ -290,8 +339,17 @@ mod tests {
     fn undo_kept_when_the_job_does_not_run() {
         use std::sync::atomic::Ordering;
         // no script thread in tests: call_for returns None at once
-        super::apply(0, 0, false, 2);
-        assert_eq!(super::UNDO.swap(0, Ordering::Relaxed) & 2, 2);
+        super::apply(0, 0, false, None, 6);
+        assert_eq!(super::UNDO.swap(0, Ordering::Relaxed) & 6, 6);
+    }
+
+    #[test]
+    fn time_lock_slider() {
+        assert_eq!(super::lock_hour(0), None);
+        assert_eq!(super::lock_hour(1), Some(0));
+        assert_eq!(super::lock_hour(13), Some(12));
+        assert_eq!(super::lock_hour(24), Some(23));
+        assert_eq!(super::lock_hour(25), None);
     }
 
     #[test]

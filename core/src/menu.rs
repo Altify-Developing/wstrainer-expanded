@@ -75,6 +75,10 @@ fn key_of(vk: u16, typing: bool) -> Option<Key> {
             0x1b => return Some(Key::Esc),
             0x20 => return Some(Key::Char(' ')),
             0x30..=0x39 | 0x41..=0x5a => return Some(Key::Char((vk as u8).to_ascii_lowercase() as char)),
+            // for typed coordinates (tp x y z): minus, dot, comma, also the numpad minus and dot
+            0xbd | 0x6d => return Some(Key::Char('-')),
+            0xbe | 0x6e => return Some(Key::Char('.')),
+            0xbc => return Some(Key::Char(',')),
             _ => {}
         }
     }
@@ -246,9 +250,9 @@ const SECTIONS: [(&str, &str, &[usize]); 48] = [
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD]),
     ("Character & body", "Switch character, play as someone else, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, 48, 61, 54]),
-    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT]),
+    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, crate::worldx::TIME_LOCK, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
-    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions", &[9, 53, 74, 5, 6, 7, SUB + 45]),
+    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, crate::teleports::TYPE]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip checkpoint, auto-skip on fail, skip cutscenes", &[62, TOGGLE + 28, TOGGLE + 27, SUB + 42]),
     ("Camera & GUI", "First person, free camera, hide HUD, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE]),
@@ -292,7 +296,7 @@ const SECTIONS: [(&str, &str, &[usize]); 48] = [
     ("Combat", "Aimbot, triggerbot, one-shot kill, rapid fire, no recoil; gravity, delete, force and teleport guns", &crate::combat::IDS),
     // Extras (worldx.rs dispatch): sections 45..=47
     ("Landmarks", "City areas, beaches, airport, raceway, strip club, safehouses: go there, or save where you stand", &crate::teleports::IDS),
-    ("Walk style", "How you and a selected person walk: stroll, brisk, hurried, walk only, drunk, injured", &crate::walk::IDS),
+    ("Walk style", "How you and a selected person walk: stroll, brisk, drunk, the game's moods (injured, scared, sad...); your facial mood", &crate::walk::IDS),
     ("Cheats", "The game's cheat list: invincibility, weapons, wanted level, weather, time, drunk, parachute, vehicle spawns", &crate::cheats::IDS),
 ];
 
@@ -1562,6 +1566,10 @@ fn search_key(g: &Game, m: &mut Menu, press: Option<Key>) -> Option<Box<dyn FnOn
         Key::Move(1) => s.sel = (s.sel + n - 1) % n,
         Key::Move(2) => s.sel = (s.sel + 1) % n,
         Key::Jump(d) => s.sel = jump(s.sel, n, d),
+        Key::Move(4 | 5) if crate::teleports::parse_coords(&s.text).is_some() => {
+            let (g, text) = (*g, s.text.clone());
+            return Some(Box::new(move || crate::teleports::to_coords(&g, &text)));
+        }
         Key::Move(k @ (4 | 5)) => {
             let f = m.index.get(*s.hits.get(s.sel)?)?;
             let (section, row) = (f.section, f.row.clone());
@@ -1582,6 +1590,10 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
     let mut job: Option<Box<dyn FnOnce() -> String>> = None;
     match row {
         Row::Search => start_search(m),
+        Row::Action(crate::teleports::TYPE) => {
+            start_search(m);
+            set_search(m, "tp ".into());
+        }
         Row::Action(i) if i < 3 || i == 45 => {
             let i = if i == 45 { 3 } else { i };
             if i == 2 {
@@ -2010,7 +2022,12 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                     (is_sel, l, t, glow(r))
                 }
             };
-            if let Some(s) = &m.search {
+            if let Some(s) = &m.search
+                && let Some(p) = crate::teleports::parse_coords(&s.text)
+            {
+                let lines = vec![(false, s.text.clone(), Tail::Field(true), false), (true, format!("{} {:.1}, {:.1}, {:.1}", tr("Teleport to"), p[0], p[1], p[2]), Tail::None, false)];
+                (tr("Search").to_string(), lines, 0, 1, 0, ROWS - 1, m.status.clone(), tr("Enter: go to these coordinates (with your car)"), 0)
+            } else if let Some(s) = &m.search {
                 let win = ROWS - 1;
                 let first = s.sel.saturating_sub(win / 2).min(s.hits.len().saturating_sub(win));
                 let mut lines = vec![(false, s.text.clone(), Tail::Field(true), false)];
@@ -2023,7 +2040,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                     lines.push((false, tr("Nothing matches. Try wanted, car, teleport").into(), Tail::None, false));
                 }
                 let hint = s.hits.get(s.sel).and_then(|&h| m.index.get(h)).map_or("", |f| help(&m, &f.row));
-                let hint = if s.text.is_empty() { tr("Type a few letters: wanted, god, car, teleport, cash") } else { hint };
+                let hint = if s.text.is_empty() { tr("Type a few letters: wanted, god, car, teleport, cash") } else if s.text.starts_with("tp ") { tr("Type x y z, e.g. tp 100 -250.5 30") } else { hint };
                 (tr("Search").to_string(), lines, s.sel, s.hits.len(), first, win, m.status.clone(), hint, 0)
             } else {
                 let sel = *m.sel.last().unwrap_or(&0);
