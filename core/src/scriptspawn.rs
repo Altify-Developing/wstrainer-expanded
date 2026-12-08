@@ -175,7 +175,25 @@ pub fn run_task(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: impl FnOn
     }
     let l = LAST.load(std::sync::atomic::Ordering::Relaxed);
     log!("scriptspawn: {id:x} not done in time (task {:#x} status {})", l >> 8, l & 0xff);
+    release(base, thread, want, vec![holder]);
     None
+}
+
+/// Unpins holders whose task never finished, on the thread that pinned them, so a timed-out
+/// request does not stay pinned (leaked) for the rest of the session. Best effort: if that
+/// thread does not run within 5 s (or the script thread is closing) the pin is left.
+fn release(base: u64, thread: u64, want: fn() -> bool, holders: Vec<[u64; 4]>) {
+    if holders.is_empty() {
+        return;
+    }
+    let n = holders.len();
+    let r = st::call_in(thread, want, Duration::from_secs(5), move || {
+        let unpin: unsafe extern "system" fn(*mut u64) = unsafe { std::mem::transmute(base + UNPIN) };
+        for mut h in holders {
+            unsafe { unpin(h.as_mut_ptr()) };
+        }
+    });
+    log!("scriptspawn: released {n} unfinished task(s): {}", if r.is_some() { "ok" } else { "thread did not run" });
 }
 
 pub fn run_tasks(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: Vec<Box<dyn FnOnce(u32) -> Vec<u64> + Send>>) -> (Vec<Option<[u64; 2]>>, u64) {
@@ -232,5 +250,7 @@ pub fn run_tasks(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: Vec<Box<
             break;
         }
     }
+    let stuck: Vec<[u64; 4]> = holders.iter().enumerate().filter(|(i, _)| out[*i].is_none()).filter_map(|(_, h)| *h).collect();
+    release(base, thread, want, stuck);
     (out.into_iter().map(Option::flatten).collect(), thread)
 }
