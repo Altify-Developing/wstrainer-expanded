@@ -177,7 +177,7 @@ fn move_frame(m: usize, ph: f32) -> Frame {
 }
 
 /// Held poses: (devcmd name, label).
-pub const POSES: [(&str, &str); 20] = [
+pub const POSES: [(&str, &str); 37] = [
     ("back_legs_up", "Lying on the back, legs raised"),
     ("face_down", "Lying face down"),
     ("side_leg", "Side-lying, leg lifted"),
@@ -198,11 +198,34 @@ pub const POSES: [(&str, &str); 20] = [
     ("forward_bend", "Standing forward bend"),
     ("arms_up", "Arms overhead stretch"),
     ("side_bend", "Standing side bend"),
+    // poses4: everyday photo / Director poses, built from SPECS below (first guesses, tune live)
+    ("arms_crossed", "Arms crossed"),
+    ("hands_hips", "Hands on hips"),
+    ("wave", "Wave (arm raised)"),
+    ("salute", "Salute"),
+    ("point", "Point forward"),
+    ("thinking", "Thinking (hand to chin)"),
+    ("lean_knee", "Foot up, leaning on the knee (needs a step)"),
+    ("watch", "Look at watch"),
+    ("shrug", "Shrug"),
+    ("thumbs_up", "Thumbs up (arm only)"),
+    ("peace", "Peace sign (arm only)"),
+    ("cheer", "Cheering, arms up"),
+    ("sit_cross", "Sitting cross-legged on the ground"),
+    ("kneel_one", "Kneeling on one knee (proposal)"),
+    ("stretch", "Stretch, arms forward"),
+    ("hands_head", "Stretch, hands behind head"),
+    ("rest_knees", "Bent over, hands on knees"),
 ];
+/// POSES before this index have hand-written frames in `pose_frame`; the rest come from SPECS.
+const LEGACY_POSES: usize = 20;
 
 const GROUND: f32 = -0.86;
 
 fn pose_frame(p: usize) -> Frame {
+    if p >= LEGACY_POSES {
+        return spec_frame(POSES.get(p).map_or("", |e| e.0));
+    }
     let mut f = Frame::new();
     match p {
         0 => {
@@ -273,6 +296,113 @@ fn pose_frame(p: usize) -> Frame {
     f
 }
 
+// ---- poses4: data-driven everyday poses --------------------------------------------------
+// Bone names, all from NAMES (a test checks every spec against it).
+const LCL: &str = "SKEL_L_Clavicle";
+const RCL: &str = "SKEL_R_Clavicle";
+const LUA: &str = "SKEL_L_UpperArm";
+const RUA: &str = "SKEL_R_UpperArm";
+const LFA: &str = "SKEL_L_Forearm";
+const RFA: &str = "SKEL_R_Forearm";
+const LTH: &str = "SKEL_L_Thigh";
+const RTH: &str = "SKEL_R_Thigh";
+const LCA: &str = "SKEL_L_Calf";
+const RCA: &str = "SKEL_R_Calf";
+const RFO: &str = "SKEL_R_Foot";
+const LFO: &str = "SKEL_L_Foot";
+const NCK: &str = "SKEL_Neck_1";
+
+/// A pose given as data: per bone [flex about x, out, swing] in degrees (body axes, same signs
+/// as the hand-written poses). On _L_ / _R_ bones `out` (abduction, a hanging limb swings away
+/// from the body) and `swing` (about the vertical, a forward-pointing limb swings away from the
+/// body) are outward-positive and flipped per side; on centre bones they are raw y / z.
+/// `spine` is the total spine bend split over the four spine bones (- forward, + arch back).
+/// Every value is a first guess from the sign tests, not yet seen in game.
+struct Spec {
+    name: &'static str,
+    bones: &'static [(&'static str, [f32; 3])],
+    spine: f32,
+    lift: [f32; 3],
+}
+
+const fn sp(name: &'static str, bones: &'static [(&'static str, [f32; 3])], spine: f32, lift_z: f32) -> Spec {
+    Spec { name, bones, spine, lift: [0.0, 0.0, lift_z] }
+}
+
+/// Arm pieces reused below.
+const HIP_L: [(&str, [f32; 3]); 2] = [(LUA, [-10.0, 40.0, 0.0]), (LFA, [0.0, -75.0, 0.0])];
+const HIP_R: [(&str, [f32; 3]); 2] = [(RUA, [-10.0, 40.0, 0.0]), (RFA, [0.0, -75.0, 0.0])];
+
+const SPECS: [Spec; 23] = [
+    // poses (names match POSES)
+    sp("arms_crossed", &[(LUA, [20.0, -8.0, 0.0]), (RUA, [20.0, -8.0, 0.0]), (LFA, [72.0, 0.0, -82.0]), (RFA, [66.0, 0.0, -82.0])], 0.0, 0.0),
+    sp("hands_hips", &[HIP_L[0], HIP_L[1], HIP_R[0], HIP_R[1]], 0.0, 0.0),
+    sp("wave", &[(RUA, [15.0, 95.0, 0.0]), (RFA, [0.0, 55.0, 0.0])], 0.0, 0.0),
+    sp("salute", &[(RUA, [30.0, 75.0, 0.0]), (RFA, [0.0, 120.0, 0.0])], 0.0, 0.0),
+    sp("point", &[(RUA, [88.0, -5.0, 0.0]), (RFA, [4.0, 0.0, 0.0])], 0.0, 0.0),
+    sp("thinking", &[(RUA, [40.0, 0.0, -15.0]), (RFA, [115.0, 0.0, -15.0]), (LUA, [15.0, -8.0, 0.0]), (LFA, [75.0, 0.0, -80.0]), (NCK, [-8.0, 0.0, 0.0])], 0.0, 0.0),
+    sp("lean_knee", &[(RTH, [75.0, 0.0, 0.0]), (RCA, [-75.0, 0.0, 0.0]), (RUA, [55.0, 0.0, 0.0]), (RFA, [25.0, 0.0, 0.0]), HIP_L[0], HIP_L[1]], -25.0, 0.0),
+    sp("watch", &[(LUA, [35.0, -5.0, -10.0]), (LFA, [60.0, 0.0, -70.0]), (NCK, [-20.0, 0.0, 0.0])], -5.0, 0.0),
+    sp("shrug", &[(LCL, [0.0, 12.0, 0.0]), (RCL, [0.0, 12.0, 0.0]), (LUA, [5.0, 15.0, 0.0]), (RUA, [5.0, 15.0, 0.0]), (LFA, [75.0, 0.0, 35.0]), (RFA, [75.0, 0.0, 35.0])], 0.0, 0.0),
+    sp("thumbs_up", &[(RUA, [25.0, 8.0, 0.0]), (RFA, [70.0, 0.0, 0.0])], 0.0, 0.0),
+    sp("peace", &[(RUA, [60.0, 35.0, 0.0]), (RFA, [70.0, 0.0, -20.0])], 0.0, 0.0),
+    sp("cheer", &[(LUA, [10.0, 150.0, 0.0]), (RUA, [10.0, 150.0, 0.0]), (LFA, [0.0, 10.0, 0.0]), (RFA, [0.0, 10.0, 0.0]), (NCK, [10.0, 0.0, 0.0])], 6.0, 0.0),
+    sp("sit_cross", &[(LTH, [88.0, 0.0, 45.0]), (RTH, [88.0, 0.0, 45.0]), (LCA, [0.0, 0.0, -135.0]), (RCA, [0.0, 0.0, -135.0]), (LUA, [30.0, 0.0, 0.0]), (RUA, [30.0, 0.0, 0.0]), (LFA, [35.0, 0.0, 0.0]), (RFA, [35.0, 0.0, 0.0])], -10.0, GROUND),
+    sp("kneel_one", &[(LTH, [90.0, 0.0, 0.0]), (LCA, [-90.0, 0.0, 0.0]), (RCA, [-90.0, 0.0, 0.0]), (RFO, [-30.0, 0.0, 0.0]), (RUA, [65.0, 0.0, 0.0]), (RFA, [20.0, 0.0, 0.0]), (LUA, [35.0, 0.0, 0.0]), (LFA, [45.0, 0.0, 0.0])], 0.0, -0.45),
+    sp("stretch", &[(LUA, [90.0, 0.0, -8.0]), (RUA, [90.0, 0.0, -8.0])], -8.0, 0.0),
+    sp("hands_head", &[(LUA, [-10.0, 130.0, 0.0]), (RUA, [-10.0, 130.0, 0.0]), (LFA, [0.0, 120.0, 0.0]), (RFA, [0.0, 120.0, 0.0]), (NCK, [5.0, 0.0, 0.0])], 5.0, 0.0),
+    sp("rest_knees", &[(LTH, [25.0, 0.0, 0.0]), (RTH, [25.0, 0.0, 0.0]), (LCA, [-30.0, 0.0, 0.0]), (RCA, [-30.0, 0.0, 0.0]), (LFO, [5.0, 0.0, 0.0]), (RFO, [5.0, 0.0, 0.0]), (LUA, [45.0, 0.0, 0.0]), (RUA, [45.0, 0.0, 0.0])], -35.0, -0.06),
+    // group-only roles
+    sp("huddle_lean", &[(LUA, [60.0, 70.0, 0.0]), (RUA, [60.0, 70.0, 0.0]), (LFA, [0.0, 0.0, -30.0]), (RFA, [0.0, 0.0, -30.0]), (NCK, [-15.0, 0.0, 0.0]), (LTH, [15.0, 0.0, 0.0]), (RTH, [15.0, 0.0, 0.0]), (LCA, [-25.0, 0.0, 0.0]), (RCA, [-25.0, 0.0, 0.0])], -30.0, -0.04),
+    sp("shoulder_both", &[(LUA, [-15.0, 90.0, 0.0]), (RUA, [-15.0, 90.0, 0.0]), (LFA, [0.0, -20.0, 0.0]), (RFA, [0.0, -20.0, 0.0])], 0.0, 0.0),
+    sp("shoulder_l", &[(LUA, [-15.0, 90.0, 0.0]), (LFA, [0.0, -20.0, 0.0]), HIP_R[0], HIP_R[1]], 0.0, 0.0),
+    sp("shoulder_r", &[(RUA, [-15.0, 90.0, 0.0]), (RFA, [0.0, -20.0, 0.0]), HIP_L[0], HIP_L[1]], 0.0, 0.0),
+    sp("cheer_one", &[(RUA, [10.0, 160.0, 0.0]), HIP_L[0], HIP_L[1]], 0.0, 0.0),
+    sp("kneel_team", &[(LTH, [90.0, 0.0, 0.0]), (LCA, [-90.0, 0.0, 0.0]), (RCA, [-90.0, 0.0, 0.0]), (RFO, [-30.0, 0.0, 0.0]), (LUA, [40.0, 0.0, 0.0]), (LFA, [50.0, 0.0, -20.0]), HIP_R[0], HIP_R[1]], 0.0, -0.45),
+];
+
+/// poses4 group roles: per new group (GROUPS index - LEGACY_GROUPS), per role (spec, bounce m).
+const GROUP_ROLES: [[(&str, f32); 4]; 5] = [
+    [("hands_hips", 0.0), ("arms_crossed", 0.0), ("thumbs_up", 0.0), ("peace", 0.0)],
+    [("huddle_lean", 0.0), ("huddle_lean", 0.0), ("huddle_lean", 0.0), ("huddle_lean", 0.0)],
+    [("shoulder_r", 0.0), ("shoulder_both", 0.0), ("shoulder_both", 0.0), ("shoulder_l", 0.0)],
+    [("cheer", 0.05), ("cheer_one", 0.05), ("cheer", 0.05), ("cheer", 0.05)],
+    [("hands_hips", 0.0), ("kneel_team", 0.0), ("kneel_team", 0.0), ("arms_crossed", 0.0)],
+];
+
+fn side_of(bone: &str) -> f32 {
+    if bone.contains("_L_") {
+        SIDE[0]
+    } else if bone.contains("_R_") {
+        SIDE[1]
+    } else {
+        1.0
+    }
+}
+
+/// The Frame for a SPECS entry; an unknown spec or bone name adds nothing.
+fn spec_frame(name: &str) -> Frame {
+    let mut f = Frame::new();
+    let Some(s) = SPECS.iter().find(|s| s.name == name) else { return f };
+    for &(bone, d) in s.bones {
+        let Some(i) = NAMES.iter().position(|n| *n == bone) else { continue };
+        let k = side_of(bone);
+        f.r[i][0] += d[0];
+        f.r[i][1] += k * d[1];
+        f.r[i][2] += k * d[2];
+    }
+    if s.spine != 0.0 {
+        f.spine(s.spine);
+    }
+    f.lift = s.lift;
+    f
+}
+
+/// Intensity as every entry point stores it: 0..=1.5, NaN gives 0.
+pub fn safe_k(k: f32) -> f32 {
+    if k.is_nan() { 0.0 } else { k.clamp(0.0, 1.5) }
+}
+
 // ---- state -------------------------------------------------------------------------------
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum What {
@@ -328,7 +458,7 @@ pub fn pose_set(ped: u64, k: Option<f32>, speed: Option<f32>, sway: Option<bool>
     let mut r = RUNS.lock().unwrap();
     let Some(run) = r.as_mut().and_then(|m| m.get_mut(&ped)) else { return false };
     if let Some(k) = k.filter(|k| k.is_finite()) {
-        run.k = k.clamp(0.0, 1.5);
+        run.k = safe_k(k);
     }
     if let Some(s) = speed.filter(|s| s.is_finite()) {
         run.speed = s.clamp(0.25, 3.0);
@@ -374,7 +504,7 @@ fn start(g: &Game, ped: u64, what: What, k: f32, speed: f32, sway: bool) -> Resu
         pose_stop(g, ped);
     }
     freeze(g, ped, speed);
-    let run = Run { what, k: k.clamp(0.0, 1.5), speed: speed.clamp(0.25, 3.0), sway, phase: 0.0, at: Instant::now(), stopping: false, wrote: HashMap::new() };
+    let run = Run { what, k: safe_k(k), speed: speed.clamp(0.25, 3.0), sway, phase: 0.0, at: Instant::now(), stopping: false, wrote: HashMap::new() };
     RUNS.lock().unwrap().get_or_insert_with(HashMap::new).insert(ped, run);
     ACTIVE.store(true, Ordering::SeqCst);
     Ok(())
@@ -429,7 +559,7 @@ fn rate(g: &Game, ped: u64, s: f32) {
 // ---- group activities --------------------------------------------------------------------
 /// Group activities for 2..=4 people: (devcmd name, label, roles, cycles per second at 1x,
 /// per role [right m, forward m, up m, heading offset deg] from role 0 (you)).
-pub const GROUPS: [(&str, &str, usize, f32, [[f32; 4]; 4]); 18] = [
+pub const GROUPS: [(&str, &str, usize, f32, [[f32; 4]; 4]); 23] = [
     ("volleyball", "Beach volleyball: set, spike, bump", 4, 0.5, [[0.0, 0.0, 0.0, 0.0], [1.6, 0.4, 0.0, 0.0], [0.0, 6.0, 0.0, 180.0], [1.6, 6.0, 0.0, 180.0]]),
     ("frisbee", "Frisbee throw and catch", 2, 0.4, [[0.0; 4], [0.0, 8.0, 0.0, 180.0], [0.0; 4], [0.0; 4]]),
     ("tug", "Tug of war", 4, 0.3, [[0.0; 4], [0.0, -0.8, 0.0, 0.0], [0.0, 3.0, 0.0, 180.0], [0.0, 3.8, 0.0, 180.0]]),
@@ -448,10 +578,25 @@ pub const GROUPS: [(&str, &str, usize, f32, [[f32; 4]; 4]); 18] = [
     ("back_to_back", "Partner stretch: seated back-to-back pull", 2, 0.25, [[0.0; 4], [0.0, -0.45, 0.0, 180.0], [0.0; 4], [0.0; 4]]),
     ("hamstring", "Partner stretch: assisted hamstring", 2, 0.2, [[0.0; 4], [0.15, -0.35, 0.0, 180.0], [0.0; 4], [0.0; 4]]),
     ("trust_fall", "Trust fall", 2, 0.25, [[0.0; 4], [0.0, -1.0, 0.0, 0.0], [0.0; 4], [0.0; 4]]),
+    // poses4 (roles in GROUP_ROLES; headings turn the outer people toward a camera ~4 m ahead of you)
+    ("lineup", "Group photo line-up (staggered, face the way you face)", 4, 0.15, [[0.0; 4], [0.7, -0.25, 0.0, 9.0], [-0.7, -0.25, 0.0, -9.0], [1.4, -0.5, 0.0, 17.0]]),
+    ("huddle", "Huddle", 4, 0.2, [[0.0; 4], [0.55, 0.55, 0.0, 90.0], [0.0, 1.1, 0.0, 180.0], [-0.55, 0.55, 0.0, -90.0]]),
+    ("shoulder_line", "Arm-over-shoulder line", 4, 0.2, [[0.0; 4], [0.55, 0.0, 0.0, 0.0], [1.1, 0.0, 0.0, 0.0], [1.65, 0.0, 0.0, 0.0]]),
+    ("cheer_crowd", "Cheering crowd", 4, 1.0, [[0.0; 4], [0.9, -0.2, 0.0, 5.0], [-0.9, -0.2, 0.0, -5.0], [0.4, -0.9, 0.0, 0.0]]),
+    ("team_photo", "Team photo (front row kneeling)", 4, 0.15, [[0.0; 4], [-0.1, 0.75, 0.0, 0.0], [0.8, 0.75, 0.0, 0.0], [0.7, 0.0, 0.0, 0.0]]),
 ];
+/// GROUPS before this index have hand-written frames in `group_frame`; the rest use GROUP_ROLES.
+const LEGACY_GROUPS: usize = 18;
 
 fn group_frame(gi: usize, role: usize, ph: f32) -> Frame {
     let s = wave(ph);
+    if gi >= LEGACY_GROUPS {
+        let Some(roles) = GROUP_ROLES.get(gi - LEGACY_GROUPS) else { return Frame::new() };
+        let (spec, bounce) = roles[role.min(3)];
+        let mut f = spec_frame(spec);
+        f.lift[2] += bounce * s;
+        return f;
+    }
     let sn = ph.sin();
     let mut f = Frame::new();
     let carry = |f: &mut Frame| {
@@ -618,7 +763,7 @@ pub const INTENSITY_ID: usize = BASE + 2;
 pub const SWAY_ID: usize = BASE + 3;
 const W0: usize = BASE + 10;
 const P0: usize = BASE + 40;
-const G0: usize = BASE + 70;
+const G0: usize = BASE + 100;
 pub const END: usize = G0 + GROUPS.len();
 
 pub const WORKOUT_IDS: [usize; WORKOUT.len() + 2] = {
@@ -805,7 +950,7 @@ pub fn pose_cmd(g: &Game, w: &[&str]) -> String {
         [n, rest @ ..] => {
             let Some(p) = POSES.iter().position(|e| e.0 == *n) else { return format!("no pose {n} (pose list)") };
             let k = rest.first().and_then(|s| s.parse::<f32>().ok()).filter(|k| k.is_finite()).unwrap_or(intensity());
-            run_pose(g, me, p, k.clamp(0.0, 1.5))
+            run_pose(g, me, p, safe_k(k))
         }
         _ => "pose <name> [intensity 0..1.5] | pose stop | pose list | pose sway".into(),
     }
@@ -1154,7 +1299,73 @@ mod tests {
             assert!(f.r.iter().flatten().all(|x| x.is_finite()));
         }
         assert_eq!(WORKOUT_IDS.len(), WORKOUT.len() + 2);
-        assert!(END < 2800);
+        assert!(P0 + POSES.len() <= G0 && END <= crate::height::BASE);
+    }
+
+    #[test]
+    fn poses4_intensity_is_clamped_and_safe() {
+        assert_eq!((safe_k(-1.0), safe_k(0.5), safe_k(9.0), safe_k(f32::INFINITY), safe_k(f32::NAN)), (0.0, 0.5, 1.5, 1.5, 0.0));
+        let ks = [-2.0, 0.0, 0.25, 1.0, 1.5, 3.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+        let check = |f: Frame, what: &str| {
+            for (i, r) in f.r.iter().enumerate() {
+                // conservative: no bone turns more than 180 deg at 1x, so at most 270 at the 1.5 cap
+                assert!(r.iter().all(|x| x.is_finite() && x.abs() <= 270.0), "{what}: {} {r:?}", NAMES[i]);
+            }
+            // apply() only writes a lift under 2 m in every axis
+            assert!(f.lift.iter().all(|x| x.is_finite() && x.abs() < 2.0), "{what}: lift {:?}", f.lift);
+        };
+        for p in LEGACY_POSES..POSES.len() {
+            for &k in &ks {
+                check(pose_frame(p).scaled(safe_k(k)), POSES[p].0);
+            }
+        }
+        for gi in LEGACY_GROUPS..GROUPS.len() {
+            for r in 0..4 {
+                for &k in &ks {
+                    check(group_frame(gi, r, 2.1).scaled(safe_k(k)), GROUPS[gi].0);
+                }
+            }
+        }
+        for s in &SPECS {
+            assert!(s.bones.iter().all(|b| b.1.iter().all(|x| x.abs() <= 180.0)) && s.spine.abs() <= 60.0, "{} is not conservative", s.name);
+        }
+    }
+
+    #[test]
+    fn poses4_name_only_known_bones() {
+        for s in &SPECS {
+            for (bone, _) in s.bones {
+                assert!(NAMES.contains(bone), "{}: unknown bone {bone}", s.name);
+            }
+            assert!(SPECS.iter().filter(|t| t.name == s.name).count() == 1, "duplicate spec {}", s.name);
+        }
+        // every new pose and group role has a spec that moves something
+        for p in &POSES[LEGACY_POSES..] {
+            let s = SPECS.iter().find(|s| s.name == p.0).unwrap_or_else(|| panic!("no spec for pose {}", p.0));
+            assert!(!s.bones.is_empty());
+        }
+        assert_eq!(GROUP_ROLES.len(), GROUPS.len() - LEGACY_GROUPS);
+        for (n, roles) in GROUP_ROLES.iter().enumerate() {
+            assert_eq!(GROUPS[LEGACY_GROUPS + n].2, roles.len());
+            for (spec, b) in roles {
+                assert!(SPECS.iter().any(|s| s.name == *spec), "group {} names unknown spec {spec}", GROUPS[LEGACY_GROUPS + n].0);
+                assert!((0.0..=0.1).contains(b));
+            }
+        }
+        // names stay unique (devcmd, menu and Director look them up by name)
+        for (i, p) in POSES.iter().enumerate() {
+            assert!(POSES[..i].iter().all(|q| q.0 != p.0), "duplicate pose {}", p.0);
+        }
+        for (i, g) in GROUPS.iter().enumerate() {
+            assert!(GROUPS[..i].iter().all(|q| q.0 != g.0), "duplicate group {}", g.0);
+        }
+        // the mirror rule: a left value turns the same way as the right value on the other side
+        let f = spec_frame("hands_hips");
+        let (l, r) = (NAMES.iter().position(|n| *n == LUA).unwrap(), NAMES.iter().position(|n| *n == RUA).unwrap());
+        assert_eq!(f.r[l][1], -f.r[r][1]);
+        assert_eq!(f.r[l][0], f.r[r][0]);
+        let v = qrot(euler(f.r[r]), [0.0, 0.0, -1.0]);
+        assert!(v[0] > 0.5, "right elbow goes out to +x: {v:?}");
     }
 
     #[test]
