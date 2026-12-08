@@ -2588,6 +2588,42 @@ pub fn search_remote(text: &str) -> String {
     if out.is_empty() { tr("Nothing matches. Try wanted, car, teleport").into() } else { out.join(" | ") }
 }
 
+/// devcmd `menu <key>`: up | down | left | right | select | back | open | close | rows, any key
+/// `remote` takes, or `menu goto <section> <row>` (case-insensitive parts of the English labels;
+/// row may be omitted). Lets testers drive HUD, FOV, Cheats and handling Extras rows by script.
+pub fn devcmd(w: &[&str]) -> String {
+    match w {
+        ["goto", section, row @ ..] => goto(section, &row.join(" ")),
+        ["select"] => remote("run"),
+        [k] => remote(k),
+        _ => "usage: menu up|down|left|right|select|back|open|close|rows | menu goto <section> [row]".into(),
+    }
+}
+
+fn goto(section: &str, row: &str) -> String {
+    let (sq, rq) = (section.to_ascii_lowercase(), row.to_ascii_lowercase());
+    let Some(k) = SECTIONS.iter().position(|x| x.0.eq_ignore_ascii_case(section)).or_else(|| SECTIONS.iter().position(|x| x.0.to_ascii_lowercase().contains(&sq))) else {
+        return format!("no section {section}");
+    };
+    if !is_open() {
+        remote("open");
+    }
+    let mut m = MENU.lock().unwrap();
+    go_to(&mut m, parent(k), Row::Section(k));
+    m.section = Some(k);
+    rebuild(&mut m);
+    m.sel.push(0);
+    if !rq.is_empty() {
+        let labels: Vec<String> = m.rows.iter().map(|r| row_label(&m, r).to_ascii_lowercase()).collect();
+        match labels.iter().position(|l| l.starts_with(&rq)).or_else(|| labels.iter().position(|l| l.contains(&rq))) {
+            Some(i) => *m.sel.last_mut().unwrap() = i,
+            None => return format!("{}: no row {row}", SECTIONS[k].0),
+        }
+    }
+    let sel = *m.sel.last().unwrap();
+    format!("{} > {}", SECTIONS[k].0, m.rows.get(sel).map_or(String::new(), |r| row_label(&m, r)))
+}
+
 pub fn remote(what: &str) -> String {
     let key = match what {
         "open" | "close" => {

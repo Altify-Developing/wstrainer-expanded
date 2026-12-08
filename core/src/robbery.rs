@@ -6,9 +6,9 @@
 //! How the game launches them (gamemodes 0x17CA1D94 and 0x08D17348 func_74470A / func_4B6DD1):
 //! an async request (_0xC1D326E309B1F532, hash + cancel token + a type handle, awaited) loads the
 //! program, then START_NEW_SCRIPT_WITH_NAME_HASH(hash, args, stack, argc-or-flags) runs it and
-//! SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED drops the request. We cannot build the awaited
-//! request from outside, so a start only works when the program is already resident (the game
-//! streamed it for a nearby target). Cooldowns and unlocks were not found: the robbery programs
+//! SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED drops the request. Menu and robcmd starts load the
+//! program through events::ensure_loaded (pinned async request); the keep-running tick only
+//! restarts resident programs. Cooldowns and unlocks were not found: the robbery programs
 //! keep their state in program-local globals, and the only named hook is a `_cooldownId` field
 //! (names-fields.tsv), so no "reset cooldowns" / "unlock bank jobs" rows exist yet.
 
@@ -103,9 +103,16 @@ pub fn index(name: &str) -> Option<usize> {
     TARGETS.iter().position(|t| t.1.eq_ignore_ascii_case(name))
 }
 
-pub fn start(i: usize, stack: u64) -> String {
+/// With a Game, loads the program first through the events loader (pinned async request);
+/// without one (the keep-running tick) it only starts programs that are already resident.
+pub fn start(g: Option<&Game>, i: usize, stack: u64) -> String {
     let (kind, name) = TARGETS[i];
     let h = hash(i);
+    if let Some(g) = g
+        && let Err(e) = crate::events::ensure_loaded(g, h)
+    {
+        return format!("{kind} {name}: {e}");
+    }
     let r = on_thread(move || {
         let exists = native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0);
         if exists != Some(true) {
@@ -182,12 +189,16 @@ pub fn help(t: usize) -> &'static str {
     }
 }
 
-pub fn activate(_g: &Game, t: usize) -> String {
+pub fn activate(g: &Game, t: usize) -> String {
     match t {
         CHECK => check(),
         KEEP => set_keep((KEEP_N.load(Ordering::Relaxed) + 1) % 6),
         STOP => stop_all(),
-        t @ FIRST..END => start(t - FIRST, DEFAULT_STACK),
+        t @ FIRST..END => {
+            let g = *g;
+            std::thread::spawn(move || log!("robbery: {}", start(Some(&g), t - FIRST, DEFAULT_STACK)));
+            format!("starting {}...", TARGETS[t - FIRST].1)
+        }
         _ => String::new(),
     }
 }
@@ -212,7 +223,7 @@ pub fn tick() {
         if STARTED.lock().unwrap().iter().any(|s| s.0 == i) {
             continue;
         }
-        if start(i, DEFAULT_STACK).contains("started (") {
+        if start(None, i, DEFAULT_STACK).contains("started (") {
             have += 1;
         }
     }
@@ -220,7 +231,7 @@ pub fn tick() {
 
 /// Dev commands from mods\worldsmith\robcmd.txt (one per line, file removed after):
 /// `rob list` | `rob check` | `rob start <program> [stack]` | `rob keep <n>` | `rob stop`.
-pub fn devcmd_file(_g: &Game) {
+pub fn devcmd_file(g: &Game) {
     let Some(path) = crate::log::beside("robcmd.txt") else { return };
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     let _ = std::fs::remove_file(&path);
@@ -232,7 +243,7 @@ pub fn devcmd_file(_g: &Game) {
             ["rob", "stop"] => stop_all(),
             ["rob", "keep", n] => set_keep(n.parse().unwrap_or(0)),
             ["rob", "start", name, rest @ ..] => match index(name) {
-                Some(i) => start(i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
+                Some(i) => start(Some(g), i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
                 None => format!("no robbery program {name}"),
             },
             _ => "usage: rob list|check|stop|keep <n>|start <program> [stack]".into(),

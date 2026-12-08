@@ -695,6 +695,7 @@ pub fn devcmd(g: &Game) {
             ["pose", rest @ ..] => crate::moves::pose_cmd(g, rest),
             ["group", rest @ ..] => crate::moves::group_cmd(g, rest),
             ["height", rest @ ..] => crate::height::devcmd(g, rest),
+            ["menu", rest @ ..] => crate::menu::devcmd(rest),
             ["mark", ..] => String::new(),
             _ => "unknown".into(),
         };

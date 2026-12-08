@@ -1,7 +1,8 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
 //! World > Random events: start one of the game's ambient / emergent event programs on demand,
-//! stop what we started. EXPERIMENTAL, not tested live. See mod-src\EVENTS.md.
+//! stop what we started. EXPERIMENTAL. The request returns an async task that must be pinned and
+//! polled (see ensure_loaded); dropping it was why no event program ever loaded. See mod-src\EVENTS.md.
 //!
 //! The game launches every script program through one helper in the shared library
 //! (program 0x08D17348, func_74470A then func_4B6DD1 / Method_12 of type_CD10FB42B0891F79):
@@ -147,7 +148,32 @@ fn loaded(h: u64) -> Option<bool> {
     st::call(move || native(HAS_SCRIPT_WITH_NAME_HASH_LOADED, &[h]).map(|r| r[0] & 0xff != 0)).flatten()
 }
 
-pub fn start(i: usize, stack: u64) -> String {
+/// Loads program `h` and waits until HAS_SCRIPT_WITH_NAME_HASH_LOADED is true.
+///
+/// The request (0xC1D326E309B1F532) does not load anything by itself: like the vehicle and outfit
+/// requests it creates an async task object (type 0x4EA3FF3F5A0CAF96) and returns it. A task
+/// nobody holds is dropped by the game before it is scheduled, so the old code (which called the
+/// request and threw the result away) never saw the program load. scriptspawn::run_task makes the
+/// same call on a thread that owns the type, pins the returned task the way the game's own
+/// `await` does, and polls it to completion on that same script thread.
+pub fn ensure_loaded(g: &Game, h: u64) -> Result<(), &'static str> {
+    if loaded(h) == Some(true) {
+        return Ok(());
+    }
+    let r = crate::scriptspawn::run_task(g, has_request_type, REQUEST_TYPE, REQUEST_SCRIPT_ASYNC, move |tok| vec![h, 0, u64::from(tok)]);
+    log!("events: request {h:#x} task -> {}", if r.is_some() { "done" } else { "failed or timed out" });
+    for _ in 0..50 {
+        if loaded(h) == Some(true) {
+            return Ok(());
+        }
+        if !crate::nap(Duration::from_millis(100)) {
+            break;
+        }
+    }
+    Err("program did not load (see worldsmith.log scriptspawn lines)")
+}
+
+pub fn start(g: &Game, i: usize, stack: u64) -> String {
     let (name, prog) = EVENTS[i];
     let h = hash(i);
     match st::call(move || native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0)).flatten() {
@@ -155,33 +181,8 @@ pub fn start(i: usize, stack: u64) -> String {
         Some(false) => return format!("{name}: program {prog} not in the game files"),
         None => return format!("{name}: script thread busy or command not bound"),
     }
-    if loaded(h) != Some(true) {
-        // The request lives in a thread whose program imports the shared library's type table.
-        let req = st::call_in(0, has_request_type, Duration::from_secs(5), move || {
-            let tok = crate::scriptspawn::token_for(REQUEST_TYPE);
-            if tok == 0 {
-                return Err("no request type token");
-            }
-            native(REQUEST_SCRIPT_ASYNC, &[h, 0, u64::from(tok)]).ok_or("request command not bound").map(|_| ())
-        });
-        match req {
-            Some((Ok(()), t)) => log!("events: requested {prog} ({h:#x}) from thread {t}"),
-            Some((Err(e), _)) => log!("events: request {prog}: {e}"),
-            None => log!("events: no thread with the request type ran the request"),
-        }
-        let mut ok = false;
-        for _ in 0..100 {
-            if loaded(h) == Some(true) {
-                ok = true;
-                break;
-            }
-            if !crate::nap(Duration::from_millis(100)) {
-                break;
-            }
-        }
-        if !ok {
-            return format!("{name}: program did not load (try again, or nearer a place it happens)");
-        }
+    if let Err(e) = ensure_loaded(g, h) {
+        return format!("{name}: {e}");
     }
     let r = st::call(move || {
         let args = [0u64; 8];
@@ -233,13 +234,14 @@ pub fn help(t: usize) -> &'static str {
     }
 }
 
-pub fn activate(_g: &Game, t: usize) -> String {
+pub fn activate(g: &Game, t: usize) -> String {
     match t {
         STOP => stop_all(),
         t @ FIRST..END => {
             // Loading can take seconds: run off the menu thread.
+            let g = *g;
             std::thread::spawn(move || {
-                let out = start(t - FIRST, DEFAULT_STACK);
+                let out = start(&g, t - FIRST, DEFAULT_STACK);
                 log!("events: {out}");
             });
             format!("starting {}...", EVENTS[t - FIRST].0)
@@ -250,7 +252,7 @@ pub fn activate(_g: &Game, t: usize) -> String {
 
 /// Dev commands from mods\worldsmith\eventcmd.txt (one per line, file removed after):
 /// `event list` | `event stop` | `event <name> [stack]` (program name or part of the friendly name).
-pub fn devcmd_file(_g: &Game) {
+pub fn devcmd_file(g: &Game) {
     let Some(path) = crate::log::beside("eventcmd.txt") else { return };
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     let _ = std::fs::remove_file(&path);
@@ -260,7 +262,7 @@ pub fn devcmd_file(_g: &Game) {
             ["event", "list"] => EVENTS.iter().map(|e| e.1).collect::<Vec<_>>().join(", "),
             ["event", "stop"] => stop_all(),
             ["event", name, rest @ ..] => match index(name) {
-                Some(i) => start(i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
+                Some(i) => start(g, i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
                 None => format!("no event {name}"),
             },
             _ => "usage: event list|stop|<name> [stack]".into(),
