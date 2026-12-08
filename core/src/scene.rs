@@ -645,6 +645,11 @@ pub fn stop() -> String {
     }
 }
 
+/// pedtest: whether a running scene cast this ped (two-cell handle).
+pub fn has_cast(ped: [u64; 2]) -> bool {
+    LIVE.lock().unwrap().iter().any(|x| x.1.contains(&ped))
+}
+
 /// Finished scenes drop out of the list.
 pub fn running() -> usize {
     let live: Vec<u64> = LIVE.lock().unwrap().iter().map(|x| x.0).collect();

@@ -17,7 +17,8 @@ use crate::log;
 use crate::scriptthread::native;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 const START_NEW_SCRIPT_WITH_NAME_HASH: u64 = 0x5ACC_C56D_14E3_983C;
 const DOES_SCRIPT_WITH_NAME_HASH_EXIST: u64 = 0x609D_7D7B_5CB1_768B;
@@ -90,13 +91,23 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 static LAST: AtomicU64 = AtomicU64::new(0);
 /// (target index, thread id) of what we started.
 static STARTED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+/// Our own menu start threads (off the menu thread), joined on unload.
+static THREADS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
 fn hash(i: usize) -> u64 {
     u64::from(joaat(TARGETS[i].1))
 }
 
+/// Runs on the worker (menu, scheduler) and at unload: wait at most 1 s, a job not started by
+/// then is dropped (the scheduler retries, the menu says busy) instead of stalling the menu.
 fn on_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
-    crate::scriptthread::call(f)
+    crate::scriptthread::call_for(Duration::from_secs(1), f)
+}
+
+/// STARTED is only changed on the script thread (start, prune, stop_all run there in order), so
+/// a start and a stop never race; tolerate poisoning, the game's thread must not panic here.
+fn started() -> std::sync::MutexGuard<'static, Vec<(usize, u64)>> {
+    STARTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub fn index(name: &str) -> Option<usize> {
@@ -108,6 +119,9 @@ pub fn index(name: &str) -> Option<usize> {
 pub fn start(g: Option<&Game>, i: usize, stack: u64) -> String {
     let (kind, name) = TARGETS[i];
     let h = hash(i);
+    if crate::stopping() {
+        return format!("{kind} {name}: unloading, not started");
+    }
     if let Some(g) = g
         && let Err(e) = crate::events::ensure_loaded(g, h)
     {
@@ -118,14 +132,20 @@ pub fn start(g: Option<&Game>, i: usize, stack: u64) -> String {
         if exists != Some(true) {
             return Err(if exists.is_none() { "command not bound" } else { "program not in the game files" });
         }
+        if crate::stopping() {
+            return Err("unloading");
+        }
         let args = [0u64; 4];
-        native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, args.as_ptr() as u64, stack, 0]).map(|r| r[0] as u32 as u64).ok_or("start command not bound")
+        let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, args.as_ptr() as u64, stack, 0]).map(|r| r[0] as u32 as u64).ok_or("start command not bound")?;
+        if t != 0 {
+            started().push((i, t));
+        }
+        Ok(t)
     });
     match r {
         Some(Ok(0)) => format!("{kind} {name}: not started (program not loaded; go near one first)"),
         Some(Ok(t)) => {
             log!("robbery: started {name} ({h:#x}) thread {t}");
-            STARTED.lock().unwrap().push((i, t));
             format!("{kind} {name} started (thread {t})")
         }
         Some(Err(e)) => format!("{kind} {name}: {e}"),
@@ -142,23 +162,33 @@ pub fn check() -> String {
 }
 
 fn prune() -> usize {
-    let ids: Vec<(usize, u64)> = STARTED.lock().unwrap().clone();
-    let alive = on_thread(move || ids.into_iter().filter(|&(_, t)| native(IS_THREAD_ACTIVE, &[t, 0]).is_some_and(|r| r[0] & 0xff != 0)).collect::<Vec<_>>());
-    let Some(alive) = alive else { return STARTED.lock().unwrap().len() };
-    let n = alive.len();
-    *STARTED.lock().unwrap() = alive;
-    n
+    on_thread(|| {
+        let mut s = started();
+        s.retain(|&(_, t)| native(IS_THREAD_ACTIVE, &[t, 0]).is_some_and(|r| r[0] & 0xff != 0));
+        s.len()
+    })
+    .unwrap_or_else(|| started().len())
 }
 
+/// Menu, Reset everything and unload. The list is taken on the script thread, so a start queued
+/// before this is stopped too; if the job does not run, the list is kept for the next try.
 pub fn stop_all() -> String {
-    let ids: Vec<(usize, u64)> = std::mem::take(&mut *STARTED.lock().unwrap());
-    let n = ids.len();
-    on_thread(move || {
-        for (_, t) in ids {
+    let r = on_thread(|| {
+        let ids = std::mem::take(&mut *started());
+        for &(_, t) in &ids {
             native(TERMINATE_THREAD, &[t]);
         }
+        ids.len()
     });
-    format!("stopped {n} started robberies")
+    match r {
+        Some(n) => format!("stopped {n} started robberies"),
+        None => format!("robberies not stopped, script thread busy ({} kept)", started().len()),
+    }
+}
+
+/// How many started programs are still on the list (not yet stopped).
+pub fn pending() -> usize {
+    started().len()
 }
 
 pub fn keep_label() -> String {
@@ -207,10 +237,35 @@ pub fn activate(g: &Game, t: usize) -> String {
     }
 }
 
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
+
+/// On unload, after lib's STOP is set and scriptthread::remove has closed the queue (pending
+/// calls return at once, ensure_loaded and run_task stop waiting on `stopping`/`nap`): wait up to
+/// SHUTDOWN_WAIT for our start threads, the same as events::shutdown. A thread still running
+/// when the DLL goes crashes the game.
+pub fn shutdown() {
+    let v = std::mem::take(&mut *THREADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let end = Instant::now() + SHUTDOWN_WAIT;
+    while v.iter().any(|h| !h.is_finished()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut left = 0;
+    for h in v {
+        if h.is_finished() {
+            let _ = h.join();
+        } else {
+            left += 1;
+        }
+    }
+    if left != 0 {
+        log!("robbery: {left} start thread(s) still running at unload");
+    }
+}
+
 /// Worker tick: the scheduler.
 pub fn tick() {
     let want = KEEP_N.load(Ordering::Relaxed);
-    if want == 0 {
+    if want == 0 || crate::stopping() {
         return;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
@@ -220,11 +275,12 @@ pub fn tick() {
     LAST.store(now, Ordering::Relaxed);
     let mut have = prune();
     for _ in 0..FREE_ROAM {
-        if have >= want {
+        // unload joins this worker: do not queue more starts once it began
+        if have >= want || crate::stopping() || KEEP_N.load(Ordering::Relaxed) == 0 {
             break;
         }
         let i = NEXT.fetch_add(1, Ordering::Relaxed) % FREE_ROAM;
-        if STARTED.lock().unwrap().iter().any(|s| s.0 == i) {
+        if started().iter().any(|s| s.0 == i) {
             continue;
         }
         if start(None, i, DEFAULT_STACK).contains("started (") {
@@ -237,8 +293,13 @@ pub fn tick() {
 /// `rob list` | `rob check` | `rob start <program> [stack]` | `rob keep <n>` | `rob stop`.
 pub fn devcmd_file(g: &Game) {
     let Some(path) = crate::log::beside("robcmd.txt") else { return };
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
-    let _ = std::fs::remove_file(&path);
+    // moved aside first, so a line written while these run is not removed unread
+    let work = path.with_extension("processing");
+    if std::fs::rename(&path, &work).is_err() {
+        return;
+    }
+    let text = std::fs::read_to_string(&work).unwrap_or_default();
+    let _ = std::fs::remove_file(&work);
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let w: Vec<&str> = line.split_whitespace().collect();
         let out = match w.as_slice() {
@@ -264,5 +325,16 @@ mod tests {
         assert_eq!(super::joaat("smashandgrab"), 0x7A8E_E38D);
         assert_eq!(super::joaat("freeroamrobbery"), 0x315F_9C5F);
         assert_eq!(super::joaat("bankheistfinale"), 0x73E0_C081);
+    }
+
+    #[test]
+    fn stop_and_prune_keep_the_list_when_the_job_does_not_run() {
+        // no script thread in tests: call_for returns None at once
+        super::started().push((0, 0xDEAD_0001));
+        assert!(super::stop_all().contains("not stopped"));
+        assert!(super::started().contains(&(0, 0xDEAD_0001)));
+        assert!(super::prune() >= 1);
+        assert!(super::started().contains(&(0, 0xDEAD_0001)));
+        super::started().retain(|s| s.1 != 0xDEAD_0001);
     }
 }

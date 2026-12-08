@@ -3,6 +3,7 @@
 use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
@@ -35,7 +36,10 @@ pub fn game_base() -> u64 {
 type Job = Box<dyn FnOnce() + Send>;
 static QUEUE: Mutex<Vec<Job>> = Mutex::new(Vec::new());
 
-type Affine = (u64, fn() -> bool, Box<dyn FnOnce(u64) + Send>);
+/// (thread id or 0, want, job number, job). The job number lets a timed-out call_in take back
+/// only its own job, never another caller's queued for the same thread and want.
+type Affine = (u64, fn() -> bool, u64, Box<dyn FnOnce(u64) + Send>);
+static AFFINE_NEXT: AtomicU64 = AtomicU64::new(1);
 static AFFINE: Mutex<Vec<Affine>> = Mutex::new(Vec::new());
 static AT: AtomicU64 = AtomicU64::new(0);
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
@@ -43,6 +47,11 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static ELECTED: AtomicU64 = AtomicU64::new(u64::MAX);
 static ELECTED_SEEN: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+thread_local! {
+    /// Set while this thread is inside our hook (queued jobs and the per-frame work run there).
+    static ON_SCRIPT: Cell<bool> = const { Cell::new(false) };
+}
 
 #[repr(C)]
 struct Ctx {
@@ -95,6 +104,7 @@ fn scan(base: u64) -> HashMap<u64, u64> {
 extern "system" fn on_tick() {
     IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     if OPEN.load(Ordering::SeqCst) && BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        ON_SCRIPT.with(|c| c.set(true));
         crate::guard("script thread tick", || {
             if elected() {
                 let jobs = QUEUE.try_lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
@@ -110,24 +120,25 @@ extern "system" fn on_tick() {
             run_affine();
             crate::people::tick();
         });
+        ON_SCRIPT.with(|c| c.set(false));
         BUSY.store(false, Ordering::SeqCst);
     }
     IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
 }
 
 fn run_affine() {
-    let mine: Vec<Affine> = {
+    let (id, mine) = {
         let Ok(mut q) = AFFINE.try_lock() else { return };
         if q.is_empty() {
             return;
         }
         let Some(id) = native(GET_ID_OF_THIS_THREAD, &[]).map(|r| r[0] as u32 as u64) else { return };
         let all = std::mem::take(&mut *q);
-        let (mine, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(t, want, _)| *t == id || (*t == 0 && want()));
+        let (mine, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(t, want, _, _)| *t == id || (*t == 0 && want()));
         *q = rest;
-        mine.into_iter().map(|(_, w, j)| (id, w, j)).collect()
+        (id, mine.into_iter().map(|(_, _, _, j)| j).collect::<Vec<_>>())
     };
-    for (id, _, j) in mine {
+    for j in mine {
         j(id);
     }
 }
@@ -137,12 +148,14 @@ pub fn call_in<R: Send + 'static>(thread: u64, want: fn() -> bool, wait: Duratio
         return None;
     }
     let (tx, rx) = mpsc::channel();
-    AFFINE.lock().unwrap().push((thread, want, Box::new(move |id| {
+    let n = AFFINE_NEXT.fetch_add(1, Ordering::Relaxed);
+    AFFINE.lock().unwrap().push((thread, want, n, Box::new(move |id| {
         let _ = tx.send((f(), id));
     })));
     let r = rx.recv_timeout(wait).ok();
     if r.is_none() {
-        AFFINE.lock().unwrap().retain(|(t, w, _)| !(*t == thread && std::ptr::fn_addr_eq(*w, want)));
+        // only our own job: another caller's job for the same thread and want stays queued
+        AFFINE.lock().unwrap().retain(|(_, _, k, _)| *k != n);
     }
     r
 }
@@ -196,6 +209,11 @@ pub fn install(g: &Game) {
     log!("scriptthread: {} commands bound, hook {}", h.len(), OPEN.load(Ordering::SeqCst));
 }
 
+/// stress.rs: whether the code hook is in.
+pub fn hooked() -> bool {
+    AT.load(Ordering::SeqCst) != 0
+}
+
 pub fn remove() {
     OPEN.store(false, Ordering::SeqCst);
     let site = AT.swap(0, Ordering::SeqCst);
@@ -206,8 +224,23 @@ pub fn remove() {
     while IN_FLIGHT.load(Ordering::SeqCst) != 0 {
         std::thread::sleep(Duration::from_millis(5));
     }
+    // nothing can be in the stub now: its page may be freed at the end of the unload
+    crate::vmhook::retire(site);
     QUEUE.lock().unwrap().clear();
     AFFINE.lock().unwrap().clear();
+}
+
+/// True while the hook is installed and takes jobs (false before install, after remove, in tests).
+pub fn is_open() -> bool {
+    OPEN.load(Ordering::SeqCst)
+}
+
+/// Unload nudge: jobs run only on the elected game script thread, and another thread takes over
+/// only after the elected one has been silent for 1 s. Forgetting the election lets the next
+/// script thread that reaches the hook run the queue at once (the per-frame work moves with it,
+/// as on a normal takeover). It cannot make an idle game run scripts.
+pub fn reelect() {
+    ELECTED.store(u64::MAX, Ordering::SeqCst);
 }
 
 pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
@@ -219,6 +252,53 @@ pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option
         let _ = tx.send(f());
     }));
     rx.recv_timeout(Duration::from_secs(5)).ok()
+}
+
+/// True on a game script thread inside our hook: a job queued with `call` from here would only
+/// run on a later frame, after `call` had given up waiting for it.
+pub fn on_script_thread() -> bool {
+    ON_SCRIPT.with(Cell::get)
+}
+
+/// Tests: act as if on (or off) the script thread on this thread.
+#[cfg(test)]
+pub(crate) fn pretend_script_thread(on: bool) {
+    ON_SCRIPT.with(|c| c.set(on));
+}
+
+/// As `call`, but runs `f` at once when already on the script thread instead of queueing it and
+/// waiting (up to 5 s) for a frame that cannot come while this one is still running.
+pub fn run<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    if on_script_thread() {
+        return Some(f());
+    }
+    call(f)
+}
+
+/// Wait for repeating worker-tick reads (menu context, ESP, HUD, larp context, world ticks): the
+/// next tick asks again, so a stalled script thread costs the menu at most this, not 5 s.
+pub const POLL: Duration = Duration::from_secs(1);
+
+/// As `call`, but waits at most `wait`. A job not started by then is dropped instead of
+/// running later (its inputs, e.g. ped pointers, may be stale by then).
+pub fn call_for<R: Send + 'static>(wait: Duration, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    if !OPEN.load(Ordering::SeqCst) {
+        return None;
+    }
+    let live = std::sync::Arc::new(AtomicBool::new(true));
+    let alive = live.clone();
+    let (tx, rx) = mpsc::channel();
+    QUEUE.lock().unwrap().push(Box::new(move || {
+        if alive.swap(false, Ordering::SeqCst) {
+            let _ = tx.send(f());
+        }
+    }));
+    let r = rx.recv_timeout(wait).ok();
+    if r.is_none() && !live.swap(false, Ordering::SeqCst) {
+        // it started just as we gave up: take its answer
+        return rx.recv_timeout(Duration::from_secs(5)).ok();
+    }
+    r
 }
 
 pub fn native(id: u64, args: &[u64]) -> Option<[u64; 4]> {
@@ -267,3 +347,19 @@ pub const SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS: u64 = 0x56B7_0723_DC7E_6882;
 pub const SET_VEHICLE_TINT_RGB: u64 = 0xF572_D40E_6E37_C972;
 pub const IS_PED_IN_VEHICLE: u64 = 0xD864_4624_5C11_B5F8;
 pub const IS_PED_SITTING_IN_ANY_VEHICLE: u64 = 0x1246_0107_7D95_5A79;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_on_the_script_thread_does_not_queue() {
+        // tests have no hook: off the script thread a job cannot run, on it it runs at once
+        assert!(!on_script_thread());
+        assert_eq!(run(|| 5), None);
+        ON_SCRIPT.with(|c| c.set(true));
+        assert_eq!(run(|| 5), Some(5));
+        assert!(QUEUE.lock().unwrap().is_empty());
+        ON_SCRIPT.with(|c| c.set(false));
+    }
+}

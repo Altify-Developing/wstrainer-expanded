@@ -59,7 +59,15 @@ const SQUAD: usize = 5;
 pub const GUARD_SIZES: [usize; 4] = [1, 2, 3, SQUAD];
 pub static GUARD_COUNT: AtomicUsize = AtomicUsize::new(3);
 
-static GUARDS: Mutex<(Vec<[u64; 2]>, u64)> = Mutex::new((Vec::new(), 0));
+/// A bodyguard and its slot: the order it was made in (0..), which guardx.rs's weapon rows and
+/// "mixed" loadouts use. The slot stays when a guard before it dies and leaves the list.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Guard {
+    ped: [u64; 2],
+    slot: usize,
+}
+
+static GUARDS: Mutex<(Vec<Guard>, u64)> = Mutex::new((Vec::new(), 0));
 
 const WEAPONS: [u32; 8] = [
     0x6390_0E61,
@@ -119,7 +127,12 @@ pub(crate) fn name_of(_g: &Game, key: u64) -> String {
 }
 
 pub(crate) fn adult(_g: &Game, key: u64) -> bool {
-    models().iter().find(|m| m.0 == key).is_some_and(|m| m.1 != "?" && !["baby", "toddler", "kid", "child", "teen", "minor"].iter().any(|w| m.1.contains(w)))
+    models().iter().find(|m| m.0 == key).is_some_and(|m| adult_name(&m.1))
+}
+
+/// A named model whose name has none of the child words (also used by pedtest's filter).
+pub(crate) fn adult_name(name: &str) -> bool {
+    name != "?" && !["baby", "toddler", "kid", "child", "teen", "minor"].iter().any(|w| name.contains(w))
 }
 
 fn chosen() -> (u64, String) {
@@ -153,7 +166,16 @@ pub fn prev_count() -> String {
 }
 
 pub fn guards() -> Vec<[u64; 2]> {
-    GUARDS.lock().unwrap().0.clone()
+    GUARDS.lock().unwrap().0.iter().map(|x| x.ped).collect()
+}
+
+/// The bodyguard in `slot` (guardx.rs weapon row `slot + 1`), if it is still out.
+pub fn guard_in_slot(slot: usize) -> Option<[u64; 2]> {
+    in_slot(&GUARDS.lock().unwrap().0, slot)
+}
+
+fn in_slot(list: &[Guard], slot: usize) -> Option<[u64; 2]> {
+    list.iter().find(|x| x.slot == slot).map(|x| x.ped)
 }
 
 pub fn has_guards() -> bool {
@@ -419,7 +441,8 @@ pub fn combat_end() {
     *TARGET.lock().unwrap() = None;
 }
 
-const GUARD_LOADOUTS: [&str; 5] = [
+/// Bodyguard loadouts; guardx.rs WEAPON_NAMES names them in this order.
+pub(crate) const GUARD_LOADOUTS: [&str; 5] = [
     "lo_mission_default_assault",
     "lo_mission_default_smg_tactical",
     "lo_mission_default_shotgun_pump",
@@ -481,21 +504,22 @@ pub fn bodyguards(g: &Game) -> String {
         Err(_) => (0, String::new()),
     };
     let mut made = 0;
-    for i in 0..guard_size() {
+    let (n, fw) = (guard_size(), read::<[f32; 2]>(me + 0x50).unwrap_or([0.0, 1.0]));
+    for i in 0..n {
         let ((model, name), nth) = if mix { ((MANDY_VICKI[i % 2].0, MANDY_VICKI[i % 2].1.to_string()), i / 2) } else { (chosen.clone(), i) };
-        let (xy, heading) = spot(p, i);
+        let (xy, heading) = crate::guardx::place(p, fw, i, n).unwrap_or_else(|| spot(p, i));
         let z = crate::spawn::ground_z(g, xy[0], xy[1], p[2] + 3.0).map_or(p[2], |z| z + 1.0);
         if let Some((ped, thread)) = create(g, model, [xy[0], xy[1], z], heading, guard) {
             log!("people: bodyguard {name} {ped:x?} (thread {thread})");
             passenger_index(ped, thread, i);
             crate::outfit::wear_outfit(g, ped, model, nth);
-            let l = GUARD_LOADOUTS[i % GUARD_LOADOUTS.len()];
+            let l = GUARD_LOADOUTS[crate::guardx::loadout_index(i, GUARD_LOADOUTS.len())];
             loadout(g, ped, l);
             crate::scriptthread::call(move || draw(ped));
             log!("people: guard {i} {l}");
             crate::outfit::new_guard(g, ped);
             let mut gs = GUARDS.lock().unwrap();
-            gs.0.push(ped);
+            gs.0.push(Guard { ped, slot: i });
             gs.1 = thread;
             made += 1;
         }
@@ -510,14 +534,21 @@ fn loadout(g: &Game, ped: [u64; 2], name: &str) {
     log!("people: loadout {name} -> {:x?}", r.map(|x| x.0));
 }
 
+/// Up to 20 tries, 0.1 s apart, to draw a weapon; gives up at once when unload begins.
 fn draw_armed(ped: [u64; 2]) -> bool {
-    (0..20).any(|_| {
-        crate::nap(std::time::Duration::from_millis(100));
-        crate::scriptthread::call(move || {
+    for _ in 0..20 {
+        if !crate::nap(std::time::Duration::from_millis(100)) {
+            return false;
+        }
+        let armed = crate::scriptthread::call(move || {
             draw(ped);
             native(IS_PED_ARMED, &[ped[0], ped[1], 7]).is_some_and(|r| r[0] & 0xff != 0)
-        }) == Some(true)
-    })
+        });
+        if armed == Some(true) {
+            return true;
+        }
+    }
+    false
 }
 
 fn attack(ped: [u64; 2], target: [u64; 2], fl: u64) -> i32 {
@@ -633,6 +664,7 @@ pub fn delete(ped: [u64; 2]) -> String {
 
 pub fn dismiss(_g: &Game) -> String {
     let (list, _) = std::mem::take(&mut *GUARDS.lock().unwrap());
+    let list: Vec<[u64; 2]> = list.into_iter().map(|x| x.ped).collect();
     RIDE.lock().unwrap().cars.clear();
     crate::scriptthread::call(combat_end);
     let r = crate::scriptthread::call_in(0, has_ped_task, std::time::Duration::from_secs(5), move || {
@@ -663,7 +695,8 @@ pub fn dismiss(_g: &Game) -> String {
     }
 }
 
-fn group_members(me: [u64; 2]) -> Vec<[u64; 2]> {
+/// Script thread: the other members of your group (at most 16).
+pub(crate) fn group_members(me: [u64; 2]) -> Vec<[u64; 2]> {
     let Some(group) = native(GET_PED_GROUP_INDEX, &me).map(|r| [r[0], r[1]]) else { return Vec::new() };
     let (mut leader, mut size) = ([0u64; 2], [0u64; 2]);
     native(GET_GROUP_SIZE, &[group[0], group[1], leader.as_mut_ptr() as u64, size.as_mut_ptr() as u64]);
@@ -674,13 +707,13 @@ fn group_members(me: [u64; 2]) -> Vec<[u64; 2]> {
 }
 
 fn bury_dead() {
-    let dead: Vec<[u64; 2]> = GUARDS.lock().unwrap().0.iter().copied().filter(|p| {
+    let dead: Vec<[u64; 2]> = guards().into_iter().filter(|p| {
         native(DOES_ENTITY_EXIST, p).is_none_or(|r| r[0] & 0xff == 0) || native(IS_PED_DEAD_OR_DYING, &[p[0], p[1], 1]).is_some_and(|r| r[0] & 0xff != 0)
     }).collect();
     if dead.is_empty() {
         return;
     }
-    GUARDS.lock().unwrap().0.retain(|p| !dead.contains(p));
+    GUARDS.lock().unwrap().0.retain(|x| !dead.contains(&x.ped));
     for mut p in dead {
         native(SET_PED_AS_NO_LONGER_NEEDED, &[p.as_mut_ptr() as u64]);
     }
@@ -914,6 +947,15 @@ pub fn guard_loadout(g: &Game, i: usize, name: &str) -> String {
     format!("guard {i} {name}: armed {armed} best {best:08x?}")
 }
 
+/// guardx.rs weapon rows (from guardx's rearm thread, not the menu): give the guard in `slot`
+/// (already out) its chosen loadout and draw. Waits up to about 2 s.
+pub fn rearm_guard(g: &Game, slot: usize) -> String {
+    let name = GUARD_LOADOUTS[crate::guardx::loadout_index(slot, GUARD_LOADOUTS.len())];
+    let Some(ped) = guard_in_slot(slot) else { return "no such guard".into() };
+    loadout(g, ped, name);
+    if draw_armed(ped) { "armed".into() } else { "not armed yet".into() }
+}
+
 pub fn guard_weapons() -> String {
     let gs = guards();
     crate::scriptthread::call(move || {
@@ -987,7 +1029,7 @@ pub fn tick() {
         return;
     }
     let Ok(gs) = GUARDS.try_lock() else { return };
-    let guards = gs.0.clone();
+    let guards: Vec<[u64; 2]> = gs.0.iter().map(|x| x.ped).collect();
     drop(gs);
     if guards.is_empty() {
         combat_end();
@@ -1213,6 +1255,19 @@ mod tests {
         assert_eq!(super::parse_saved("0,1"), None);
         assert_eq!(super::parse_saved("zz,1"), None);
         assert_eq!(super::parse_saved("12"), None);
+    }
+
+    #[test]
+    fn guard_slots_stay_when_one_dies() {
+        use super::{Guard, in_slot};
+        let mut list: Vec<Guard> = (0..4).map(|i| Guard { ped: [100 + i as u64, 0], slot: i }).collect();
+        assert_eq!(in_slot(&list, 2), Some([102, 0]));
+        // guard 2 (slot 1) dies and leaves the list: the rows after it keep their own guard
+        list.retain(|x| x.ped != [101, 0]);
+        assert_eq!(in_slot(&list, 1), None, "the dead guard's row has no guard, not the next one");
+        assert_eq!(in_slot(&list, 2), Some([102, 0]));
+        assert_eq!(in_slot(&list, 3), Some([103, 0]));
+        assert_eq!(in_slot(&list, 4), None);
     }
 }
 

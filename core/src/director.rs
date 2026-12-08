@@ -5,21 +5,33 @@
 //! people actions, scenes or poses, frame it with the free camera, and save / load the layout
 //! to mods\worldsmith\director-<name>.txt.
 
+use crate::director_xml;
 use crate::game::{player_ped, world_position};
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
 use crate::scriptthread::{self as st, native};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 const SET_ENTITY_ROTATION: u64 = 0x0121_BBE1_6337_CEB2;
 const FREEZE_ENTITY_POSITION: u64 = 0x294E_68AB_8261_0485;
 const SET_ENTITY_COLLISION: u64 = 0xF6BA_C473_0990_7DF6;
 const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xF7D1_A791_23E6_3D77;
-const DELETE_ENTITY: u64 = 0xAE3C_BE5B_F394_C9C9;
+const DELETE_ENTITY: u64 = 0x42E6_5B68_B32C_7387;
 const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
 const GET_GAMEPLAY_CAM_COORD: u64 = 0xF467_A691_A6AC_DFDF;
+// Attachments. All from natives-gta6-merged.json (ENTITY / PED, confidence "listing"); cells:
+// ATTACH_ENTITY_TO_ENTITY 14 = child (2), parent (2), bone index, offset (2), rotation (2),
+// p9, soft pinning, collision, isPed, vertex index (no rotation order / fixed-rot cells in VI).
+const ATTACH_ENTITY_TO_ENTITY: u64 = 0x54F8_6920_9464_42C7;
+/// 4 cells: entity (2), dynamic, collision.
+const DETACH_ENTITY: u64 = 0x4071_352C_9B32_1629;
+/// 3 cells: ped (2), bone id; returns the bone index (-1: none).
+const GET_PED_BONE_INDEX: u64 = 0x41A5_51CE_C0BD_72F7;
+/// 2 cells: entity (2); esp.rs uses it the same way.
+const IS_ENTITY_ATTACHED: u64 = 0x40A6_3F48_1195_29C5;
 /// Most items one scene holds (pool pressure; people are heavy).
 const MAX_ITEMS: usize = 64;
 
@@ -45,16 +57,35 @@ pub const CAMERA: usize = BASE + 16;
 pub const SAVE: usize = BASE + 17;
 pub const LOAD: usize = BASE + 18;
 pub const CLEAR: usize = BASE + 19;
-pub const END: usize = BASE + 20;
-pub const ITEMS: [usize; 20] = {
-    let mut a = [0; 20];
-    let mut i = 0;
-    while i < 20 {
-        a[i] = BASE + i;
-        i += 1;
-    }
-    a
-};
+pub const ATTACH: usize = BASE + 20;
+pub const BONE: usize = BASE + 21;
+pub const DETACH: usize = BASE + 22;
+pub const MARK: usize = BASE + 23;
+pub const GROUP: usize = BASE + 24;
+pub const UNMARK: usize = BASE + 25;
+/// Menyoo SpoonerPlacements XML (director_xml.rs).
+pub const EXPORT: usize = BASE + 26;
+pub const IMPORT: usize = BASE + 27;
+/// director4: copy the selected item, lay out the marked group, turn to face, undo.
+pub const DUPLICATE: usize = BASE + 28;
+pub const ARRANGE: usize = BASE + 29;
+pub const FACE: usize = BASE + 30;
+pub const UNDO: usize = BASE + 31;
+// director5
+pub const SELECT_TYPE: usize = BASE + 32;
+pub const MARK_TYPE: usize = BASE + 33;
+pub const END: usize = BASE + 34;
+/// Menu order: Undo after Step, Duplicate after Delete, the attach and group rows (then Arrange
+/// and Face) after that, the XML rows after Load; director5: Select by type after Select nearest,
+/// Mark by type after Mark selected.
+pub const ITEMS: [usize; 34] = [
+    SPAWN_PERSON, SPAWN_PROP, SPAWN_VEHICLE, CAPTURE, SELECT, NEAREST, SELECT_TYPE, MOVE, STEP, UNDO, GROUND, FREEZE, COLLISION, DELETE, DUPLICATE,
+    ATTACH, BONE, DETACH, MARK, MARK_TYPE, GROUP, UNMARK, ARRANGE, FACE, ACT, SCENE, POSE, STOP, CAMERA, SAVE, LOAD, EXPORT, IMPORT, CLEAR,
+];
+/// What "Attach to" attaches the selected item to.
+const TARGETS: [&str; 3] = ["previous selection", "nearest placed", "you"];
+/// Bones offered in the menu (names hashed with joaat for GET_PED_BONE_INDEX); "" = the root.
+const BONES: [&str; 8] = ["", "SKEL_Head", "SKEL_R_Hand", "SKEL_L_Hand", "SKEL_Spine3", "SKEL_Pelvis", "SKEL_R_Foot", "SKEL_L_Foot"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -94,20 +125,60 @@ struct Item {
     collision: bool,
     /// "act:<name>", "scene:<name>", "pose:<name>" or empty
     task: String,
+    /// Attached to another entity (move / rotate then change the offset).
+    att: Option<Attach>,
+    /// Marked for group move / rotate.
+    marked: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Parent {
+    /// A placed item (its entity).
+    Ent(u64),
+    /// The player.
+    Me,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Attach {
+    parent: Parent,
+    /// Bone name, `0x` hash, decimal bone id, `=<index>` or "" (root).
+    bone: String,
+    /// Offset in the parent's (bone's) space, metres.
+    off: [f32; 3],
+    /// pitch, roll, yaw relative to the parent, degrees.
+    rot: [f32; 3],
 }
 
 struct State {
     items: Vec<Item>,
     sel: usize,
+    /// Entity selected before the current one: the default attach target.
+    prev: u64,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { items: Vec::new(), sel: 0 });
+static STATE: Mutex<State> = Mutex::new(State { items: Vec::new(), sel: 0, prev: 0 });
+/// Move mode drives the marked group instead of the selected item.
+static GROUP_MOVE: AtomicBool = AtomicBool::new(false);
+/// (target, bone) picks of the Attach to / Bone rows.
+static ATT_PICK: Mutex<(usize, usize)> = Mutex::new((0, 0));
+/// Game base of the last attach, for letting go of items on the player at unload (release_all has no Game).
+static ATTACH_BASE: AtomicU64 = AtomicU64::new(0);
 static MOVING: AtomicBool = AtomicBool::new(false);
 static CAPTURING: AtomicBool = AtomicBool::new(false);
 static STEP_AT: AtomicUsize = AtomicUsize::new(1);
 /// (label, metres, degrees)
 const STEPS: [(&str, f32, f32); 3] = [("1 cm / 1\u{b0}", 0.01, 1.0), ("10 cm / 15\u{b0}", 0.10, 15.0), ("1 m / 15\u{b0}", 1.0, 15.0)];
 static PICK: Mutex<(usize, usize, usize, usize)> = Mutex::new((0, 0, 0, 0)); // (variant, prop / act, scene, pose)
+/// Picks of the Arrange (SHAPES) and Face (FACE_TARGETS) rows.
+static SHAPE_AT: AtomicUsize = AtomicUsize::new(0);
+static FACE_AT: AtomicUsize = AtomicUsize::new(0);
+/// director5: which kind the Select by type / Mark by type rows work on (index into KINDS).
+static KIND_AT: AtomicUsize = AtomicUsize::new(0);
+/// Undo steps of moves, turns, snaps, arranges and faces.
+static UNDO_STACK: Mutex<UndoStack> = Mutex::new(UndoStack { v: Vec::new() });
+/// Set by move mode while it applies a key: the steps of one held key (or quick taps) undo as one.
+static BURST: AtomicBool = AtomicBool::new(false);
 
 fn step() -> (f32, f32) {
     let s = STEPS[STEP_AT.load(Ordering::Relaxed) % STEPS.len()];
@@ -141,9 +212,27 @@ fn update(ent: u64, f: impl FnOnce(&mut Item)) {
     }
 }
 
-fn describe(i: usize, it: &Item) -> String {
+/// Selects item `k`, remembering the one selected before (the default attach target).
+fn set_sel(s: &mut State, k: usize) {
+    if k != s.sel
+        && let Some(old) = s.items.get(s.sel)
+    {
+        s.prev = old.ent;
+    }
+    s.sel = k;
+}
+
+fn describe(items: &[Item], i: usize) -> String {
+    let it = &items[i];
     let p = world_position(it.ent).unwrap_or([0.0; 3]);
-    format!("#{} {} {} at ({:.2}, {:.2}, {:.2}) yaw {:.0}{}{}", i + 1, it.kind.word(), it.name, p[0], p[1], p[2], it.rot[2], if it.frozen { " frozen" } else { "" }, if it.task.is_empty() { String::new() } else { format!(" [{}]", it.task) })
+    let att = match &it.att {
+        Some(a) => format!(" attached to {}{}", match a.parent {
+            Parent::Me => "you".to_string(),
+            Parent::Ent(e) => items.iter().position(|x| x.ent == e).map_or("an item".into(), |k| format!("#{}", k + 1)),
+        }, if a.bone.is_empty() { String::new() } else { format!(" bone {}", a.bone) }),
+        None => String::new(),
+    };
+    format!("#{} {} {} at ({:.2}, {:.2}, {:.2}) yaw {:.0}{}{}{}{}", i + 1, it.kind.word(), it.name, p[0], p[1], p[2], it.rot[2], if it.frozen { " frozen" } else { "" }, if it.marked { " marked" } else { "" }, att, if it.task.is_empty() { String::new() } else { format!(" [{}]", it.task) })
 }
 
 // ---------------------------------------------------------------- spawning
@@ -160,8 +249,9 @@ fn ahead(g: &Game, d: f32) -> Option<([f32; 3], f32)> {
 fn add(item: Item) -> String {
     let mut s = STATE.lock().unwrap();
     s.items.push(item);
-    s.sel = s.items.len() - 1;
-    let d = describe(s.sel, &s.items[s.sel]);
+    let k = s.items.len() - 1;
+    set_sel(&mut s, k);
+    let d = describe(&s.items, s.sel);
     log!("director: placed {d}");
     format!("placed {d}")
 }
@@ -190,7 +280,7 @@ fn place_ped(g: &Game, key: u64, variant: usize, at: [f32; 3], yaw: f32, ground:
         }
     }
     let ent = ent.ok_or("the person was made but not found in the pool")?;
-    Ok(Item { kind: Kind::Ped, name: crate::people::name_of(g, key), hash: key, ent, variant, rot: [0.0, 0.0, yaw], frozen: false, collision: true, task: String::new() })
+    Ok(Item { kind: Kind::Ped, name: crate::people::name_of(g, key), hash: key, ent, variant, rot: [0.0, 0.0, yaw], frozen: false, collision: true, task: String::new(), att: None, marked: false })
 }
 
 fn place_model(g: &Game, kind: Kind, name: &str, hash: u64, at: [f32; 3], yaw: f32, ground: bool) -> Result<Item, String> {
@@ -211,7 +301,7 @@ fn place_model(g: &Game, kind: Kind, name: &str, hash: u64, at: [f32; 3], yaw: f
         crate::spawn::spawn_model(g, model, at, [-fwd[0], -fwd[1]])
     };
     let ent = ent.ok_or_else(|| format!("{name}: spawn failed (see log)"))?;
-    Ok(Item { kind, name: name.to_string(), hash, ent, variant: 0, rot: [0.0, 0.0, yaw_of(ent)], frozen: false, collision: true, task: String::new() })
+    Ok(Item { kind, name: name.to_string(), hash, ent, variant: 0, rot: [0.0, 0.0, yaw_of(ent)], frozen: false, collision: true, task: String::new(), att: None, marked: false })
 }
 
 /// Model hash and name of a prop / building (names.txt, names2.txt, props.txt) or vehicle (vehicles.txt).
@@ -299,8 +389,9 @@ fn select_by(by: isize) -> String {
         return "nothing placed".into();
     }
     let n = s.items.len() as isize;
-    s.sel = (s.sel as isize + by).rem_euclid(n) as usize;
-    describe(s.sel, &s.items[s.sel])
+    let k = (s.sel.min(s.items.len() - 1) as isize + by).rem_euclid(n) as usize;
+    set_sel(&mut s, k);
+    describe(&s.items, s.sel)
 }
 
 fn select_n(n: usize) -> String {
@@ -309,8 +400,8 @@ fn select_n(n: usize) -> String {
     if n == 0 || n > s.items.len() {
         return format!("pick 1..{}", s.items.len());
     }
-    s.sel = n - 1;
-    describe(s.sel, &s.items[s.sel])
+    set_sel(&mut s, n - 1);
+    describe(&s.items, s.sel)
 }
 
 fn select_nearest() -> String {
@@ -321,11 +412,74 @@ fn select_nearest() -> String {
     let best = s.items.iter().enumerate().filter_map(|(k, i)| world_position(i.ent).map(|p| (k, (p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)))).min_by(|a, b| a.1.total_cmp(&b.1));
     match best {
         Some((k, _)) => {
-            s.sel = k;
-            describe(k, &s.items[k])
+            set_sel(&mut s, k);
+            describe(&s.items, k)
         }
         None => "nothing placed".into(),
     }
+}
+
+// ---------------------------------------------------------------- director5: selection by type
+
+const KINDS: [Kind; 3] = [Kind::Ped, Kind::Prop, Kind::Vehicle];
+
+fn kind_label(k: Kind) -> &'static str {
+    match k {
+        Kind::Ped => tr("People"),
+        Kind::Prop => tr("Props"),
+        Kind::Vehicle => tr("Vehicles"),
+    }
+}
+
+fn kind_pick() -> Kind {
+    KINDS[KIND_AT.load(Ordering::Relaxed) % KINDS.len()]
+}
+
+/// The next item of `want` after `from` going `d` (+1 / -1), wrapping round; `from` itself comes
+/// last, so a lone match stays selected. None when there is no item of that kind.
+fn next_of_kind(kinds: &[Kind], from: usize, want: Kind, d: isize) -> Option<usize> {
+    let n = kinds.len() as isize;
+    if n == 0 {
+        return None;
+    }
+    let (from, d) = ((from as isize).min(n - 1), if d < 0 { -1 } else { 1 });
+    (1..=n).map(|k| (from + d * k).rem_euclid(n) as usize).find(|&i| kinds[i] == want)
+}
+
+/// What marking by type does when not told on / off: marks them all, or unmarks them when every
+/// item of that kind is already marked. None = no item of that kind.
+fn kind_mark_target(items: &[(Kind, bool)], want: Kind) -> Option<bool> {
+    let mut of = items.iter().filter(|i| i.0 == want).peekable();
+    of.peek()?;
+    Some(!of.all(|i| i.1))
+}
+
+fn select_kind(kind: Kind, d: isize) -> String {
+    let mut s = STATE.lock().unwrap();
+    s.items.retain(|i| ent_ok(i.ent));
+    let kinds: Vec<Kind> = s.items.iter().map(|i| i.kind).collect();
+    match next_of_kind(&kinds, s.sel, kind, d) {
+        Some(k) => {
+            set_sel(&mut s, k);
+            describe(&s.items, k)
+        }
+        None => format!("no {} placed", kind.word()),
+    }
+}
+
+/// Marks (or unmarks) every placed item of a kind; `on` None toggles as `kind_mark_target`.
+fn mark_kind(kind: Kind, on: Option<bool>) -> String {
+    let mut s = STATE.lock().unwrap();
+    s.items.retain(|i| ent_ok(i.ent));
+    let flags: Vec<(Kind, bool)> = s.items.iter().map(|i| (i.kind, i.marked)).collect();
+    let Some(on) = on.or_else(|| kind_mark_target(&flags, kind)) else { return format!("no {} placed", kind.word()) };
+    let mut n = 0;
+    for it in s.items.iter_mut().filter(|i| i.kind == kind) {
+        it.marked = on;
+        n += 1;
+    }
+    let total = s.items.iter().filter(|i| i.marked).count();
+    format!("{n} {} {} ({total} marked)", kind.word(), if on { "marked" } else { "unmarked" })
 }
 
 // ---------------------------------------------------------------- transforms
@@ -335,18 +489,46 @@ fn set_rot(g: &Game, it: &Item, rot: [f32; 3]) -> bool {
     st::entity_cmd(g.base, it.ent, SET_ENTITY_ROTATION, &[v[0], v[1], 2, 1]).is_some()
 }
 
+/// Degrees into -180..=180.
+fn wrap_deg(d: f32) -> f32 {
+    let r = d.rem_euclid(360.0);
+    if r > 180.0 { r - 360.0 } else { r }
+}
+
+/// Moves one free (not attached) item by `d`.
+fn move_item(g: &Game, it: &Item, d: [f32; 3]) -> Option<[f32; 3]> {
+    let p = world_position(it.ent)?;
+    let to = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
+    let ok = crate::spawn::teleport(g, it.ent, to);
+    if it.frozen || it.kind == Kind::Prop {
+        set_rot(g, it, it.rot);
+    }
+    ok.then_some(to)
+}
+
 fn move_by(g: &Game, d: [f32; 3]) -> String {
     let it = match selected() {
         Ok(i) => i,
         Err(e) => return e,
     };
-    let Some(p) = world_position(it.ent) else { return "the selected item is gone".into() };
-    let to = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
-    let ok = crate::spawn::teleport(g, it.ent, to);
-    if it.frozen || it.kind == Kind::Prop {
-        set_rot(g, &it, it.rot);
+    remember("move", &[it.ent]);
+    if let Some(mut a) = it.att.clone() {
+        // attached: the step moves the offset (parent / bone axes)
+        for k in 0..3 {
+            a.off[k] += d[k];
+        }
+        return match attach_ent(g, it.ent, a) {
+            Ok(a) => format!("offset ({:.2}, {:.2}, {:.2})", a.off[0], a.off[1], a.off[2]),
+            Err(e) => e,
+        };
     }
-    if ok { format!("({:.2}, {:.2}, {:.2})", to[0], to[1], to[2]) } else { "move failed".into() }
+    if world_position(it.ent).is_none() {
+        return "the selected item is gone".into();
+    }
+    match move_item(g, &it, d) {
+        Some(to) => format!("({:.2}, {:.2}, {:.2})", to[0], to[1], to[2]),
+        None => "move failed".into(),
+    }
 }
 
 fn rotate(g: &Game, axis: usize, deg: f32) -> String {
@@ -354,11 +536,16 @@ fn rotate(g: &Game, axis: usize, deg: f32) -> String {
         Ok(i) => i,
         Err(e) => return e,
     };
-    let mut r = it.rot;
-    r[axis] = (r[axis] + deg).rem_euclid(360.0);
-    if r[axis] > 180.0 {
-        r[axis] -= 360.0;
+    remember("turn", &[it.ent]);
+    if let Some(mut a) = it.att.clone() {
+        a.rot[axis] = wrap_deg(a.rot[axis] + deg);
+        return match attach_ent(g, it.ent, a) {
+            Ok(a) => format!("attached pitch {:.0} roll {:.0} yaw {:.0}", a.rot[0], a.rot[1], a.rot[2]),
+            Err(e) => e,
+        };
     }
+    let mut r = it.rot;
+    r[axis] = wrap_deg(r[axis] + deg);
     if !set_rot(g, &it, r) {
         return "rotate failed".into();
     }
@@ -371,9 +558,12 @@ fn place_at(g: &Game, at: [f32; 3], rot: [f32; 3]) -> String {
         Ok(i) => i,
         Err(e) => return e,
     };
+    if it.att.is_some() {
+        return "attached: detach first (dir detach), or use dir offset".into();
+    }
     let ok = crate::spawn::teleport(g, it.ent, at) && set_rot(g, &it, rot);
     update(it.ent, |i| i.rot = rot);
-    if ok { describe(STATE.lock().unwrap().sel, &it) } else { "place failed".into() }
+    if ok { { let s = STATE.lock().unwrap(); describe(&s.items, s.sel) } } else { "place failed".into() }
 }
 
 fn to_ground(g: &Game) -> String {
@@ -381,8 +571,20 @@ fn to_ground(g: &Game) -> String {
         Ok(i) => i,
         Err(e) => return e,
     };
-    let Some(p) = world_position(it.ent) else { return "the selected item is gone".into() };
-    let Some(gz) = crate::spawn::ground_z(g, p[0], p[1], p[2] + 2.0) else { return "no ground below".into() };
+    if it.att.is_some() {
+        return "attached: detach first".into();
+    }
+    remember("snap to ground", &[it.ent]);
+    match ground_item(g, &it) {
+        Ok(z) => format!("on the ground at z {z:.2}"),
+        Err(e) => e,
+    }
+}
+
+/// Puts one free item on the ground below it (people stand on it, models sit on their bottom).
+fn ground_item(g: &Game, it: &Item) -> Result<f32, String> {
+    let p = world_position(it.ent).ok_or("the selected item is gone")?;
+    let gz = crate::spawn::ground_z(g, p[0], p[1], p[2] + 2.0).ok_or("no ground below")?;
     let z = match it.kind {
         Kind::Ped => gz + 1.0,
         _ => {
@@ -391,10 +593,10 @@ fn to_ground(g: &Game) -> String {
         }
     };
     if crate::spawn::teleport(g, it.ent, [p[0], p[1], z]) {
-        set_rot(g, &it, it.rot);
-        format!("on the ground at z {z:.2}")
+        set_rot(g, it, it.rot);
+        Ok(z)
     } else {
-        "move failed".into()
+        Err("move failed".into())
     }
 }
 
@@ -451,7 +653,7 @@ fn remove(g: &Game, it: &Item) {
 }
 
 fn delete_selected(g: &Game) -> String {
-    let it = {
+    let (it, kids) = {
         let mut s = STATE.lock().unwrap();
         if s.items.is_empty() {
             return "nothing placed".into();
@@ -459,15 +661,42 @@ fn delete_selected(g: &Game) -> String {
         let k = s.sel.min(s.items.len() - 1);
         let it = s.items.remove(k);
         s.sel = k.saturating_sub(1);
-        it
+        let kids: Vec<Item> = s.items.iter().filter(|i| i.att.as_ref().is_some_and(|a| a.parent == Parent::Ent(it.ent))).cloned().collect();
+        (it, kids)
     };
+    // items attached to it fall free first
+    for kid in &kids {
+        detach_item(g, kid);
+    }
+    UNDO_STACK.lock().unwrap().forget(it.ent);
     remove(g, &it);
     format!("deleted {}", it.name)
+}
+
+/// stress.rs: how many items the scene holds.
+pub fn item_count() -> usize {
+    STATE.lock().unwrap().items.len()
+}
+
+/// stress.rs: the entity of the item placed last.
+pub fn last_ent() -> Option<u64> {
+    STATE.lock().unwrap().items.last().map(|i| i.ent)
+}
+
+/// stress.rs: deletes the item of entity `ent` (as Director > Delete); false if it is not in the scene.
+pub fn delete_ent(g: &Game, ent: u64) -> bool {
+    {
+        let mut s = STATE.lock().unwrap();
+        let Some(k) = s.items.iter().position(|i| i.ent == ent) else { return false };
+        s.sel = k;
+    }
+    delete_selected(g).starts_with("deleted")
 }
 
 pub fn clear(g: &Game) -> String {
     MOVING.store(false, Ordering::Relaxed);
     let items = std::mem::take(&mut STATE.lock().unwrap().items);
+    UNDO_STACK.lock().unwrap().v.clear();
     let n = items.len();
     for it in &items {
         remove(g, it);
@@ -478,9 +707,646 @@ pub fn clear(g: &Game) -> String {
 /// On unload: hands everything back to the game.
 pub fn release_all() {
     let items = std::mem::take(&mut STATE.lock().unwrap().items);
+    UNDO_STACK.lock().unwrap().v.clear();
+    // Items hung on the player would stay stuck to you after unload: let them go first (the
+    // script thread is still open here, lib.rs ws_stop).
+    let base = ATTACH_BASE.load(Ordering::Relaxed);
+    let mine: Vec<(u64, bool)> = on_player(&items).into_iter().filter(|e| ent_ok(e.0)).collect();
+    let n = mine.len();
+    if base != 0 && n != 0 && let_go(base, mine) {
+        log!("director: unload: {n} items attached to you let go");
+    }
     for it in items.iter().filter(|i| i.kind == Kind::Prop) {
         crate::spawn::release(it.ent);
     }
+}
+
+/// Script thread: DETACH_ENTITY on each (entity, collision), in one job. False if it did not run.
+fn let_go(base: u64, mine: Vec<(u64, bool)>) -> bool {
+    st::run(move || {
+        for (e, collision) in mine {
+            let h = st::handle_of(base, e);
+            if h[0] != 0 {
+                native(DETACH_ENTITY, &[h[0], h[1], 1, u64::from(collision)]);
+            }
+        }
+    })
+    .is_some()
+}
+
+/// Menu > Reset everything: items attached to you fall free where they hang. The scene itself is
+/// kept (Director > Clear deletes it); items attached to other items stay attached.
+pub fn reset(g: &Game) -> usize {
+    let mine: Vec<(u64, bool)> = on_player(&STATE.lock().unwrap().items).into_iter().filter(|e| ent_ok(e.0)).collect();
+    let n = mine.len();
+    if n != 0 && !let_go(g.base, mine) {
+        log!("director: reset: the script thread did not answer, {n} items stay attached to you");
+        return 0;
+    }
+    forget_player_attach(&mut STATE.lock().unwrap().items);
+    if n != 0 {
+        log!("director: reset: {n} items attached to you let go");
+    }
+    n
+}
+
+/// Items attached to the player are marked as free (the scene keeps them).
+fn forget_player_attach(items: &mut [Item]) {
+    for it in items.iter_mut().filter(|i| i.att.as_ref().is_some_and(|a| a.parent == Parent::Me)) {
+        it.att = None;
+        if ent_ok(it.ent) {
+            // the item stays where it hung; keep its stored rotation in step
+            it.rot[2] = yaw_of(it.ent);
+        }
+    }
+}
+
+/// (entity, collision) of the items attached to the player.
+fn on_player(items: &[Item]) -> Vec<(u64, bool)> {
+    items.iter().filter(|i| i.att.as_ref().is_some_and(|a| a.parent == Parent::Me)).map(|i| (i.ent, i.collision)).collect()
+}
+
+// ---------------------------------------------------------------- attach
+
+/// How a bone is named: the root, a bone index as is, or a bone id for GET_PED_BONE_INDEX.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BoneRef {
+    Root,
+    Index(i32),
+    Id(u32),
+}
+
+/// Highest raw bone index `=N` accepts. Skeletons have a few hundred bones at most; a larger
+/// index (a typo, or a file from another game) is refused instead of handed to the game.
+const MAX_BONE_INDEX: i32 = 1023;
+
+/// "" / "-" / "root" = the root; "=12" = bone index 12 (0..=MAX_BONE_INDEX); "0x..." = a bone id
+/// hash; digits = a bone id (e.g. a V-style tag to try); anything else = joaat of the name (SKEL_R_Hand).
+fn parse_bone(s: &str) -> Option<BoneRef> {
+    let s = s.trim();
+    if s.is_empty() || s == "-" || s.eq_ignore_ascii_case("root") {
+        return Some(BoneRef::Root);
+    }
+    if let Some(n) = s.strip_prefix('=') {
+        return n.parse().ok().filter(|i: &i32| (0..=MAX_BONE_INDEX).contains(i)).map(BoneRef::Index);
+    }
+    if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        return u32::from_str_radix(h, 16).ok().map(BoneRef::Id);
+    }
+    if s.bytes().all(|b| b.is_ascii_digit()) {
+        return s.parse().ok().map(BoneRef::Id);
+    }
+    s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_').then(|| BoneRef::Id(crate::actions::joaat(s)))
+}
+
+/// True if attaching `child` to `parent` closes a loop: `links` are (child, parent) pairs.
+fn makes_cycle(child: u64, parent: u64, links: &[(u64, u64)]) -> bool {
+    let mut at = parent;
+    for _ in 0..=links.len() {
+        if at == child {
+            return true;
+        }
+        match links.iter().find(|l| l.0 == at) {
+            Some(l) => at = l.1,
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Attaches placed item `child` as `a` says (also used to change the offset of an attached one).
+fn attach_ent(g: &Game, child: u64, a: Attach) -> Result<Attach, String> {
+    let (kid, links, parent_ped) = {
+        let s = STATE.lock().unwrap();
+        let kid = s.items.iter().find(|i| i.ent == child).cloned().ok_or("not a placed item")?;
+        let links: Vec<(u64, u64)> = s.items.iter().filter(|i| i.ent != child).filter_map(|i| match i.att.as_ref()?.parent {
+            Parent::Ent(p) => Some((i.ent, p)),
+            Parent::Me => None,
+        }).collect();
+        let pp = match a.parent {
+            Parent::Me => true,
+            Parent::Ent(e) => s.items.iter().any(|i| i.ent == e && i.kind == Kind::Ped),
+        };
+        (kid, links, pp)
+    };
+    let parent = match a.parent {
+        Parent::Me => player_ped(g).ok().ok_or("no player")?,
+        Parent::Ent(e) => e,
+    };
+    if !ent_ok(parent) || !ent_ok(child) {
+        return Err("the item or its attach target is gone".into());
+    }
+    if makes_cycle(child, parent, &links) {
+        return Err("that would attach the item to itself (through a chain)".into());
+    }
+    let bone = parse_bone(&a.bone).ok_or_else(|| format!("bad bone {}", a.bone))?;
+    if matches!(bone, BoneRef::Id(_)) && !parent_ped {
+        return Err("bones by name are for people: leave the bone out (root) or give =<index>".into());
+    }
+    if kid.frozen {
+        // a frozen entity does not follow its parent
+        st::entity_cmd(g.base, child, FREEZE_ENTITY_POSITION, &[0]);
+        update(child, |i| i.frozen = false);
+    }
+    let (base, off, rot, is_ped) = (g.base, st::v3(a.off), st::v3(a.rot), kid.kind == Kind::Ped);
+    let r = st::call(move || -> Result<(i32, bool), String> {
+        let (c, p) = (st::handle_of(base, child), st::handle_of(base, parent));
+        if c[0] == 0 || p[0] == 0 {
+            return Err("no script handle".into());
+        }
+        let idx = match bone {
+            BoneRef::Root => 0,
+            BoneRef::Index(i) => i,
+            BoneRef::Id(id) => native(GET_PED_BONE_INDEX, &[p[0], p[1], u64::from(id)]).map_or(-1, |r| r[0] as u32 as i32),
+        };
+        if idx < 0 {
+            return Err("no such bone on this person (try another, or =<index>)".into());
+        }
+        native(ATTACH_ENTITY_TO_ENTITY, &[c[0], c[1], p[0], p[1], u64::from(idx as u32), off[0], off[1], rot[0], rot[1], 0, 0, 0, u64::from(is_ped), 2]).ok_or("ATTACH_ENTITY_TO_ENTITY is not in this build")?;
+        Ok((idx, native(IS_ENTITY_ATTACHED, &[c[0], c[1]]).is_some_and(|r| r[0] & 0xff != 0)))
+    })
+    .ok_or("the script thread did not answer")??;
+    if !r.1 {
+        log!("director: attach {} (bone index {}): IS_ENTITY_ATTACHED says no", kid.name, r.0);
+    }
+    ATTACH_BASE.store(g.base, Ordering::Relaxed);
+    update(child, |i| i.att = Some(a.clone()));
+    Ok(a)
+}
+
+/// Detaches one item (keeps its collision setting).
+fn detach_item(g: &Game, it: &Item) -> bool {
+    let ok = ent_ok(it.ent) && st::entity_cmd(g.base, it.ent, DETACH_ENTITY, &[1, u64::from(it.collision)]).is_some();
+    update(it.ent, |i| i.att = None);
+    if ok {
+        // the item stays where it hung; keep its stored rotation in step
+        update(it.ent, |i| i.rot[2] = yaw_of(i.ent));
+    }
+    ok
+}
+
+fn detach(g: &Game) -> String {
+    let it = match selected() {
+        Ok(i) => i,
+        Err(e) => return e,
+    };
+    if it.att.is_none() {
+        return format!("{} is not attached", it.name);
+    }
+    if detach_item(g, &it) { format!("{} detached", it.name) } else { "detach failed".into() }
+}
+
+/// `prev` (the item selected before), `near` (the placed item nearest the selected one), `me`,
+/// or a 1-based item number.
+fn target_of(which: &str) -> Result<Parent, String> {
+    let s = STATE.lock().unwrap();
+    let me = s.items.get(s.sel).ok_or("nothing placed")?;
+    let pick = |e: u64| (e != me.ent && s.items.iter().any(|i| i.ent == e) && ent_ok(e)).then_some(Parent::Ent(e));
+    match which {
+        "me" | "you" | "player" => Ok(Parent::Me),
+        "prev" | "previous" => pick(s.prev).ok_or_else(|| "no previous selection: select the target, then the item to attach".into()),
+        "near" | "nearest" => {
+            let at = world_position(me.ent).ok_or("the selected item is gone")?;
+            s.items
+                .iter()
+                .filter(|i| i.ent != me.ent)
+                .filter_map(|i| world_position(i.ent).map(|p| (i.ent, (p[0] - at[0]).powi(2) + (p[1] - at[1]).powi(2) + (p[2] - at[2]).powi(2))))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|b| Parent::Ent(b.0))
+                .ok_or_else(|| "no other placed item".into())
+        }
+        n => {
+            let k: usize = n.parse().map_err(|_| format!("attach to what? {n}: use a number, prev, near or me"))?;
+            s.items.get(k.wrapping_sub(1)).and_then(|i| pick(i.ent)).ok_or_else(|| format!("pick 1..{} (not the selected item)", s.items.len()))
+        }
+    }
+}
+
+fn attach_selected(g: &Game, target: &str, bone: &str) -> String {
+    let it = match selected() {
+        Ok(i) => i,
+        Err(e) => return e,
+    };
+    let parent = match target_of(target) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    // keep the offset when only the target or bone changes
+    let keep = it.att.as_ref().map_or(([0.0; 3], [0.0; 3]), |a| (a.off, a.rot));
+    let a = Attach { parent, bone: bone.to_string(), off: keep.0, rot: keep.1 };
+    match attach_ent(g, it.ent, a) {
+        Ok(_) => {
+            let s = STATE.lock().unwrap();
+            describe(&s.items, s.sel)
+        }
+        Err(e) => e,
+    }
+}
+
+/// devcmd `dir offset x y z [pitch roll yaw]` on an attached item.
+fn set_offset(g: &Game, off: [f32; 3], rot: Option<[f32; 3]>) -> String {
+    let it = match selected() {
+        Ok(i) => i,
+        Err(e) => return e,
+    };
+    let Some(mut a) = it.att.clone() else { return format!("{} is not attached", it.name) };
+    a.off = off;
+    if let Some(r) = rot {
+        a.rot = r;
+    }
+    match attach_ent(g, it.ent, a) {
+        Ok(a) => format!("offset ({:.2}, {:.2}, {:.2}) rot ({:.0}, {:.0}, {:.0})", a.off[0], a.off[1], a.off[2], a.rot[0], a.rot[1], a.rot[2]),
+        Err(e) => e,
+    }
+}
+
+// ---------------------------------------------------------------- group (marked items)
+
+/// Mean of the points.
+fn centre(ps: &[[f32; 3]]) -> Option<[f32; 3]> {
+    if ps.is_empty() {
+        return None;
+    }
+    let n = ps.len() as f32;
+    let s = ps.iter().fold([0.0f32; 3], |a, p| [a[0] + p[0], a[1] + p[1], a[2] + p[2]]);
+    Some([s[0] / n, s[1] / n, s[2] / n])
+}
+
+/// `p` turned `deg` (counter-clockwise seen from above, like the game's heading) about the
+/// vertical line through `c`.
+fn rotate_about(p: [f32; 3], c: [f32; 3], deg: f32) -> [f32; 3] {
+    let (s, k) = deg.to_radians().sin_cos();
+    let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
+    [c[0] + dx * k - dy * s, c[1] + dx * s + dy * k, p[2]]
+}
+
+/// Marked items that are still there and not attached (attached ones ride along with their parent).
+fn group() -> Vec<Item> {
+    STATE.lock().unwrap().items.iter().filter(|i| i.marked && i.att.is_none() && ent_ok(i.ent)).cloned().collect()
+}
+
+fn marked_count() -> usize {
+    STATE.lock().unwrap().items.iter().filter(|i| i.marked).count()
+}
+
+/// Toggles the mark on item `n` (1-based) or the selected one.
+fn mark(n: Option<usize>) -> String {
+    let mut s = STATE.lock().unwrap();
+    let k = n.map_or(s.sel, |n| n.wrapping_sub(1));
+    let Some(it) = s.items.get_mut(k) else { return "pick a placed item".into() };
+    it.marked = !it.marked;
+    let r = format!("#{} {} {}", k + 1, it.name, if it.marked { "marked" } else { "unmarked" });
+    let n = s.items.iter().filter(|i| i.marked).count();
+    format!("{r} ({n} marked)")
+}
+
+fn mark_all(on: bool) -> String {
+    let mut s = STATE.lock().unwrap();
+    for it in &mut s.items {
+        it.marked = on;
+    }
+    format!("{} marked", if on { s.items.len() } else { 0 })
+}
+
+fn group_move(g: &Game, d: [f32; 3]) -> String {
+    let items = group();
+    if items.is_empty() {
+        return "no marked free items (dir mark <n>)".into();
+    }
+    remember("group move", &items.iter().map(|i| i.ent).collect::<Vec<_>>());
+    let moved = items.iter().filter(|it| move_item(g, it, d).is_some()).count();
+    format!("moved {moved}/{} by ({:.2}, {:.2}, {:.2})", items.len(), d[0], d[1], d[2])
+}
+
+fn group_rot(g: &Game, deg: f32) -> String {
+    let items = group();
+    let at: Vec<[f32; 3]> = items.iter().filter_map(|i| world_position(i.ent)).collect();
+    let Some(c) = centre(&at) else { return "no marked free items (dir mark <n>)".into() };
+    remember("group turn", &items.iter().map(|i| i.ent).collect::<Vec<_>>());
+    let mut n = 0;
+    for it in &items {
+        let Some(p) = world_position(it.ent) else { continue };
+        let mut r = it.rot;
+        r[2] = wrap_deg(r[2] + deg);
+        if crate::spawn::teleport(g, it.ent, rotate_about(p, c, deg)) && set_rot(g, it, r) {
+            n += 1;
+        }
+        update(it.ent, |i| i.rot = r);
+    }
+    format!("turned {n}/{} by {deg:.0} about ({:.2}, {:.2}, {:.2})", items.len(), c[0], c[1], c[2])
+}
+
+fn group_active() -> bool {
+    GROUP_MOVE.load(Ordering::Relaxed) && marked_count() > 0
+}
+
+// ---------------------------------------------------------------- director4: undo, duplicate, arrange, face
+
+/// Undo steps kept.
+const UNDO_MAX: usize = 32;
+/// Move mode steps closer together than this (one held key, quick taps) are one undo step.
+const MERGE_WINDOW: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// Where one item was before a change.
+#[derive(Clone, Debug, PartialEq)]
+struct Snap {
+    ent: u64,
+    pos: [f32; 3],
+    rot: [f32; 3],
+    /// The attach offset then (attached items undo their offset, not their world position).
+    att: Option<Attach>,
+}
+
+#[derive(Clone, Debug)]
+struct UndoStep {
+    what: &'static str,
+    snaps: Vec<Snap>,
+    at: std::time::Instant,
+    /// Made by move mode: later move mode steps on the same items may fold into it.
+    burst: bool,
+}
+
+struct UndoStack {
+    v: Vec<UndoStep>,
+}
+
+impl UndoStack {
+    /// Adds a step. A move mode step (`burst`) on the same items, of the same kind, within
+    /// MERGE_WINDOW of the last such step only refreshes that step: undo then goes back to before
+    /// the whole burst. The oldest steps fall off past UNDO_MAX.
+    fn push(&mut self, what: &'static str, snaps: Vec<Snap>, now: std::time::Instant, burst: bool) {
+        if snaps.is_empty() {
+            return;
+        }
+        if burst
+            && let Some(top) = self.v.last_mut()
+            && top.burst
+            && top.what == what
+            && top.snaps.len() == snaps.len()
+            && top.snaps.iter().zip(&snaps).all(|(a, b)| a.ent == b.ent)
+            && now.saturating_duration_since(top.at) < MERGE_WINDOW
+        {
+            top.at = now;
+            return;
+        }
+        self.v.push(UndoStep { what, snaps, at: now, burst });
+        if self.v.len() > UNDO_MAX {
+            self.v.remove(0);
+        }
+    }
+
+    fn pop(&mut self) -> Option<UndoStep> {
+        self.v.pop()
+    }
+
+    /// A deleted item leaves every step (steps left empty go too).
+    fn forget(&mut self, ent: u64) {
+        for u in &mut self.v {
+            u.snaps.retain(|s| s.ent != ent);
+        }
+        self.v.retain(|u| !u.snaps.is_empty());
+    }
+}
+
+/// Records where `ents` are now, before a change to them.
+fn remember(what: &'static str, ents: &[u64]) {
+    let snaps: Vec<Snap> = {
+        let s = STATE.lock().unwrap();
+        ents.iter()
+            .filter_map(|&e| {
+                let it = s.items.iter().find(|i| i.ent == e)?;
+                Some(Snap { ent: e, pos: world_position(e)?, rot: it.rot, att: it.att.clone() })
+            })
+            .collect()
+    };
+    UNDO_STACK.lock().unwrap().push(what, snaps, std::time::Instant::now(), BURST.load(Ordering::Relaxed));
+}
+
+fn undo_count() -> usize {
+    UNDO_STACK.lock().unwrap().v.len()
+}
+
+/// Puts the items of the last step back. Items deleted since, or attached / detached since, are skipped.
+fn undo(g: &Game) -> String {
+    let Some(u) = UNDO_STACK.lock().unwrap().pop() else { return "nothing to undo".into() };
+    let mut n = 0;
+    for s in &u.snaps {
+        let Some(it) = STATE.lock().unwrap().items.iter().find(|i| i.ent == s.ent).cloned() else { continue };
+        if !ent_ok(s.ent) || it.att.is_some() != s.att.is_some() {
+            continue;
+        }
+        let ok = match &s.att {
+            Some(a) => attach_ent(g, s.ent, a.clone()).is_ok(),
+            None => {
+                let ok = crate::spawn::teleport(g, s.ent, s.pos) && set_rot(g, &it, s.rot);
+                update(s.ent, |i| i.rot = s.rot);
+                ok
+            }
+        };
+        n += usize::from(ok);
+    }
+    format!("undid {} ({n}/{} items, {} steps left)", u.what, u.snaps.len(), undo_count())
+}
+
+/// Heading (degrees, the game's: forward = (-sin, cos)) that looks from `from` to `to`; None when
+/// `to` is (nearly) straight above or below.
+fn yaw_to(from: [f32; 3], to: [f32; 3]) -> Option<f32> {
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    (dx * dx + dy * dy > 1e-4).then(|| (-dx).atan2(dy).to_degrees())
+}
+
+/// Offset of copy `k` (1, 2, ...) of an item facing `yaw`: `gap` metres apart to its right.
+fn dup_offset(yaw: f32, k: usize, gap: f32) -> [f32; 3] {
+    let (s, c) = yaw.to_radians().sin_cos();
+    let t = gap * k as f32;
+    [c * t, s * t, 0.0]
+}
+
+/// Most copies one Duplicate makes.
+const MAX_COPIES: usize = 16;
+
+/// `count` copies of the selected item next to it (to its right): same model, outfit, rotation,
+/// frozen, collision and action / pose (a scene is not replayed: it casts by distance).
+fn duplicate(g: &Game, count: usize, gap: Option<f32>) -> String {
+    let it = match selected() {
+        Ok(i) => i,
+        Err(e) => return e,
+    };
+    let Some(p) = world_position(it.ent) else { return "the selected item is gone".into() };
+    let room = MAX_ITEMS.saturating_sub(item_count());
+    let count = count.clamp(1, MAX_COPIES).min(room);
+    if count == 0 {
+        return format!("the scene holds {MAX_ITEMS} items already");
+    }
+    // an attached item is copied free, where it hangs
+    let rot = if it.att.is_some() { [0.0, 0.0, yaw_of(it.ent)] } else { it.rot };
+    let gap = gap.unwrap_or(if it.kind == Kind::Vehicle { 3.5 } else { 1.0 }).clamp(0.1, 50.0);
+    let task = if it.task.starts_with("scene:") { String::new() } else { it.task.clone() };
+    let recs: Vec<Rec> = (1..=count)
+        .map(|k| {
+            let o = dup_offset(rot[2], k, gap);
+            Rec { kind: it.kind, hash: it.hash, variant: it.variant, pos: [p[0] + o[0], p[1] + o[1], p[2] + o[2]], rot, frozen: it.frozen, collision: it.collision, task: task.clone(), name: it.name.clone() }
+        })
+        .collect();
+    let (ok, _, bad) = place_all(g, recs, Vec::new(), 0, "duplicate");
+    format!("{ok} copies of {}{}", it.name, if bad > 0 { format!(", {bad} failed (see log)") } else { String::new() })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    /// Side by side, all facing the heading.
+    Line,
+    /// A ring, everyone facing the middle.
+    Circle,
+    /// A ring, everyone facing out.
+    Out,
+}
+
+const SHAPES: [Shape; 3] = [Shape::Line, Shape::Circle, Shape::Out];
+/// Default gap between neighbours in a line / around a ring, metres.
+const LINE_GAP: f32 = 1.0;
+const RING_GAP: f32 = 1.2;
+
+fn shape_label(s: Shape) -> &'static str {
+    match s {
+        Shape::Line => tr("line"),
+        Shape::Circle => tr("circle facing in"),
+        Shape::Out => tr("circle facing out"),
+    }
+}
+
+/// Radius of a ring of `n` with RING_GAP between neighbours (at least 1.5 m).
+fn ring_radius(n: usize) -> f32 {
+    (n as f32 * RING_GAP / std::f32::consts::TAU).max(1.5)
+}
+
+/// New (position, yaw) for each of `pts` (same order), laid out about their centre. `heading`:
+/// the line runs across it (left to right) and everyone in it faces it; the ring starts in front
+/// of the centre along it. `size`: gap of the line or radius of the ring (None: the default).
+/// Items keep their height, and go to the slot nearest their place along the line / around the
+/// ring, so nobody crosses through another.
+fn layout(shape: Shape, pts: &[[f32; 3]], heading: f32, size: Option<f32>) -> Vec<([f32; 3], f32)> {
+    let Some(c) = centre(pts) else { return Vec::new() };
+    let n = pts.len();
+    let (s, k) = heading.to_radians().sin_cos();
+    let mut out = vec![([0.0f32; 3], 0.0f32); n];
+    let mut order: Vec<usize> = (0..n).collect();
+    match shape {
+        Shape::Line => {
+            let gap = size.unwrap_or(LINE_GAP);
+            let along = |p: &[f32; 3]| (p[0] - c[0]) * k + (p[1] - c[1]) * s;
+            order.sort_by(|&a, &b| along(&pts[a]).total_cmp(&along(&pts[b])));
+            for (slot, &i) in order.iter().enumerate() {
+                let t = (slot as f32 - (n - 1) as f32 / 2.0) * gap;
+                out[i] = ([c[0] + k * t, c[1] + s * t, pts[i][2]], wrap_deg(heading));
+            }
+        }
+        Shape::Circle | Shape::Out => {
+            let r = size.unwrap_or_else(|| ring_radius(n));
+            let around = |p: &[f32; 3]| yaw_to(c, *p).map_or(0.0, |a| (a - heading).rem_euclid(360.0));
+            order.sort_by(|&a, &b| around(&pts[a]).total_cmp(&around(&pts[b])));
+            for (slot, &i) in order.iter().enumerate() {
+                let a = heading + 360.0 * slot as f32 / n as f32;
+                let (sa, ca) = a.to_radians().sin_cos();
+                let yaw = if shape == Shape::Out { a } else { a + 180.0 };
+                out[i] = ([c[0] - sa * r, c[1] + ca * r, pts[i][2]], wrap_deg(yaw));
+            }
+        }
+    }
+    out
+}
+
+/// Lays out the marked free items; `ground` puts each on the ground after.
+fn arrange(g: &Game, shape: Shape, size: Option<f32>, ground: bool) -> String {
+    let items = group();
+    if items.len() < 2 {
+        return "mark 2 or more free items first (dir mark <n>)".into();
+    }
+    let pts: Vec<[f32; 3]> = items.iter().filter_map(|i| world_position(i.ent)).collect();
+    if pts.len() != items.len() {
+        return "a marked item is gone".into();
+    }
+    let size = size.map(|v| v.clamp(0.2, 50.0));
+    // the line faces the way the selected item faces (if it is marked), else the first marked
+    let sel = selected().ok().map(|i| i.ent);
+    let heading = items.iter().find(|i| Some(i.ent) == sel).unwrap_or(&items[0]).rot[2];
+    remember("arrange", &items.iter().map(|i| i.ent).collect::<Vec<_>>());
+    let mut n = 0;
+    for (it, (at, yaw)) in items.iter().zip(layout(shape, &pts, heading, size)) {
+        let mut r = it.rot;
+        r[2] = yaw;
+        let mut ok = crate::spawn::teleport(g, it.ent, at) && set_rot(g, it, r);
+        update(it.ent, |i| i.rot = r);
+        if ok && ground {
+            ok = ground_item(g, &Item { rot: r, ..it.clone() }).is_ok();
+        }
+        n += usize::from(ok);
+    }
+    format!("{} {n}/{}", shape_label(shape), items.len())
+}
+
+/// What Face turns towards (menu order; devcmd words cam, me, prev).
+const FACE_TARGETS: [&str; 3] = ["cam", "me", "prev"];
+
+fn face_label(k: usize) -> &'static str {
+    match FACE_TARGETS[k % FACE_TARGETS.len()] {
+        "cam" => tr("camera"),
+        "me" => tr("you"),
+        _ => tr("previous selection"),
+    }
+}
+
+/// `cam`, `me`, `prev` (the item selected before), `centre` (of the marked group) or an item number.
+fn face_point(g: &Game, which: &str) -> Result<[f32; 3], String> {
+    match which {
+        "cam" | "camera" => st::call(|| native(GET_GAMEPLAY_CAM_COORD, &[]).map(|r| st::to_v3(&r))).flatten().ok_or_else(|| "no camera position".into()),
+        "me" | "you" | "player" => player_ped(g).ok().and_then(world_position).ok_or_else(|| "no player".into()),
+        "centre" | "center" => {
+            let at: Vec<[f32; 3]> = group().iter().filter_map(|i| world_position(i.ent)).collect();
+            centre(&at).ok_or_else(|| "no marked free items".into())
+        }
+        "prev" | "previous" => {
+            let e = STATE.lock().unwrap().prev;
+            (e != 0 && ent_ok(e)).then(|| world_position(e)).flatten().ok_or_else(|| "no previous selection".into())
+        }
+        n => {
+            let k: usize = n.parse().map_err(|_| format!("face what? {n}: cam, me, prev, centre or a number"))?;
+            let e = STATE.lock().unwrap().items.get(k.wrapping_sub(1)).map(|i| i.ent).ok_or("no such item")?;
+            world_position(e).ok_or_else(|| "that item is gone".into())
+        }
+    }
+}
+
+/// Turns the selected item (or the marked free group: `grp`) to face `which` (yaw only).
+fn face(g: &Game, which: &str, grp: bool) -> String {
+    let at = match face_point(g, which) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let items = if grp {
+        group()
+    } else {
+        match selected() {
+            Ok(i) if i.att.is_some() => return "attached: use dir offset / dir rot".into(),
+            Ok(i) => vec![i],
+            Err(e) => return e,
+        }
+    };
+    if items.is_empty() {
+        return "no marked free items (dir mark <n>)".into();
+    }
+    remember("face", &items.iter().map(|i| i.ent).collect::<Vec<_>>());
+    let mut n = 0;
+    for it in &items {
+        let Some(yaw) = world_position(it.ent).and_then(|p| yaw_to(p, at)) else { continue };
+        let mut r = it.rot;
+        r[2] = wrap_deg(yaw);
+        if set_rot(g, it, r) {
+            update(it.ent, |i| i.rot = r);
+            n += 1;
+        }
+    }
+    format!("{n}/{} turned to face {which}", items.len())
 }
 
 // ---------------------------------------------------------------- people: actions, scenes, poses
@@ -589,19 +1455,112 @@ fn file(name: &str) -> Option<std::path::PathBuf> {
     crate::log::beside(&format!("director-{clean}.txt"))
 }
 
+/// One item line of a scene file.
+#[derive(Clone, Debug, PartialEq)]
+struct Rec {
+    kind: Kind,
+    hash: u64,
+    variant: usize,
+    pos: [f32; 3],
+    rot: [f32; 3],
+    frozen: bool,
+    collision: bool,
+    task: String,
+    name: String,
+}
+
+/// One `attach` line: item `child` (1-based line order of the items) hangs on item `parent`
+/// (None = the player) at `bone` with an offset and rotation.
+#[derive(Clone, Debug, PartialEq)]
+struct AttRec {
+    child: usize,
+    parent: Option<usize>,
+    bone: String,
+    off: [f32; 3],
+    rot: [f32; 3],
+}
+
+const HEADER: &str = "# worldsmith director scene: kind hash variant x y z pitch roll yaw frozen collision task name\n# attach <item#> <parent item#|me> <bone|-> ox oy oz pitch roll yaw  (item numbers count the item lines from 1)\n";
+
+fn format_scene(recs: &[Rec], atts: &[AttRec]) -> String {
+    let mut out = String::from(HEADER);
+    for r in recs {
+        let task = if r.task.is_empty() { "-" } else { &r.task };
+        out += &format!("{} {:016x} {} {:.3} {:.3} {:.3} {:.1} {:.1} {:.1} {} {} {} {}\n", r.kind.word(), r.hash, r.variant, r.pos[0], r.pos[1], r.pos[2], r.rot[0], r.rot[1], r.rot[2], u8::from(r.frozen), u8::from(r.collision), task, r.name);
+    }
+    for a in atts {
+        let parent = a.parent.map_or("me".to_string(), |p| p.to_string());
+        let bone = if a.bone.is_empty() { "-" } else { &a.bone };
+        out += &format!("attach {} {parent} {bone} {:.3} {:.3} {:.3} {:.1} {:.1} {:.1}\n", a.child, a.off[0], a.off[1], a.off[2], a.rot[0], a.rot[1], a.rot[2]);
+    }
+    out
+}
+
+/// Item lines, attach lines and the count of lines that made no sense. Files from before
+/// attachments (no attach lines) read the same as they always did.
+fn parse_scene(text: &str) -> (Vec<Rec>, Vec<AttRec>, usize) {
+    let (mut recs, mut atts, mut bad) = (Vec::new(), Vec::new(), 0);
+    for l in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let num = |k: usize| w.get(k).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+        if w[0] == "attach" {
+            let child = w.get(1).and_then(|s| s.parse::<usize>().ok()).filter(|&c| c > 0);
+            let parent = match w.get(2) {
+                Some(&"me") => Some(None),
+                Some(p) => p.parse::<usize>().ok().filter(|&p| p > 0).map(Some),
+                None => None,
+            };
+            match (child, parent, w.len() >= 10) {
+                (Some(child), Some(parent), true) if Some(child) != parent => {
+                    atts.push(AttRec { child, parent, bone: if w[3] == "-" { String::new() } else { w[3].to_string() }, off: [num(4), num(5), num(6)], rot: [num(7), num(8), num(9)] });
+                }
+                _ => bad += 1,
+            }
+            continue;
+        }
+        if w.len() < 13 {
+            bad += 1;
+            continue;
+        }
+        let (Some(kind), Ok(hash)) = (Kind::parse(w[0]), u64::from_str_radix(w[1], 16)) else {
+            bad += 1;
+            continue;
+        };
+        recs.push(Rec {
+            kind,
+            hash,
+            variant: w[2].parse().unwrap_or(0),
+            pos: [num(3), num(4), num(5)],
+            rot: [num(6), num(7), num(8)],
+            frozen: w[9] == "1",
+            collision: w[10] != "0",
+            task: if w[11] == "-" { String::new() } else { w[11].to_string() },
+            name: w[12..].join(" "),
+        });
+    }
+    (recs, atts, bad)
+}
+
 fn save(name: &str) -> String {
     let Some(path) = file(name) else { return "bad name".into() };
     let s = STATE.lock().unwrap();
-    let mut out = String::from("# worldsmith director scene: kind hash variant x y z pitch roll yaw frozen collision task name\n");
-    let mut n = 0;
-    for it in s.items.iter().filter(|i| ent_ok(i.ent)) {
-        let Some(p) = world_position(it.ent) else { continue };
-        let task = if it.task.is_empty() { "-" } else { &it.task };
-        out += &format!("{} {:016x} {} {:.3} {:.3} {:.3} {:.1} {:.1} {:.1} {} {} {} {}\n", it.kind.word(), it.hash, it.variant, p[0], p[1], p[2], it.rot[0], it.rot[1], it.rot[2], u8::from(it.frozen), u8::from(it.collision), task, it.name);
-        n += 1;
-    }
-    match std::fs::write(&path, out) {
-        Ok(()) => format!("saved {n} items to {}", path.display()),
+    let kept: Vec<(&Item, [f32; 3])> = s.items.iter().filter(|i| ent_ok(i.ent)).filter_map(|i| world_position(i.ent).map(|p| (i, p))).collect();
+    let recs: Vec<Rec> = kept.iter().map(|(it, p)| Rec { kind: it.kind, hash: it.hash, variant: it.variant, pos: *p, rot: it.rot, frozen: it.frozen, collision: it.collision, task: it.task.clone(), name: it.name.clone() }).collect();
+    let atts: Vec<AttRec> = kept
+        .iter()
+        .enumerate()
+        .filter_map(|(k, (it, _))| {
+            let a = it.att.as_ref()?;
+            let parent = match a.parent {
+                Parent::Me => None,
+                Parent::Ent(e) => Some(kept.iter().position(|(x, _)| x.ent == e)? + 1),
+            };
+            Some(AttRec { child: k + 1, parent, bone: a.bone.clone(), off: a.off, rot: a.rot })
+        })
+        .collect();
+    drop(s);
+    match std::fs::write(&path, format_scene(&recs, &atts)) {
+        Ok(()) => format!("saved {} items, {} attachments to {}", recs.len(), atts.len(), path.display()),
         Err(e) => format!("could not save: {e}"),
     }
 }
@@ -610,50 +1569,245 @@ fn load(g: &Game, name: &str) -> String {
     let Some(path) = file(name) else { return "bad name".into() };
     let Ok(text) = std::fs::read_to_string(&path) else { return format!("no {}", path.display()) };
     clear(g);
-    let (mut ok, mut bad) = (0, 0);
-    for l in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
-        let w: Vec<&str> = l.split_whitespace().collect();
-        if w.len() < 13 {
-            bad += 1;
-            continue;
-        }
-        let num = |k: usize| w[k].parse::<f32>().unwrap_or(0.0);
-        let (Some(kind), Ok(hash)) = (Kind::parse(w[0]), u64::from_str_radix(w[1], 16)) else {
-            bad += 1;
-            continue;
-        };
+    let (recs, atts, bad) = parse_scene(&text);
+    let (ok, hung, bad) = place_all(g, recs, atts, bad, "load");
+    format!("loaded {ok} items{}{}", if hung > 0 { format!(", {hung} attachments") } else { String::new() }, if bad > 0 { format!(", {bad} failed (see log)") } else { String::new() })
+}
+
+/// Places item records and then their attachments (load and Menyoo import): (placed, attached,
+/// failed incl. `bad` from before). Stops placing when the scene is full; what is left counts as failed.
+fn place_all(g: &Game, recs: Vec<Rec>, atts: Vec<AttRec>, mut bad: usize, what: &str) -> (usize, usize, usize) {
+    let mut ok = 0;
+    // entity of each item line, in order (None: not placed)
+    let mut ents: Vec<Option<u64>> = Vec::new();
+    let total = recs.len();
+    for r in recs {
         if full() {
+            log!("director: {what}: the scene holds {MAX_ITEMS} items; {} not placed", total - ents.len());
+            bad += total - ents.len();
             break;
         }
-        let variant = w[2].parse().unwrap_or(0);
-        let (at, rot) = ([num(3), num(4), num(5)], [num(6), num(7), num(8)]);
-        let name = w[12..].join(" ");
-        let r = match kind {
-            Kind::Ped => place_ped(g, hash, variant, at, rot[2], false),
-            _ => place_model(g, kind, &name, hash, at, rot[2], false),
+        let res = match r.kind {
+            Kind::Ped => place_ped(g, r.hash, r.variant, r.pos, r.rot[2], false),
+            _ => place_model(g, r.kind, &r.name, r.hash, r.pos, r.rot[2], false),
         };
-        match r {
+        match res {
             Ok(it) => {
+                ents.push(Some(it.ent));
                 add(it);
-                place_at(g, at, rot);
-                if w[9] == "1" {
+                place_at(g, r.pos, r.rot);
+                if r.frozen {
                     set_freeze(g, Some(true));
                 }
-                if w[10] == "0" {
+                if !r.collision {
                     set_collision(g, Some(false));
                 }
-                if w[11] != "-" {
-                    run_task(g, w[11]);
+                if !r.task.is_empty() {
+                    run_task(g, &r.task);
                 }
                 ok += 1;
             }
             Err(e) => {
-                log!("director: load {name}: {e}");
+                ents.push(None);
+                log!("director: {what} {}: {e}", r.name);
                 bad += 1;
             }
         }
     }
-    format!("loaded {ok} items{}", if bad > 0 { format!(", {bad} failed (see log)") } else { String::new() })
+    let mut hung = 0;
+    for a in atts {
+        let child = ents.get(a.child - 1).copied().flatten();
+        let parent = match a.parent {
+            None => Some(Parent::Me),
+            Some(p) => ents.get(p - 1).copied().flatten().map(Parent::Ent),
+        };
+        let (Some(child), Some(parent)) = (child, parent) else {
+            bad += 1;
+            continue;
+        };
+        match attach_ent(g, child, Attach { parent, bone: a.bone, off: a.off, rot: a.rot }) {
+            Ok(_) => hung += 1,
+            Err(e) => {
+                log!("director: {what} attach {}: {e}", a.child);
+                bad += 1;
+            }
+        }
+    }
+    (ok, hung, bad)
+}
+
+// ---------------------------------------------------------------- Menyoo XML (director_xml.rs)
+
+/// mods\worldsmith\director-<name>.xml
+fn xml_file(name: &str) -> Option<std::path::PathBuf> {
+    file(name).map(|p| p.with_extension("xml"))
+}
+
+/// Bone index of `bone` on the attach parent, for Menyoo's BoneIndex (0 = root or unknown).
+fn bone_index(g: &Game, parent: Parent, bone: &str) -> i32 {
+    match parse_bone(bone) {
+        Some(BoneRef::Index(i)) => i,
+        Some(BoneRef::Id(id)) => {
+            let Some(p) = (match parent {
+                Parent::Me => player_ped(g).ok(),
+                Parent::Ent(e) => Some(e),
+            }) else {
+                return 0;
+            };
+            let base = g.base;
+            st::call(move || {
+                let h = st::handle_of(base, p);
+                (h[0] != 0).then(|| native(GET_PED_BONE_INDEX, &[h[0], h[1], u64::from(id)]).map(|r| r[0] as u32 as i32)).flatten()
+            })
+            .flatten()
+            .filter(|&i| i >= 0)
+            .unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
+/// devcmd `dir export <name>`: the scene as Menyoo SpoonerPlacements.
+fn export_xml(g: &Game, name: &str) -> String {
+    let Some(path) = xml_file(name) else { return "bad name".into() };
+    let kept: Vec<(Item, [f32; 3])> = {
+        let s = STATE.lock().unwrap();
+        s.items.iter().filter(|i| ent_ok(i.ent)).filter_map(|i| world_position(i.ent).map(|p| (i.clone(), p))).collect()
+    };
+    let mut ps = Vec::new();
+    for (k, (it, p)) in kept.iter().enumerate() {
+        let attach = it.att.as_ref().and_then(|a| {
+            let to = match a.parent {
+                Parent::Me => "PLAYER".to_string(),
+                Parent::Ent(e) => (kept.iter().position(|(x, _)| x.ent == e)? + 1).to_string(),
+            };
+            let bone = if matches!(parse_bone(&a.bone), Some(BoneRef::Root) | None) { String::new() } else { a.bone.clone() };
+            Some(director_xml::PAttach { to, bone_index: bone_index(g, a.parent, &a.bone), bone, off: a.off, rot: a.rot })
+        });
+        ps.push(director_xml::Placement { kind: it.kind, model: Some(it.hash), hash_name: it.name.clone(), handle: (k + 1).to_string(), pos: *p, rot: it.rot, frozen: it.frozen, attach });
+    }
+    let atts = ps.iter().filter(|p| p.attach.is_some()).count();
+    match std::fs::write(&path, director_xml::write_placements(&ps)) {
+        Ok(()) => format!("exported {} items, {atts} attachments to {}", ps.len(), path.display()),
+        Err(e) => format!("could not export: {e}"),
+    }
+}
+
+/// Models of one kind with their game hashes, for resolving Menyoo names / hashes.
+fn catalog(kind: Kind) -> director_xml::Catalog {
+    let mut v: Vec<(String, u64)> = Vec::new();
+    if kind == Kind::Ped {
+        v.extend(crate::people::models().iter().map(|(k, n)| (n.clone(), *k)));
+    } else {
+        let files: &[&str] = if kind == Kind::Vehicle { &["vehicles.txt"] } else { &["names.txt", "names2.txt"] };
+        for file in files {
+            let text = crate::props::data_text(file).unwrap_or_default();
+            for l in text.lines() {
+                let mut w = l.split(' ');
+                let (Some(h), Some(n)) = (w.next(), w.next()) else { continue };
+                let last = n.rsplit('|').find(|p| !p.is_empty()).unwrap_or(n);
+                if let Ok(h) = u64::from_str_radix(h, 16) {
+                    v.push((last.to_string(), h));
+                }
+            }
+        }
+        if kind == Kind::Prop {
+            v.extend(crate::props::list());
+        }
+    }
+    director_xml::Catalog::new(v)
+}
+
+/// (kind, HashName, ModelHash) -> (name, game hash); director_xml::Catalog::resolve per kind.
+type Resolver<'a> = dyn FnMut(Kind, &str, Option<u64>) -> Option<(String, u64)> + 'a;
+
+/// Placements as scene records: models resolved through the catalogs (unknown ones skipped and
+/// logged), attachments by InitialHandle ("PLAYER" = you). Returns (records, attachments, skipped).
+fn import_recs(im: &director_xml::Import, resolve: &mut Resolver) -> (Vec<Rec>, Vec<AttRec>, usize) {
+    let (mut recs, mut atts, mut skipped) = (Vec::new(), Vec::new(), 0);
+    // placement index -> 1-based record number
+    let mut num: Vec<Option<usize>> = Vec::new();
+    for (k, p) in im.placements.iter().enumerate() {
+        match resolve(p.kind, &p.hash_name, p.model) {
+            Some((name, hash)) => {
+                recs.push(Rec { kind: p.kind, hash, variant: 0, pos: p.pos, rot: p.rot, frozen: p.frozen, collision: true, task: String::new(), name });
+                num.push(Some(recs.len()));
+            }
+            None => {
+                log!("director: import #{} {} {} '{}': unknown model, skipped", k + 1, p.kind.word(), p.model.map_or("-".into(), |h| format!("{h:#x}")), p.hash_name);
+                num.push(None);
+                skipped += 1;
+            }
+        }
+    }
+    for (k, p) in im.placements.iter().enumerate() {
+        let (Some(a), Some(child)) = (&p.attach, num[k]) else { continue };
+        let parent = if a.to.eq_ignore_ascii_case("PLAYER") {
+            Some(None)
+        } else {
+            im.placements.iter().position(|q| !q.handle.is_empty() && q.handle == a.to).and_then(|i| num[i]).map(Some)
+        };
+        match parent {
+            Some(parent) if parent != Some(child) => {
+                // A BoneIndex with no <BoneName> comes from a GTA V Menyoo file: V skeleton
+                // indices mean nothing on VI skeletons (and may be out of range for the
+                // attach command), so such items hang at the root. Our own exports carry BoneName.
+                let bone = if !a.bone.is_empty() {
+                    a.bone.clone()
+                } else {
+                    if a.bone_index > 0 {
+                        log!("director: import #{}: bone index {} (no BoneName) is not a GTA VI bone, attached at the root", k + 1, a.bone_index);
+                    }
+                    String::new()
+                };
+                atts.push(AttRec { child, parent, bone, off: a.off, rot: a.rot });
+            }
+            _ => {
+                log!("director: import #{}: attached to {} which is not placed, left free", k + 1, a.to);
+                skipped += 1;
+            }
+        }
+    }
+    (recs, atts, skipped)
+}
+
+/// devcmd `dir import <name>`: places director-<name>.xml (or <name>.xml) beside the log.
+fn import_xml(g: &Game, name: &str) -> String {
+    let name = name.strip_suffix(".xml").unwrap_or(name);
+    let Some(ours) = xml_file(name) else { return "bad name".into() };
+    // a Menyoo file dropped in as is: <name>.xml beside director-<name>.xml
+    let theirs = ours.file_name().and_then(|f| f.to_str()).and_then(|f| f.strip_prefix("director-")).map(|f| ours.with_file_name(f));
+    let Some(path) = [Some(ours), theirs].into_iter().flatten().find(|p| p.exists()) else { return format!("no director-{name}.xml or {name}.xml in the mod folder") };
+    if std::fs::metadata(&path).map_or(true, |m| m.len() > director_xml::MAX_BYTES) {
+        return format!("{}: missing or larger than {} MB", path.display(), director_xml::MAX_BYTES >> 20);
+    }
+    let Ok(bytes) = std::fs::read(&path) else { return format!("could not read {}", path.display()) };
+    let im = match director_xml::read_placements(&director_xml::decode(&bytes)) {
+        Ok(im) => im,
+        Err(e) => return format!("{}: {e}", path.display()),
+    };
+    if im.over > 0 {
+        log!("director: import {}: only the first {} placements read, {} left out", path.display(), director_xml::MAX_PLACEMENTS, im.over);
+    }
+    if im.clear {
+        clear(g);
+    }
+    let mut cats: Vec<(Kind, director_xml::Catalog)> = Vec::new();
+    let mut resolve = |kind: Kind, n: &str, h: Option<u64>| {
+        if !cats.iter().any(|c| c.0 == kind) {
+            cats.push((kind, catalog(kind)));
+        }
+        cats.iter().find(|c| c.0 == kind).and_then(|c| c.1.resolve(n, h))
+    };
+    let (recs, atts, skipped) = import_recs(&im, &mut resolve);
+    let (ok, hung, bad) = place_all(g, recs, atts, im.bad, "import");
+    log!("director: import {}: {ok} placed, {hung} attached, {skipped} skipped, {bad} failed, {} over the limit", path.display(), im.over);
+    format!(
+        "imported {ok} items{}{}{}",
+        if hung > 0 { format!(", {hung} attachments") } else { String::new() },
+        if skipped + bad > 0 { format!(", {} skipped or failed (see log)", skipped + bad) } else { String::new() },
+        if im.over > 0 { format!(", {} over the {} limit", im.over, director_xml::MAX_PLACEMENTS) } else { String::new() }
+    )
 }
 
 // ---------------------------------------------------------------- move mode (keys / pad)
@@ -708,13 +1862,24 @@ pub fn tick(g: &Game) {
     let (m, deg) = step();
     let b = |i: u32| if now >> i & 1 == 1 { 1.0 } else { 0.0 };
     let d = [m * (b(0) - b(1)), m * (b(2) - b(3)), m * (b(4) - b(5))];
+    let grp = group_active();
+    BURST.store(true, Ordering::Relaxed);
     if d != [0.0; 3] {
-        move_by(g, d);
+        if grp {
+            group_move(g, d);
+        } else {
+            move_by(g, d);
+        }
     }
     let r = b(6) - b(7);
     if r != 0.0 {
-        rotate(g, 2, deg * r);
+        if grp {
+            group_rot(g, deg * r);
+        } else {
+            rotate(g, 2, deg * r);
+        }
     }
+    BURST.store(false, Ordering::Relaxed);
 }
 
 // ---------------------------------------------------------------- menu
@@ -747,7 +1912,36 @@ pub fn label(i: usize) -> String {
         SAVE => "Save scene (director-quick.txt)".into(),
         LOAD => "Load scene (director-quick.txt)".into(),
         CLEAR => "Clear the scene".into(),
+        ATTACH => format!("{}: {}", tr("Attach selected to"), [tr("previous selection"), tr("nearest placed"), tr("you")][ATT_PICK.lock().unwrap().0 % TARGETS.len()]),
+        BONE => format!("{}: {}", tr("Attach bone"), bone_name(ATT_PICK.lock().unwrap().1)),
+        DETACH => match selected().ok().and_then(|i| i.att) {
+            Some(a) => format!("{} ({}: {:.2} {:.2} {:.2})", tr("Detach selected"), tr("offset"), a.off[0], a.off[1], a.off[2]),
+            None => tr("Detach selected").into(),
+        },
+        MARK => format!("{}: {} ({} {})", tr("Mark selected for the group"), selected().map_or("-", |i| onoff(i.marked)), marked_count(), tr("marked")),
+        GROUP => format!("{}: {}", tr("Move mode moves the marked group"), onoff(GROUP_MOVE.load(Ordering::Relaxed))),
+        UNMARK => tr("Unmark all").into(),
+        EXPORT => tr("Export as Menyoo XML (director-quick.xml)").into(),
+        IMPORT => tr("Import Menyoo XML (director-quick.xml)").into(),
+        DUPLICATE => tr("Duplicate selected").into(),
+        ARRANGE => format!("{}: {}", tr("Arrange the marked group"), shape_label(SHAPES[SHAPE_AT.load(Ordering::Relaxed) % SHAPES.len()])),
+        FACE => format!("{}: {}", tr("Turn to face"), face_label(FACE_AT.load(Ordering::Relaxed))),
+        UNDO => format!("{} ({})", tr("Undo the last move"), undo_count()),
+        SELECT_TYPE => format!("{}: {}", tr("Select next of type"), kind_label(kind_pick())),
+        MARK_TYPE => {
+            let k = kind_pick();
+            let s = STATE.lock().unwrap();
+            let (n, m) = s.items.iter().filter(|i| i.kind == k).fold((0, 0), |(n, m), i| (n + 1, m + usize::from(i.marked)));
+            format!("{}: {} ({m}/{n} {})", tr("Mark every item of type"), kind_label(k), tr("marked"))
+        }
         _ => String::new(),
+    }
+}
+
+fn bone_name(k: usize) -> &'static str {
+    match BONES[k % BONES.len()] {
+        "" => tr("root (no bone)"),
+        b => b,
     }
 }
 
@@ -769,6 +1963,20 @@ pub fn help(i: usize) -> &'static str {
         POSE => "Left / Right: which held pose (moves.rs); Enter starts it on the selected person",
         SCENE => "Left / Right: which scene; it casts the people nearest you, so stand by the selected person",
         SAVE | LOAD => "mods\\worldsmith\\director-quick.txt; devcmd dir save / load <name> for others",
+        ATTACH => tr("Left / Right: attach to the item selected before, the nearest placed item, or you; Enter attaches. Move mode then moves the offset"),
+        BONE => tr("Left / Right: which bone when the target is a person (root for props and vehicles); Enter attaches"),
+        DETACH => tr("Lets the selected item go where it hangs"),
+        MARK => tr("Marked items move and turn together about their centre"),
+        GROUP => tr("On: move mode keys move and turn the marked items (Q / E turns them about their centre)"),
+        UNMARK => tr("Clears every mark"),
+        EXPORT => tr("Writes props, people, vehicles, positions, rotations, frozen and attachments as Menyoo SpoonerPlacements; devcmd dir export <name> for other names"),
+        IMPORT => tr("Places a Menyoo SpoonerPlacements file (up to 500 placements, as many as the scene holds); unknown models are skipped and logged"),
+        DUPLICATE => tr("Places a copy to its right: same model, outfit, rotation, frozen, collision, action or pose"),
+        ARRANGE => tr("Left / Right: line, circle facing in or circle facing out; Enter lays out the marked free items about their centre"),
+        FACE => tr("Left / Right: the camera, you or the item selected before; Enter turns the selected item (the marked group when move mode moves the group)"),
+        SELECT_TYPE => tr("Left / Right: people, props or vehicles; Enter selects the next placed item of that type"),
+        MARK_TYPE => tr("Left / Right: people, props or vehicles; Enter marks every placed item of that type, or unmarks them when all are marked"),
+        UNDO => tr("Puts back the items of the last move, turn, snap to ground, arrange or face (32 steps; one held move mode key is one step)"),
         _ => "Director: build and frame a scene",
     }
 }
@@ -786,6 +1994,11 @@ pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         SCENE => Some((Some(p.2 % scene_names().len().max(1)), scene_names().len().max(1))),
         POSE => Some((Some(p.3 % pose_names().len().max(1)), pose_names().len().max(1))),
         STEP => Some((Some(STEP_AT.load(Ordering::Relaxed) % STEPS.len()), STEPS.len())),
+        ATTACH => Some((Some(ATT_PICK.lock().unwrap().0 % TARGETS.len()), TARGETS.len())),
+        BONE => Some((Some(ATT_PICK.lock().unwrap().1 % BONES.len()), BONES.len())),
+        ARRANGE => Some((Some(SHAPE_AT.load(Ordering::Relaxed) % SHAPES.len()), SHAPES.len())),
+        FACE => Some((Some(FACE_AT.load(Ordering::Relaxed) % FACE_TARGETS.len()), FACE_TARGETS.len())),
+        SELECT_TYPE | MARK_TYPE => Some((Some(KIND_AT.load(Ordering::Relaxed) % KINDS.len()), KINDS.len())),
         _ => None,
     }
 }
@@ -803,9 +2016,20 @@ pub fn slide(i: usize, fwd: bool) -> Option<String> {
         STEP => {
             STEP_AT.store(bump(STEP_AT.load(Ordering::Relaxed), STEPS.len()), Ordering::Relaxed);
         }
+        ARRANGE => SHAPE_AT.store(bump(SHAPE_AT.load(Ordering::Relaxed), SHAPES.len()), Ordering::Relaxed),
+        FACE => FACE_AT.store(bump(FACE_AT.load(Ordering::Relaxed), FACE_TARGETS.len()), Ordering::Relaxed),
+        SELECT_TYPE | MARK_TYPE => KIND_AT.store(bump(KIND_AT.load(Ordering::Relaxed), KINDS.len()), Ordering::Relaxed),
         SELECT => {
             drop(p);
             return Some(select_by(d));
+        }
+        ATTACH | BONE => {
+            let mut a = ATT_PICK.lock().unwrap();
+            if i == ATTACH {
+                a.0 = bump(a.0, TARGETS.len());
+            } else {
+                a.1 = bump(a.1, BONES.len());
+            }
         }
         _ => return None,
     }
@@ -842,6 +2066,25 @@ pub fn activate(g: &Game, i: usize) -> String {
         SAVE => save("quick"),
         LOAD => load(g, "quick"),
         CLEAR => clear(g),
+        ATTACH | BONE => {
+            let (t, b) = *ATT_PICK.lock().unwrap();
+            attach_selected(g, ["prev", "near", "me"][t % TARGETS.len()], BONES[b % BONES.len()])
+        }
+        DETACH => detach(g),
+        MARK => mark(None),
+        GROUP => {
+            GROUP_MOVE.fetch_xor(true, Ordering::Relaxed);
+            label(GROUP)
+        }
+        UNMARK => mark_all(false),
+        EXPORT => export_xml(g, "quick"),
+        IMPORT => import_xml(g, "quick"),
+        DUPLICATE => duplicate(g, 1, None),
+        ARRANGE => arrange(g, SHAPES[SHAPE_AT.load(Ordering::Relaxed) % SHAPES.len()], None, false),
+        FACE => face(g, FACE_TARGETS[FACE_AT.load(Ordering::Relaxed) % FACE_TARGETS.len()], group_active()),
+        UNDO => undo(g),
+        SELECT_TYPE => select_kind(kind_pick(), 1),
+        MARK_TYPE => mark_kind(kind_pick(), None),
         _ => String::new(),
     }
 }
@@ -852,6 +2095,13 @@ pub fn activate(g: &Game, i: usize) -> String {
 /// | list | select <n> | select next|prev|near | move dx dy dz | to x y z | rot deg [pitch|roll]
 /// | step <0..2> | ground | freeze [on|off] | collision on|off | delete | act <name> | scene <name>
 /// | pose <name> | stop | cam | moving on|off | save <name> | load <name> | clear
+/// | attach <n|prev|near|me> [bone] | detach | offset x y z [pitch roll yaw]
+/// | mark [<n>|all|none] | group | group move dx dy dz | group rot deg | group on|off
+/// | export <name> | import <name>  (Menyoo SpoonerPlacements XML)
+/// | undo | dup [count] [gap] | arrange line|circle|out [size] [ground] | face <cam|me|prev|centre|n>
+/// | group face <cam|me|prev|centre|n>
+/// | director5: select <ped|prop|veh> | select next|prev <ped|prop|veh> | mark <ped|prop|veh> [on|off]
+/// | list <ped|prop|veh>
 pub fn devcmd(g: &Game, w: &[&str]) -> String {
     let num = |s: &str| s.parse::<f32>().ok();
     let onoff = |s: Option<&&str>| s.map(|s| matches!(*s, "on" | "1" | "true"));
@@ -867,9 +2117,25 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
                 None => format!("no {} {name}", kind.word()),
             }
         }
+        ["list", k] if Kind::parse(k).is_some() => {
+            let kind = Kind::parse(k).unwrap_or(Kind::Prop);
+            let s = STATE.lock().unwrap();
+            let v: Vec<String> = (0..s.items.len()).filter(|&i| s.items[i].kind == kind).map(|i| describe(&s.items, i)).collect();
+            if v.is_empty() { format!("no {} placed", kind.word()) } else { v.join(" | ") }
+        }
+        ["select", k] if Kind::parse(k).is_some() => select_kind(Kind::parse(k).unwrap_or(Kind::Prop), 1),
+        ["select", d @ ("next" | "prev"), k] => match Kind::parse(k) {
+            Some(kind) => select_kind(kind, if *d == "prev" { -1 } else { 1 }),
+            None => "dir select next|prev ped|prop|veh".into(),
+        },
+        ["mark", k, rest @ ..] if Kind::parse(k).is_some() => match rest {
+            [] => mark_kind(Kind::parse(k).unwrap_or(Kind::Prop), None),
+            [o @ ("on" | "off")] => mark_kind(Kind::parse(k).unwrap_or(Kind::Prop), Some(*o == "on")),
+            _ => "dir mark ped|prop|veh [on|off]".into(),
+        },
         ["list"] => {
             let s = STATE.lock().unwrap();
-            s.items.iter().enumerate().map(|(k, i)| describe(k, i)).collect::<Vec<_>>().join(" | ")
+            s.items.iter().enumerate().map(|(k, _)| describe(&s.items, k)).collect::<Vec<_>>().join(" | ")
         }
         ["select", "next"] => select_by(1),
         ["select", "prev"] => select_by(-1),
@@ -880,7 +2146,14 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
             _ => "bad numbers".into(),
         },
         ["to", x, y, z] => match (num(x), num(y), num(z)) {
-            (Some(x), Some(y), Some(z)) => place_at(g, [x, y, z], selected().map_or([0.0; 3], |i| i.rot)),
+            (Some(x), Some(y), Some(z)) => {
+                if let Ok(it) = selected()
+                    && it.att.is_none()
+                {
+                    remember("place", &[it.ent]);
+                }
+                place_at(g, [x, y, z], selected().map_or([0.0; 3], |i| i.rot))
+            }
             _ => "bad numbers".into(),
         },
         ["rot", d] => num(d).map_or("bad degrees".into(), |d| rotate(g, 2, d)),
@@ -905,17 +2178,72 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
         }
         ["save", n] => save(n),
         ["load", n] => load(g, n),
+        ["export", n] => export_xml(g, n),
+        ["import", n] => import_xml(g, n),
         ["clear"] => clear(g),
-        _ => "dir: spawn ped|prop|veh, list, select, move, to, rot, step, ground, freeze, collision, delete, act, scene, pose, stop, cam, moving, save, load, clear".into(),
+        ["attach", t] => attach_selected(g, t, ""),
+        ["attach", t, bone] => attach_selected(g, t, bone),
+        ["detach"] => detach(g),
+        ["offset", x, y, z, rest @ ..] => match ([num(x), num(y), num(z)], rest) {
+            ([Some(x), Some(y), Some(z)], []) => set_offset(g, [x, y, z], None),
+            ([Some(x), Some(y), Some(z)], [p, r, w]) => match (num(p), num(r), num(w)) {
+                (Some(p), Some(r), Some(w)) => set_offset(g, [x, y, z], Some([p, r, w])),
+                _ => "bad numbers".into(),
+            },
+            _ => "dir offset x y z [pitch roll yaw]".into(),
+        },
+        ["mark"] => mark(None),
+        ["mark", "all"] => mark_all(true),
+        ["mark", "none"] | ["unmark", "all"] => mark_all(false),
+        ["mark", n] => n.parse().map_or("bad index".into(), |n| mark(Some(n))),
+        ["group"] => {
+            let s = STATE.lock().unwrap();
+            let v: Vec<String> = (0..s.items.len()).filter(|&k| s.items[k].marked).map(|k| describe(&s.items, k)).collect();
+            if v.is_empty() { "nothing marked".into() } else { v.join(" | ") }
+        }
+        ["group", "move", x, y, z] => match (num(x), num(y), num(z)) {
+            (Some(x), Some(y), Some(z)) => group_move(g, [x, y, z]),
+            _ => "bad numbers".into(),
+        },
+        ["group", "rot", d] => num(d).map_or("bad degrees".into(), |d| group_rot(g, d)),
+        ["undo"] => undo(g),
+        ["dup" | "duplicate", rest @ ..] => match rest {
+            [] => duplicate(g, 1, None),
+            [n] => n.parse().map_or("dir dup [count] [gap]".into(), |n| duplicate(g, n, None)),
+            [n, gap] => match (n.parse(), num(gap)) {
+                (Ok(n), Some(gap)) => duplicate(g, n, Some(gap)),
+                _ => "dir dup [count] [gap]".into(),
+            },
+            _ => "dir dup [count] [gap]".into(),
+        },
+        ["arrange", shape, rest @ ..] => {
+            let shape = match *shape {
+                "line" => Shape::Line,
+                "circle" | "ring" | "in" => Shape::Circle,
+                "out" => Shape::Out,
+                _ => return "dir arrange line|circle|out [size] [ground]".into(),
+            };
+            let ground = rest.contains(&"ground");
+            let size = rest.iter().find_map(|s| num(s));
+            arrange(g, shape, size, ground)
+        }
+        ["face", t] => face(g, t, false),
+        ["group", "face", t] => face(g, t, true),
+        ["group", o @ ("on" | "off")] => {
+            GROUP_MOVE.store(*o == "on", Ordering::Relaxed);
+            label(GROUP)
+        }
+        _ => "dir: spawn ped|prop|veh, list, select, move, to, rot, step, ground, freeze, collision, delete, act, scene, pose, stop, cam, moving, save, load, export, import, clear, attach, detach, offset, mark, group, undo, dup, arrange, face".into(),
     }
 }
 
-/// Runs before bodyscale::devcmd: takes devcmd.txt, runs `dir ...` lines here and hands every
-/// other line, in order, to bodyscale::devcmd (appended to a fresh devcmd.txt one at a time).
+/// Runs before bodyscale::devcmd: takes devcmd.txt, runs `dir ...` lines (and `tp x y z`, gaps4:
+/// teleports::to_coords, with your car) here and hands every other line, in order, to
+/// bodyscale::devcmd (appended to a fresh devcmd.txt one at a time).
 pub fn devcmd_file(g: &Game) {
     let Some(path) = crate::log::beside("devcmd.txt") else { return };
     let Ok(text) = std::fs::read_to_string(&path) else { return };
-    if !text.lines().any(|l| l.trim_start().starts_with("dir ")) {
+    if !text.lines().any(|l| l.trim_start().starts_with("dir ") || l.trim_start().starts_with("tp ")) {
         return;
     }
     let work = path.with_extension("director");
@@ -929,6 +2257,9 @@ pub fn devcmd_file(g: &Game) {
             let w: Vec<&str> = rest.split_whitespace().collect();
             let out = devcmd(g, &w);
             log!("devcmd: {line} -> {out}");
+        } else if line.starts_with("tp ") {
+            let out = crate::teleports::to_coords(g, line);
+            log!("devcmd: {line} -> {out}");
         } else {
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
@@ -936,5 +2267,335 @@ pub fn devcmd_file(g: &Game) {
             }
             crate::bodyscale::devcmd(g);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3)
+    }
+
+    #[test]
+    fn group_centre_and_turn() {
+        assert_eq!(centre(&[]), None);
+        let c = centre(&[[0.0, 0.0, 0.0], [2.0, 0.0, 4.0], [1.0, 3.0, 2.0]]).unwrap();
+        assert!(close(c, [1.0, 1.0, 2.0]));
+        // 90 degrees counter-clockwise about (1, 1): (2, 1) -> (1, 2), height kept
+        assert!(close(rotate_about([2.0, 1.0, 7.0], [1.0, 1.0, 0.0], 90.0), [1.0, 2.0, 7.0]));
+        assert!(close(rotate_about([2.0, 1.0, 0.0], [1.0, 1.0, 0.0], -90.0), [1.0, 0.0, 0.0]));
+        // a full turn and the centre itself stay put; turning keeps the centre of the group
+        assert!(close(rotate_about([5.0, -3.0, 1.0], [1.0, 1.0, 0.0], 360.0), [5.0, -3.0, 1.0]));
+        assert!(close(rotate_about(c, c, 37.0), c));
+        let pts = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 2.0, 1.0]];
+        let c = centre(&pts).unwrap();
+        let turned: Vec<[f32; 3]> = pts.iter().map(|&p| rotate_about(p, c, 123.0)).collect();
+        assert!(close(centre(&turned).unwrap(), c));
+        // matches the game's heading: forward (-sin, cos) of yaw y turned by d is forward of y + d
+        let fwd = |y: f32| [-y.to_radians().sin(), y.to_radians().cos(), 0.0];
+        assert!(close(rotate_about(fwd(30.0), [0.0; 3], 45.0), fwd(75.0)));
+        assert_eq!(wrap_deg(190.0), -170.0);
+        assert_eq!(wrap_deg(-190.0), 170.0);
+        assert_eq!(wrap_deg(180.0), 180.0);
+    }
+
+    #[test]
+    fn bones_and_cycles() {
+        assert_eq!(parse_bone(""), Some(BoneRef::Root));
+        assert_eq!(parse_bone("-"), Some(BoneRef::Root));
+        assert_eq!(parse_bone("=12"), Some(BoneRef::Index(12)));
+        assert_eq!(parse_bone("=-1"), None);
+        assert_eq!(parse_bone(&format!("={MAX_BONE_INDEX}")), Some(BoneRef::Index(MAX_BONE_INDEX)));
+        assert_eq!(parse_bone(&format!("={}", MAX_BONE_INDEX + 1)), None, "out of range: refused");
+        assert_eq!(parse_bone("=99999"), None);
+        assert_eq!(parse_bone("0x3082960E"), Some(BoneRef::Id(0x3082_960E)));
+        assert_eq!(parse_bone("57005"), Some(BoneRef::Id(57005)));
+        assert_eq!(parse_bone("MH_L_Butt"), Some(BoneRef::Id(0x3082_960E)));
+        assert_eq!(parse_bone("bad bone"), None);
+        // 2 hangs on 1, 3 on 2
+        let links = [(2, 1), (3, 2)];
+        assert!(makes_cycle(1, 3, &links));
+        assert!(makes_cycle(1, 1, &links));
+        assert!(!makes_cycle(4, 3, &links));
+        assert!(!makes_cycle(3, 1, &links));
+    }
+
+    fn sample() -> (Vec<Rec>, Vec<AttRec>) {
+        let recs = vec![
+            Rec { kind: Kind::Ped, hash: 0x1234_5678_9abc_def0, variant: 3, pos: [100.25, -2000.5, 30.125], rot: [0.0, 0.0, -45.5], frozen: false, collision: true, task: "pose:t-pose".into(), name: "Some Person".into() },
+            Rec { kind: Kind::Prop, hash: 0xdead_beef, variant: 0, pos: [1.0, 2.0, 3.0], rot: [10.0, -20.0, 90.0], frozen: true, collision: false, task: String::new(), name: "prop_chair_01a".into() },
+            Rec { kind: Kind::Vehicle, hash: 0x0bad_f00d, variant: 0, pos: [-5.5, 6.5, 7.0], rot: [0.0, 0.0, 179.9], frozen: false, collision: true, task: String::new(), name: "0000000000badf00".into() },
+        ];
+        let atts = vec![
+            AttRec { child: 2, parent: Some(1), bone: "SKEL_R_Hand".into(), off: [0.1, -0.025, 0.3], rot: [0.0, 90.0, -15.5] },
+            AttRec { child: 1, parent: Some(3), bone: String::new(), off: [0.0, 0.0, 1.2], rot: [0.0; 3] },
+            AttRec { child: 3, parent: None, bone: "=4".into(), off: [0.0, 1.0, 0.0], rot: [0.0, 0.0, 180.0] },
+        ];
+        (recs, atts)
+    }
+
+    #[test]
+    fn scene_file_round_trip() {
+        let (recs, atts) = sample();
+        let text = format_scene(&recs, &atts);
+        let (r2, a2, bad) = parse_scene(&text);
+        assert_eq!(bad, 0);
+        assert_eq!(r2.len(), recs.len());
+        for (a, b) in recs.iter().zip(&r2) {
+            assert_eq!((a.kind, a.hash, a.variant, a.frozen, a.collision, &a.task, &a.name), (b.kind, b.hash, b.variant, b.frozen, b.collision, &b.task, &b.name));
+            assert!(close(a.pos, b.pos) && a.rot.iter().zip(b.rot).all(|(x, y)| (x - y).abs() < 0.05));
+        }
+        assert_eq!(a2.len(), atts.len());
+        for (a, b) in atts.iter().zip(&a2) {
+            assert_eq!((a.child, a.parent, &a.bone), (b.child, b.parent, &b.bone));
+            assert!(close(a.off, b.off) && a.rot.iter().zip(b.rot).all(|(x, y)| (x - y).abs() < 0.05));
+        }
+        // the same text again
+        assert_eq!(format_scene(&r2, &a2), text);
+    }
+
+    #[test]
+    fn old_scene_files_still_load() {
+        // written by the first Director (commit 030c32c): no attach lines, one header line
+        let old = "# worldsmith director scene: kind hash variant x y z pitch roll yaw frozen collision task name\n\
+                   ped 00000000a1b2c3d4 0 10.000 20.000 30.000 0.0 0.0 90.0 0 1 act:smoke Some Name\n\
+                   prop 00000000deadbeef 0 1.000 2.000 3.000 0.0 0.0 0.0 1 0 - prop_chair_01a\n";
+        let (recs, atts, bad) = parse_scene(old);
+        assert_eq!((recs.len(), atts.len(), bad), (2, 0, 0));
+        assert_eq!(recs[0].name, "Some Name");
+        assert_eq!(recs[0].task, "act:smoke");
+        assert!(recs[1].frozen && !recs[1].collision && recs[1].task.is_empty());
+        // broken attach lines count as bad, the items still load
+        let (recs, atts, bad) = parse_scene(&format!("{old}attach 1 1 - 0 0 0 0 0 0\nattach 0 me - 0 0 0 0 0 0\nattach 2 me -\n"));
+        assert_eq!((recs.len(), atts.len(), bad), (2, 0, 3));
+    }
+
+    #[test]
+    fn menyoo_import_maps_models_and_attachments() {
+        let xml = "<SpoonerPlacements>            <Placement><ModelHash>0x10</ModelHash><Type>3</Type><HashName>table</HashName><InitialHandle>7</InitialHandle><FrozenPos>true</FrozenPos>              <PositionRotation><X>1</X><Y>2</Y><Z>3</Z><Yaw>90</Yaw></PositionRotation></Placement>            <Placement><ModelHash>0x99</ModelHash><Type>3</Type><HashName>unknown</HashName><InitialHandle>8</InitialHandle>              <PositionRotation><X>0</X></PositionRotation></Placement>            <Placement><Type>3</Type><HashName>cup</HashName><InitialHandle>9</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>7</AttachedTo><BoneIndex>0</BoneIndex><Z>0.8</Z></Attachment></Placement>            <Placement><Type>3</Type><HashName>cup</HashName><InitialHandle>10</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>8</AttachedTo><BoneIndex>3</BoneIndex></Attachment></Placement>            <Placement><Type>1</Type><HashName>guy</HashName><InitialHandle>11</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>PLAYER</AttachedTo><BoneIndex>5</BoneIndex><BoneName>SKEL_Head</BoneName></Attachment></Placement>            <Placement><Type>2</Type><HashName>cup</HashName><InitialHandle>12</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>9</AttachedTo><BoneIndex>2</BoneIndex></Attachment></Placement>            </SpoonerPlacements>";
+        let im = director_xml::read_placements(xml).unwrap();
+        assert_eq!(im.placements.len(), 6);
+        let props = director_xml::Catalog::new(vec![("table".into(), 0x1000), ("cup".into(), 0x2000)]);
+        let peds = director_xml::Catalog::new(vec![("guy".into(), 0x3000)]);
+        let vehs = director_xml::Catalog::new(vec![("cup".into(), 0x4000)]);
+        let mut resolve = |k: Kind, n: &str, h: Option<u64>| match k {
+            Kind::Ped => peds.resolve(n, h),
+            Kind::Prop => props.resolve(n, h),
+            Kind::Vehicle => vehs.resolve(n, h),
+        };
+        let (recs, atts, skipped) = import_recs(&im, &mut resolve);
+        // the unknown prop is skipped, and so is the attachment to it (the cup stays, free)
+        assert_eq!(skipped, 2);
+        assert_eq!(recs.iter().map(|r| (r.kind, r.hash, r.name.as_str())).collect::<Vec<_>>(), [(Kind::Prop, 0x1000, "table"), (Kind::Prop, 0x2000, "cup"), (Kind::Prop, 0x2000, "cup"), (Kind::Ped, 0x3000, "guy"), (Kind::Vehicle, 0x4000, "cup")]);
+        assert!(recs[0].frozen && recs[0].rot == [0.0, 0.0, 90.0] && recs[0].pos == [1.0, 2.0, 3.0]);
+        assert_eq!(atts, [
+            AttRec { child: 2, parent: Some(1), bone: String::new(), off: [0.0, 0.0, 0.8], rot: [0.0; 3] },
+            AttRec { child: 4, parent: None, bone: "SKEL_Head".into(), off: [0.0; 3], rot: [0.0; 3] },
+            // BoneIndex 2 with no BoneName: a V index, so the root
+            AttRec { child: 5, parent: Some(2), bone: String::new(), off: [0.0; 3], rot: [0.0; 3] },
+        ]);
+        // what import hands to the scene file format reads back the same
+        let (r2, a2, bad) = parse_scene(&format_scene(&recs, &atts));
+        assert_eq!((r2.len(), a2, bad), (5, atts.clone(), 0));
+        assert!(atts.iter().all(|a| parse_bone(&a.bone).is_some()));
+    }
+
+    #[test]
+    fn unload_lets_go_of_items_on_the_player() {
+        let item = |ent: u64, collision: bool, parent: Option<Parent>| Item {
+            kind: Kind::Prop,
+            name: String::new(),
+            hash: 0,
+            ent,
+            variant: 0,
+            rot: [0.0; 3],
+            frozen: false,
+            collision,
+            task: String::new(),
+            att: parent.map(|parent| Attach { parent, bone: String::new(), off: [0.0; 3], rot: [0.0; 3] }),
+            marked: false,
+        };
+        let items = [item(1, true, None), item(2, false, Some(Parent::Me)), item(3, true, Some(Parent::Ent(1))), item(4, true, Some(Parent::Me))];
+        assert_eq!(on_player(&items), [(2, false), (4, true)]);
+        // Reset everything: those two are free, the item on item 1 stays attached, nothing is removed
+        let mut items = items;
+        forget_player_attach(&mut items);
+        assert_eq!(items.len(), 4);
+        assert!(on_player(&items).is_empty());
+        assert_eq!(items.iter().map(|i| i.att.as_ref().map(|a| a.parent)).collect::<Vec<_>>(), [None, None, Some(Parent::Ent(1)), None]);
+    }
+
+    #[test]
+    fn face_and_duplicate_math() {
+        let fwd = |y: f32| [-y.to_radians().sin(), y.to_radians().cos(), 0.0];
+        // yaw_to is the heading whose forward points at the target
+        for y in [0.0f32, 30.0, 90.0, -135.0, 179.0] {
+            let t = fwd(y);
+            let got = yaw_to([0.0; 3], [t[0] * 5.0, t[1] * 5.0, 3.0]).unwrap();
+            assert!((wrap_deg(got - y)).abs() < 1e-3, "{y} -> {got}");
+        }
+        assert_eq!(yaw_to([1.0, 1.0, 0.0], [1.0, 1.0, 9.0]), None, "straight above: no heading");
+        // copies go to the right: facing north (0) that is east (+x), facing west (90) north
+        assert!(close(dup_offset(0.0, 1, 1.0), [1.0, 0.0, 0.0]));
+        assert!(close(dup_offset(90.0, 2, 1.5), [0.0, 3.0, 0.0]));
+        // right is forward turned 90 degrees clockwise
+        assert!(close(dup_offset(37.0, 1, 1.0), fwd(37.0 - 90.0)));
+    }
+
+    fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+    }
+
+    #[test]
+    fn arrange_line() {
+        // three items scattered about (10, 0), heading 0: the line runs west -> east across it
+        let pts = [[12.0, 1.0, 5.0], [8.0, -1.0, 6.0], [10.0, 3.0, 7.0]];
+        let c = centre(&pts).unwrap();
+        let out = layout(Shape::Line, &pts, 0.0, None);
+        assert_eq!(out.len(), 3);
+        // ordered by where they were along the line: #2 west, #3 middle, #1 east; heights kept
+        assert!(close(out[1].0, [c[0] - 1.0, c[1], 6.0]));
+        assert!(close(out[2].0, [c[0], c[1], 7.0]));
+        assert!(close(out[0].0, [c[0] + 1.0, c[1], 5.0]));
+        assert!(out.iter().all(|o| o.1 == 0.0));
+        // custom gap, turned heading: neighbours 2 m apart, centre kept, all face the heading
+        let out = layout(Shape::Line, &pts, 90.0, Some(2.0));
+        let mut ps: Vec<[f32; 3]> = out.iter().map(|o| o.0).collect();
+        assert!(close([centre(&ps).unwrap()[0], centre(&ps).unwrap()[1], 0.0], [c[0], c[1], 0.0]));
+        ps.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        assert!((dist(ps[0], ps[1]) - 2.0).abs() < 1e-3 && (dist(ps[1], ps[2]) - 2.0).abs() < 1e-3);
+        assert!(ps.iter().all(|p| (p[0] - c[0]).abs() < 1e-3), "heading 90: the line runs north-south");
+        assert!(out.iter().all(|o| o.1 == 90.0));
+        assert!(layout(Shape::Line, &[], 0.0, None).is_empty());
+    }
+
+    #[test]
+    fn arrange_circle() {
+        let pts: Vec<[f32; 3]> = (0..6).map(|i| [i as f32 * 0.3, (i * i) as f32 * 0.2, i as f32]).collect();
+        let c = centre(&pts).unwrap();
+        for shape in [Shape::Circle, Shape::Out] {
+            let out = layout(shape, &pts, 20.0, Some(3.0));
+            for (k, (p, yaw)) in out.iter().enumerate() {
+                assert!((dist(*p, c) - 3.0).abs() < 1e-3, "on the ring");
+                assert_eq!(p[2], pts[k][2], "height kept");
+                let to_c = wrap_deg(yaw_to(*p, c).unwrap());
+                let want = if shape == Shape::Circle { to_c } else { wrap_deg(to_c + 180.0) };
+                assert!(wrap_deg(yaw - want).abs() < 1e-2, "{shape:?} faces {want}, got {yaw}");
+            }
+            // evenly spaced: 6 on a ring of 3 m are 3 m apart (hexagon)
+            let mut by_angle: Vec<f32> = out.iter().map(|o| yaw_to(c, o.0).unwrap().rem_euclid(360.0)).collect();
+            by_angle.sort_by(f32::total_cmp);
+            for w in by_angle.windows(2) {
+                assert!((w[1] - w[0] - 60.0).abs() < 1e-2);
+            }
+        }
+        // default radius grows with the count, never under 1.5 m
+        assert_eq!(ring_radius(2), 1.5);
+        assert!(ring_radius(30) > 5.0);
+        let out = layout(Shape::Circle, &pts[..2], 0.0, None);
+        assert!((dist(out[0].0, centre(&pts[..2]).unwrap()) - 1.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn arrange_keeps_ring_order() {
+        // four items already around a centre: each goes to the slot nearest it (no one crosses)
+        let fwd = |y: f32, r: f32| [-y.to_radians().sin() * r, y.to_radians().cos() * r, 0.0];
+        let pts = [fwd(100.0, 2.0), fwd(5.0, 2.0), fwd(-80.0, 2.0), fwd(190.0, 2.0)];
+        let c = centre(&pts).unwrap();
+        let out = layout(Shape::Circle, &pts, 0.0, Some(2.0));
+        let slot = |p: [f32; 3]| wrap_deg(yaw_to(c, p).unwrap()).round();
+        assert_eq!(out.iter().map(|o| slot(o.0)).collect::<Vec<_>>(), [90.0, 0.0, -90.0, 180.0]);
+    }
+
+    #[test]
+    fn undo_stack_steps_merge_and_forget() {
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let snap = |ent: u64, x: f32| Snap { ent, pos: [x, 0.0, 0.0], rot: [0.0; 3], att: None };
+        let mut u = UndoStack { v: Vec::new() };
+        u.push("move", Vec::new(), t0, false);
+        assert!(u.v.is_empty(), "nothing recorded: no step");
+        // devcmd moves are a step each, even quickly one after another
+        u.push("move", vec![snap(1, 0.0)], t0, false);
+        u.push("move", vec![snap(1, 1.0)], ms(10), false);
+        assert_eq!(u.v.len(), 2);
+        // move mode: a held key folds into one step that keeps the first position
+        u.push("move", vec![snap(1, 2.0)], ms(20), true);
+        u.push("move", vec![snap(1, 2.1)], ms(100), true);
+        u.push("move", vec![snap(1, 2.2)], ms(900), true);
+        u.push("move", vec![snap(1, 2.3)], ms(1800), true);
+        assert_eq!(u.v.len(), 3);
+        assert_eq!(u.v[2].snaps[0].pos[0], 2.0);
+        // a pause, another item or another kind of step starts a new one
+        u.push("move", vec![snap(1, 3.0)], ms(3000), true);
+        u.push("move", vec![snap(2, 0.0)], ms(3010), true);
+        u.push("turn", vec![snap(2, 0.0)], ms(3020), true);
+        assert_eq!(u.v.len(), 6);
+        // deleting item 2 drops it from every step; steps left empty go
+        u.push("group move", vec![snap(1, 4.0), snap(2, 4.0)], ms(4000), false);
+        u.forget(2);
+        assert_eq!(u.v.len(), 5);
+        assert_eq!(u.v[4].snaps, vec![snap(1, 4.0)]);
+        assert_eq!(u.pop().unwrap().what, "group move");
+        assert_eq!(u.pop().unwrap().snaps[0].pos[0], 3.0);
+        // capped: the oldest steps fall off
+        for k in 0..(UNDO_MAX + 5) {
+            u.push("turn", vec![snap(9, k as f32)], ms(10_000), false);
+        }
+        assert_eq!(u.v.len(), UNDO_MAX);
+        assert_eq!(u.v[0].snaps[0].pos[0], 5.0);
+        assert_eq!(u.v.last().unwrap().snaps[0].pos[0], (UNDO_MAX + 4) as f32);
+    }
+
+    #[test]
+    fn menu_ids_are_unique_and_in_range() {
+        let mut v = ITEMS.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        assert_eq!(v.len(), END - BASE);
+        assert!(v.iter().all(|&i| (BASE..END).contains(&i)));
+    }
+
+    #[test]
+    fn director5_next_of_kind() {
+        use Kind::{Ped as P, Prop as O, Vehicle as V};
+        let k = [P, O, P, V, O, P];
+        // forward from #1 (index 0): the next person is index 2, then 5, then wraps to 0
+        assert_eq!(next_of_kind(&k, 0, P, 1), Some(2));
+        assert_eq!(next_of_kind(&k, 2, P, 1), Some(5));
+        assert_eq!(next_of_kind(&k, 5, P, 1), Some(0));
+        // backward
+        assert_eq!(next_of_kind(&k, 0, P, -1), Some(5));
+        assert_eq!(next_of_kind(&k, 5, O, -1), Some(4));
+        assert_eq!(next_of_kind(&k, 1, O, -1), Some(4));
+        // a lone match is found from anywhere and stays selected from itself
+        assert_eq!(next_of_kind(&k, 0, V, 1), Some(3));
+        assert_eq!(next_of_kind(&k, 3, V, 1), Some(3));
+        assert_eq!(next_of_kind(&k, 3, V, -1), Some(3));
+        // none of that kind, nothing placed, a stale selection past the end
+        assert_eq!(next_of_kind(&[P, O], 0, V, 1), None);
+        assert_eq!(next_of_kind(&[], 0, P, 1), None);
+        assert_eq!(next_of_kind(&k, 99, P, 1), Some(0));
+        // a zero step still moves forward
+        assert_eq!(next_of_kind(&k, 0, P, 0), Some(2));
+    }
+
+    #[test]
+    fn director5_mark_by_kind_toggles() {
+        use Kind::{Ped as P, Prop as O, Vehicle as V};
+        assert_eq!(kind_mark_target(&[(P, false), (O, true), (P, true)], P), Some(true));
+        assert_eq!(kind_mark_target(&[(P, true), (O, false), (P, true)], P), Some(false));
+        assert_eq!(kind_mark_target(&[(P, true), (O, false)], O), Some(true));
+        assert_eq!(kind_mark_target(&[(P, true)], V), None);
+        assert_eq!(kind_mark_target(&[], P), None);
+        // the rows cycle people, props, vehicles; the ids are new and inside Director's range
+        assert_eq!(KINDS, [P, O, V]);
+        assert!(ITEMS.contains(&SELECT_TYPE) && ITEMS.contains(&MARK_TYPE));
+        for (i, a) in ITEMS.iter().enumerate() {
+            assert!((BASE..END).contains(a) && !ITEMS[..i].contains(a), "{a}");
+        }
+        assert_eq!(ITEMS.len(), END - BASE);
     }
 }

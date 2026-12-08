@@ -263,7 +263,7 @@ pub fn wear_hash(g: &Game, ped: [u64; 2], o: u32) -> bool {
     o != 0 && put_on(g, ped, REQUEST_OUTFIT_FROM_PED, 0, move |t| vec![ped[0], ped[1], u64::from(o), 0, u64::from(t)])
 }
 
-fn entity_of(g: &Game, h: [u64; 2]) -> Option<u64> {
+pub(crate) fn entity_of(g: &Game, h: [u64; 2]) -> Option<u64> {
     let me = crate::game::player_ped(g).ok()?;
     let near = crate::people::peds_near(g, me, crate::game::world_position(me)?, 100.0);
     let base = g.base;
@@ -399,6 +399,11 @@ pub fn worn_dump(g: &Game, me: bool) -> String {
 /// How many pieces the ped wears (0: an invisible body, which body sizes leaves alone).
 pub fn worn_count(g: &Game, e: u64) -> usize {
     worn(g, e, true).len()
+}
+
+/// pedtest: how many clothing pieces (body parts left out) the ped wears, as undress counts them.
+pub(crate) fn garment_count(g: &Game, e: u64) -> usize {
+    garments(g, e).len()
 }
 
 /// Body sizes > "Restore all worn pieces": puts back every piece the player wore before the

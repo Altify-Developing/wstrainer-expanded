@@ -1,10 +1,11 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
-//! Weapons > Combat: aimbot, triggerbot, one-shot kill, rapid fire, no camera shake,
+//! Weapons > Combat: aimbot, triggerbot, one-shot kill, damage multiplier, rapid fire, no camera shake,
 //! gravity / delete / force / teleport guns. Single player only. The per-frame work runs
 //! on the script thread (`frame`, called from scriptthread.rs); the worker tick keeps a copy
 //! of the Game and polls mods\worldsmith\combatcmd.txt in dev mode. See mod-src/COMBAT.md.
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::scriptthread::{PLAYER_PED_ID, handle_of, native, to_v3, v3};
 use std::sync::Mutex;
@@ -48,9 +49,11 @@ const SET_ENTITY_VELOCITY: u64 = 0x9169_2E90_E366_4484;
 const SET_ENTITY_HEALTH: u64 = 0x7420_54EA_53D8_9812;
 const APPLY_FORCE_TO_ENTITY: u64 = 0xCCC0_F63B_0EA1_70A2;
 const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xF7D1_A791_23E6_3D77;
-const DELETE_ENTITY: u64 = 0xAE3C_BE5B_F394_C9C9; // as director.rs
+const DELETE_ENTITY: u64 = 0x42E6_5B68_B32C_7387; // ENTITY::DELETE_ENTITY, 1 cell (natives-gta6-merged.json)
 const DELETE_PED: u64 = 0x066C_9A3A_33F1_0EBF; // as people.rs
 const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
+const IS_ENTITY_A_MISSION_ENTITY: u64 = 0xB24B_442E_EC7E_6F09; // as world.rs, 2 cells
+const IS_PED_A_PLAYER: u64 = 0x7393_4974_EDAC_B3CB; // as world.rs
 const IS_ENTITY_A_PED: u64 = 0xD225_B15A_307E_896E;
 const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;
 const IS_PED_HUMAN: u64 = 0x566D_8862_467F_F9E2; // as people.rs / scene.rs
@@ -86,7 +89,9 @@ pub const GRAVITY: usize = BASE + 10;
 pub const DELETE: usize = BASE + 11;
 pub const FORCE: usize = BASE + 12;
 pub const TELEPORT: usize = BASE + 13;
-pub const END: usize = BASE + 14;
+/// Weapon damage multiplier (a slider, listed in Weapons, not in IDS: its index is saved apart).
+pub const DAMAGE: usize = BASE + 14;
+pub const END: usize = BASE + 15;
 pub const IDS: [usize; 14] = [AIMBOT, BONE, TARGET, COPS, FOV, SMOOTH, TRIGGER, ONE_SHOT, RAPID, NO_RECOIL, GRAVITY, DELETE, FORCE, TELEPORT];
 
 const SWITCHES: [(usize, &str); 10] = [
@@ -104,7 +109,12 @@ const SWITCHES: [(usize, &str); 10] = [
 const TARGETS: [&str; 2] = ["hostiles only", "all people"];
 const FOVS: [f32; 5] = [5.0, 10.0, 20.0, 45.0, 90.0];
 const SMOOTHS: [f32; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
+/// Weapon damage multiplier steps; index 0 is the game's (1.0). One-shot kill (100x) overrides it.
+const DAMAGES: [(f32, &str); 6] = [(1.0, ""), (1.5, "1.5x"), (2.0, "2x"), (3.0, "3x"), (5.0, "5x"), (10.0, "10x")];
+const ONE_SHOT_DAMAGE: f32 = 100.0;
 const RANGE_M: f32 = 120.0;
+/// Teleport gun: frames to wait for this shot's impact before giving up.
+const TP_WAIT: u32 = 30;
 
 /// Switch bits (bit = row - BASE).
 static ON: AtomicU32 = AtomicU32::new(0);
@@ -112,6 +122,7 @@ static BONE_I: AtomicUsize = AtomicUsize::new(0);
 static TARGET_I: AtomicUsize = AtomicUsize::new(0);
 static FOV_I: AtomicUsize = AtomicUsize::new(2);
 static SMOOTH_I: AtomicUsize = AtomicUsize::new(1);
+static DAMAGE_I: AtomicUsize = AtomicUsize::new(0);
 static GAME: Mutex<Option<Game>> = Mutex::new(None);
 
 struct State {
@@ -120,9 +131,16 @@ struct State {
     held: Option<([u64; 2], f32)>,
     was_shooting: bool,
     rapid_frame: u32,
-    boosted: bool,
+    /// damage modifier last set on the player (1.0 = the game's, nothing to put back)
+    boosted: f32,
+    /// frames since the modifier was last re-sent
+    boost_frame: u32,
+    /// teleport gun: last frame's impact coordinate (outer None = not sampled yet)
+    tp_seen: Option<Option<[f32; 3]>>,
+    /// teleport gun: frames left to wait for a new impact after a shot
+    tp_left: u32,
 }
-static STATE: Mutex<State> = Mutex::new(State { peds: Vec::new(), scanned: None, held: None, was_shooting: false, rapid_frame: 0, boosted: false });
+static STATE: Mutex<State> = Mutex::new(State { peds: Vec::new(), scanned: None, held: None, was_shooting: false, rapid_frame: 0, boosted: 1.0, boost_frame: 0, tp_seen: None, tp_left: 0 });
 
 fn on(row: usize) -> bool {
     ON.load(Ordering::Relaxed) >> (row - BASE) & 1 == 1
@@ -175,6 +193,10 @@ pub fn label(t: usize) -> String {
             0 => "Aimbot smoothing: off (snap)".into(),
             i => format!("Aimbot smoothing: {}", ["", "light", "medium", "strong", "very strong"][i]),
         },
+        DAMAGE => match DAMAGE_I.load(Ordering::Relaxed) % DAMAGES.len() {
+            0 => format!("{}: {}", tr("Weapon damage"), tr("game")),
+            i => format!("{}: {}", tr("Weapon damage"), DAMAGES[i].1),
+        },
         t => SWITCHES.iter().find(|s| s.0 == t).map_or_else(String::new, |s| format!("{}: {}", s.1, st(on(t)))),
     }
 }
@@ -195,6 +217,7 @@ pub fn help(t: usize) -> &'static str {
         DELETE => "Removes what you shoot (people, cars, props); never you",
         FORCE => "Whatever you shoot flies away",
         TELEPORT => "You land where your bullet hits",
+        DAMAGE => tr("Left / Right: your weapons do 1.5x to 10x damage (One-shot kill overrides it; experimental)"),
         _ => "",
     }
 }
@@ -206,6 +229,7 @@ pub fn slider(t: usize) -> Option<(Option<usize>, usize)> {
         TARGET => at(&TARGET_I, TARGETS.len()),
         FOV => at(&FOV_I, FOVS.len()),
         SMOOTH => at(&SMOOTH_I, SMOOTHS.len()),
+        DAMAGE => at(&DAMAGE_I, DAMAGES.len()),
         _ => None,
     }
 }
@@ -216,6 +240,7 @@ pub fn step(t: usize, up: bool) -> String {
         TARGET => (&TARGET_I, TARGETS.len()),
         FOV => (&FOV_I, FOVS.len()),
         SMOOTH => (&SMOOTH_I, SMOOTHS.len()),
+        DAMAGE => (&DAMAGE_I, DAMAGES.len()),
         _ => return String::new(),
     };
     let v = a.load(Ordering::Relaxed) % n;
@@ -234,6 +259,10 @@ pub fn activate(_g: &Game, t: usize) -> String {
     if t == GRAVITY && !on(t) {
         STATE.lock().unwrap().held = None;
     }
+    if t == TELEPORT {
+        let mut s = STATE.lock().unwrap();
+        (s.tp_seen, s.tp_left) = (None, 0);
+    }
     label(t)
 }
 
@@ -241,12 +270,13 @@ pub fn activate(_g: &Game, t: usize) -> String {
 
 pub fn to_settings() -> String {
     format!(
-        "combat={:x},{},{},{},{}\n",
+        "combat={:x},{},{},{},{},{}\n",
         ON.load(Ordering::Relaxed),
         BONE_I.load(Ordering::Relaxed),
         TARGET_I.load(Ordering::Relaxed),
         FOV_I.load(Ordering::Relaxed),
-        SMOOTH_I.load(Ordering::Relaxed)
+        SMOOTH_I.load(Ordering::Relaxed),
+        DAMAGE_I.load(Ordering::Relaxed)
     )
 }
 
@@ -256,7 +286,7 @@ pub fn from_settings(v: Option<&str>) {
     if let Some(b) = p.first().and_then(|s| u32::from_str_radix(s, 16).ok()) {
         ON.store(b & ((1 << IDS.len()) - 1), Ordering::Relaxed);
     }
-    for (i, (a, n)) in [(&BONE_I, BONES.len()), (&TARGET_I, TARGETS.len()), (&FOV_I, FOVS.len()), (&SMOOTH_I, SMOOTHS.len())].into_iter().enumerate() {
+    for (i, (a, n)) in [(&BONE_I, BONES.len()), (&TARGET_I, TARGETS.len()), (&FOV_I, FOVS.len()), (&SMOOTH_I, SMOOTHS.len()), (&DAMAGE_I, DAMAGES.len())].into_iter().enumerate() {
         if let Some(x) = p.get(i + 1).and_then(|s| s.parse::<usize>().ok()).filter(|&x| x < n) {
             a.store(x, Ordering::Relaxed);
         }
@@ -269,7 +299,24 @@ pub fn reset_all() {
     TARGET_I.store(0, Ordering::Relaxed);
     FOV_I.store(2, Ordering::Relaxed);
     SMOOTH_I.store(1, Ordering::Relaxed);
+    DAMAGE_I.store(0, Ordering::Relaxed);
     STATE.lock().unwrap().held = None;
+}
+
+/// The damage modifier the switches ask for: one-shot kill, else the multiplier.
+fn damage_wanted() -> f32 {
+    if on(ONE_SHOT) { ONE_SHOT_DAMAGE } else { DAMAGES[DAMAGE_I.load(Ordering::Relaxed) % DAMAGES.len()].0 }
+}
+
+/// Unload: the frame no longer runs, so put the damage modifier back now.
+pub fn shutdown() {
+    if std::mem::replace(&mut STATE.lock().unwrap().boosted, 1.0) != 1.0 {
+        crate::scriptthread::call(|| {
+            if let Some(me) = native(PLAYER_PED_ID, &[]) {
+                native(SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER, &[me[0], me[1], f(1.0)]);
+            }
+        });
+    }
 }
 
 // ---------- worker tick ----------
@@ -443,19 +490,23 @@ fn aimed_at(pid: u64) -> Option<[u64; 2]> {
 pub fn frame() {
     let bits = ON.load(Ordering::Relaxed);
     let boosted = STATE.lock().unwrap().boosted;
-    if bits == 0 && !boosted {
+    let want = damage_wanted();
+    if bits == 0 && boosted == 1.0 && want == 1.0 {
         return;
     }
     let Some(me) = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]]) else { return };
     if me[0] == 0 {
         return;
     }
-    // one-shot kill: damage modifier on, back to 1.0 when switched off
-    if on(ONE_SHOT) != boosted {
-        native(SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER, &[me[0], me[1], f(if on(ONE_SHOT) { 100.0 } else { 1.0 })]);
-        STATE.lock().unwrap().boosted = on(ONE_SHOT);
-    } else if on(ONE_SHOT) && STATE.lock().unwrap().rapid_frame % 60 == 0 {
-        native(SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER, &[me[0], me[1], f(100.0)]);
+    // one-shot kill (100x) or the damage multiplier: set on change, re-sent every 60 frames,
+    // back to 1.0 when both are off
+    {
+        let mut s = STATE.lock().unwrap();
+        s.boost_frame = s.boost_frame.wrapping_add(1);
+        if want != s.boosted || (want != 1.0 && s.boost_frame % 60 == 0) {
+            native(SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER, &[me[0], me[1], f(want)]);
+            s.boosted = want;
+        }
     }
     if bits == 0 {
         return;
@@ -513,7 +564,8 @@ pub fn frame() {
             let from = [cam[0] + dir[0] * 2.0, cam[1] + dir[1] * 2.0, cam[2] + dir[2] * 2.0];
             let to = [cam[0] + dir[0] * 500.0, cam[1] + dir[1] * 500.0, cam[2] + dir[2] * 500.0];
             let (a, b) = (v3(from), v3(to));
-            native(SHOOT_SINGLE_BULLET_BETWEEN_COORDS, &[a[0], a[1], b[0], b[1], 40, 1, w, me[0], me[1], 0, f(-1.0), 0]);
+            // from, to, damage, accuracy, weapon, owner ped, audible, invisible, speed (12 cells)
+            native(SHOOT_SINGLE_BULLET_BETWEEN_COORDS, &[a[0], a[1], b[0], b[1], 40, 1, w, me[0], me[1], 1, 0, f(-1.0)]);
         }
     }
 
@@ -554,6 +606,31 @@ pub fn frame() {
         }
     }
 
+    // teleport gun: the impact coordinate is only written when this shot's bullet lands, often a
+    // frame or more after the shot starts. Wait (up to TP_WAIT frames) for it to differ from the
+    // one seen the frame before, so we never land where the previous bullet hit.
+    if on(TELEPORT) {
+        let mut buf = [0u64; 2];
+        let now = yes(GET_PED_LAST_WEAPON_IMPACT_COORD, &[me[0], me[1], buf.as_mut_ptr() as u64]).then(|| to_v3(&buf));
+        let go = {
+            let mut s = STATE.lock().unwrap();
+            if shot_start {
+                s.tp_left = TP_WAIT;
+            }
+            let fresh = s.tp_left > 0 && s.tp_seen.is_some_and(|seen| seen != now);
+            s.tp_seen = Some(now);
+            s.tp_left = if fresh { 0 } else { s.tp_left.saturating_sub(1) };
+            if fresh { now } else { None }
+        };
+        if let Some(at) = go.filter(|at| at.iter().any(|c| *c != 0.0) && at.iter().all(|c| c.is_finite())) {
+            let w = v3([at[0], at[1], at[2] + 0.5]);
+            native(SET_ENTITY_COORDS, &[me[0], me[1], w[0], w[1], 0, 1, 1, 0, f(-1.0)]);
+        }
+    } else {
+        let mut s = STATE.lock().unwrap();
+        (s.tp_seen, s.tp_left) = (None, 0);
+    }
+
     if !shot_start {
         return;
     }
@@ -566,20 +643,14 @@ pub fn frame() {
             let [va, vb] = v3([dir[0] * 40.0, dir[1] * 40.0, dir[2] * 40.0 + 5.0]);
             native(SET_ENTITY_VELOCITY, &[t[0], t[1], va, vb]);
         }
-        if on(DELETE) && yes(DOES_ENTITY_EXIST, &t) {
+        // never mission / story entities (that includes what Director placed: delete those from
+        // its menu), other players, or the vehicle you are using
+        let mine = native(GET_VEHICLE_PED_IS_USING, &[me[0], me[1], 0]).is_some_and(|r| r[0] != 0 && [r[0], r[1]] == t);
+        let guarded = mine || yes(IS_ENTITY_A_MISSION_ENTITY, &t) || (yes(IS_ENTITY_A_PED, &t) && yes(IS_PED_A_PLAYER, &t));
+        if on(DELETE) && !guarded && yes(DOES_ENTITY_EXIST, &t) {
             let mut h = t;
             native(SET_ENTITY_AS_MISSION_ENTITY, &[h[0], h[1], 1, 1]);
             native(if yes(IS_ENTITY_A_PED, &t) { DELETE_PED } else { DELETE_ENTITY }, &[h.as_mut_ptr() as u64]);
-        }
-    }
-    if on(TELEPORT) {
-        let mut buf = [0u64; 2];
-        if yes(GET_PED_LAST_WEAPON_IMPACT_COORD, &[me[0], me[1], buf.as_mut_ptr() as u64]) {
-            let at = to_v3(&buf);
-            if at.iter().any(|c| *c != 0.0) && at.iter().all(|c| c.is_finite()) {
-                let w = v3([at[0], at[1], at[2] + 0.5]);
-                native(SET_ENTITY_COORDS, &[me[0], me[1], w[0], w[1], 0, 1, 1, 0, f(-1.0)]);
-            }
         }
     }
 }
@@ -617,11 +688,21 @@ mod tests {
         set(AIMBOT, true);
         set(DELETE, true);
         FOV_I.store(3, Ordering::Relaxed);
+        DAMAGE_I.store(4, Ordering::Relaxed);
         let s = to_settings();
         reset_all();
         from_settings(s.trim().strip_prefix("combat="));
         assert!(on(AIMBOT) && on(DELETE) && !on(RAPID));
         assert_eq!(FOV_I.load(Ordering::Relaxed), 3);
+        assert_eq!(DAMAGE_I.load(Ordering::Relaxed), 4);
+        assert_eq!(damage_wanted(), 5.0);
+        set(ONE_SHOT, true);
+        assert_eq!(damage_wanted(), ONE_SHOT_DAMAGE);
+        reset_all();
+        assert_eq!(damage_wanted(), 1.0);
+        // settings written before the multiplier existed keep it at the game's
+        from_settings(Some("1,0,0,2,1"));
+        assert_eq!(DAMAGE_I.load(Ordering::Relaxed), 0);
         reset_all();
     }
 }

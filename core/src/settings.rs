@@ -141,6 +141,14 @@ pub fn load(g: &Game) {
 
 pub fn reset_all(g: &Game) -> String {
     use crate::{car, character, esp, outfit, people, player, toggles, wanted};
+    // Most reset paths (people::dismiss, camerafov, cheats, playerx, ...) queue script-thread
+    // jobs with `call` and wait for them. On the script thread itself each would wait its full
+    // timeout for a frame that cannot come while this one runs: refuse instead of stalling the
+    // game for many seconds. Today Reset everything only runs on the worker.
+    if crate::scriptthread::on_script_thread() {
+        crate::log!("settings: Reset everything asked for on the script thread: refused");
+        return "Reset everything must run from the menu (worker), not a script frame".into();
+    }
     toggles::set_bits(0);
     for k in 0..2 {
         toggles::set_level(k, 0);
@@ -185,9 +193,28 @@ pub fn reset_all(g: &Game) -> String {
     crate::bodyscale::reset_all();
     crate::height::reset_all();
     crate::combat::reset_all();
+    crate::worldx::reset_all();
+    crate::director::reset(g);
+    crate::handling::restore_all();
+    crate::handling_lab::restore_all();
+    crate::vehmods::restore_all();
+    crate::robbery::set_keep(0);
+    crate::log!("settings: reset: {}; {}", crate::robbery::stop_all(), crate::events::stop_all());
     esp::MODE.store(0, Ordering::Relaxed);
     esp::RANGE.store(1, Ordering::Relaxed);
     save();
     crate::log!("settings: everything reset");
     "Everything reset to the game's defaults".into()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reset_everything_refused_on_the_script_thread() {
+        let g = crate::locate::Game { base: 0, build: &crate::build::BUILDS[0] };
+        crate::scriptthread::pretend_script_thread(true);
+        let r = super::reset_all(&g);
+        crate::scriptthread::pretend_script_thread(false);
+        assert!(r.contains("must run from the menu"), "{r}");
+    }
 }

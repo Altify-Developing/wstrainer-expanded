@@ -27,14 +27,18 @@ const REQUEST_PED_VIA_MOTION_TYPE_ASSET: u64 = 0x656E_61FC_0815_DAF4;
 /// (ped, preset hash, other ped or 0, duration -1, 4): 7 cells, the scripts' only form.
 const PED_EMOTIONAL_PRESET_LOCO_MOTION: u64 = 0xB74A_8687_554F_AF25;
 const PED_CLEAR_LOCO_MOTION: u64 = 0xD450_80B2_6CA3_091B;
+const SET_PLAYER_FACIAL_MOOD: u64 = 0x5979_1CA1_1BEA_E9E6;
+const CLEAR_PLAYER_FACIAL_MOOD: u64 = 0xCFD4_D778_F92C_407C;
 
 pub const BASE: usize = 4040;
 pub const YOU: usize = BASE;
 pub const THEM: usize = BASE + 1;
-pub const END: usize = BASE + 2;
-pub const IDS: [usize; 2] = [YOU, THEM];
+/// Facial mood (you), gaps4.
+pub const MOOD: usize = BASE + 2;
+pub const END: usize = BASE + 3;
+pub const IDS: [usize; 3] = [YOU, THEM, MOOD];
 
-const N: usize = 19;
+const N: usize = 22;
 const GAME: usize = 0;
 const STROLL: usize = 1;
 const BRISK: usize = 2;
@@ -43,7 +47,7 @@ const WALK_ONLY: usize = 4;
 const DRUNK: usize = 5;
 const INJURED: usize = 6;
 /// Loco motion types the game's scripts set (hashes matched at the call sites).
-const LOCO: [(usize, &str); 7] = [(7, "normal"), (8, "relaxed"), (9, "slow"), (10, "sad"), (11, "nervous"), (12, "scared"), (13, "angry")];
+const LOCO: [(usize, &str); 10] = [(7, "normal"), (8, "relaxed"), (9, "slow"), (10, "sad"), (11, "nervous"), (12, "scared"), (13, "angry"), (19, "drugged"), (20, "anxious"), (21, "low_stamina")];
 const DAZED: usize = 14;
 /// Emotional loco presets the scripts play (`default_*`).
 const PRESET: [(usize, &str); 4] = [(15, "default_tired"), (16, "default_exhausted"), (17, "default_brave"), (18, "default_cautious")];
@@ -59,9 +63,22 @@ fn loco_hash(k: usize) -> Option<u32> {
 fn preset_hash(k: usize) -> Option<u32> {
     PRESET.iter().find(|e| e.0 == k).map(|e| crate::actions::joaat(e.1))
 }
+/// Facial moods: joaat of the game's names moodnormal, moodhappy, moodangry, moodagitated,
+/// moodscared, moodpanic, MoodNervous, MoodTired, moodsleeping, MoodConcentration, MoodStalking,
+/// moodexertionextreme, MoodExcited, MoodAngryInjured (labels in mood_name). Slider value 0 is
+/// the game's own mood (cleared), k is MOODS[k - 1].
+const MOODS: [u32; 14] = [
+    0xD4C4_0235, 0x2C82_3F84, 0x0832_2EB1, 0xC516_10D7, 0xDD86_AA56, 0xDE53_3BC6, 0xD9AF_07F8, 0x8F43_E955, 0x0B41_6790, 0x9C97_4C06, 0x360E_F9F9, 0x1316_8640, 0xB64F_4133, 0xAB85_D7C4,
+];
+/// The third cell of _SET_PLAYER_FACIAL_MOOD: the value most decompiled script calls pass (100 of 160).
+const MOOD_FLAG: u64 = 4;
 
 static MINE: AtomicUsize = AtomicUsize::new(GAME);
 static THEIRS: AtomicUsize = AtomicUsize::new(GAME);
+/// Facial mood: 0 = game, k = MOODS[k - 1].
+static FACE: AtomicUsize = AtomicUsize::new(0);
+/// The player ped the mood was last set on (set again after a character switch).
+static FACE_ON: Mutex<Option<[u64; 2]>> = Mutex::new(None);
 /// The other person: (handle, style).
 static OTHER: Mutex<Option<([u64; 2], usize)>> = Mutex::new(None);
 
@@ -89,11 +106,37 @@ fn name(k: usize) -> &'static str {
         16 => tr("Exhausted"),
         17 => tr("Brave"),
         18 => tr("Cautious"),
+        19 => tr("Drugged"),
+        20 => tr("Anxious"),
+        21 => tr("Low stamina"),
+        _ => tr("game"),
+    }
+}
+
+fn mood_name(k: usize) -> &'static str {
+    match k {
+        1 => tr("Normal"),
+        2 => tr("Happy"),
+        3 => tr("Angry"),
+        4 => tr("Agitated"),
+        5 => tr("Scared"),
+        6 => tr("Panic"),
+        7 => tr("Nervous"),
+        8 => tr("Tired"),
+        9 => tr("Sleeping"),
+        10 => tr("Concentrating"),
+        11 => tr("Stalking"),
+        12 => tr("Exhausted"),
+        13 => tr("Excited"),
+        14 => tr("Angry and hurt"),
         _ => tr("game"),
     }
 }
 
 pub fn label(i: usize) -> String {
+    if i == MOOD {
+        return format!("{}: {}", tr("Facial mood (you)"), mood_name(FACE.load(Ordering::Relaxed)));
+    }
     if i == YOU {
         format!("{}: {}", tr("Walk style (you)"), name(MINE.load(Ordering::Relaxed)))
     } else {
@@ -102,14 +145,20 @@ pub fn label(i: usize) -> String {
 }
 
 pub fn help(i: usize) -> &'static str {
+    if i == MOOD {
+        return tr("Left / Right: the game's facial moods (happy, angry, scared, tired, sleeping...) or game (experimental)");
+    }
     if i == YOU {
-        tr("Left / Right: game, pace styles, drunk, then the game's own walks: injured, normal, relaxed, slow, sad, nervous, scared, angry, dazed, tired, exhausted, brave, cautious (experimental)")
+        tr("Left / Right: game, pace styles, drunk, then the game's own walks: injured, normal, relaxed, slow, sad, nervous, scared, angry, dazed, tired, exhausted, brave, cautious, drugged, anxious, low stamina (experimental)")
     } else {
         tr("Same styles for the Director's selected person, else the nearest person within 15 m")
     }
 }
 
 pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
+    if i == MOOD {
+        return Some((Some(FACE.load(Ordering::Relaxed)), MOODS.len() + 1));
+    }
     Some((Some(if i == YOU { MINE.load(Ordering::Relaxed) } else { THEIRS.load(Ordering::Relaxed) }), N))
 }
 
@@ -167,7 +216,34 @@ fn target(g: &Game) -> Option<u64> {
     crate::people::peds_near(g, me, at, 15.0).into_iter().filter(|e| d(e) < 15.0).min_by(|a, b| d(a).total_cmp(&d(b)))
 }
 
+/// Script thread: set mood k (0 = clear) on ped h.
+fn face(h: [u64; 2], k: usize) {
+    match k.checked_sub(1).and_then(|j| MOODS.get(j)) {
+        Some(&m) => native(SET_PLAYER_FACIAL_MOOD, &[h[0], h[1], u64::from(m), MOOD_FLAG]),
+        None => native(CLEAR_PLAYER_FACIAL_MOOD, &h),
+    };
+}
+
+fn step_mood(fwd: bool) -> String {
+    let n = MOODS.len() + 1;
+    let k = (FACE.load(Ordering::Relaxed) + if fwd { 1 } else { n - 1 }) % n;
+    FACE.store(k, Ordering::Relaxed);
+    // frame() sets a mood on the player; going back to game clears it here
+    let on = FACE_ON.lock().unwrap().take();
+    if k == 0 {
+        crate::scriptthread::call(move || {
+            if let Some(h) = on.filter(|h| exists(*h)) {
+                face(h, 0);
+            }
+        });
+    }
+    label(MOOD)
+}
+
 pub fn step(g: &Game, i: usize, fwd: bool) -> String {
+    if i == MOOD {
+        return step_mood(fwd);
+    }
     let cell = if i == YOU { &MINE } else { &THEIRS };
     let k = (cell.load(Ordering::Relaxed) + if fwd { 1 } else { N - 1 }) % N;
     if i == YOU {
@@ -196,8 +272,48 @@ pub fn step(g: &Game, i: usize, fwd: bool) -> String {
     label(i)
 }
 
+/// Reset everything / unload: you and the selected person walk the game's way again. Runs the
+/// natives at once when called on the script thread (no 5 s wait for a queued job).
+pub fn reset() {
+    FACE.store(0, Ordering::Relaxed);
+    if let Some(h) = FACE_ON.lock().unwrap().take() {
+        crate::scriptthread::run(move || {
+            if exists(h) {
+                face(h, 0);
+            }
+        });
+    }
+    let mine = MINE.swap(GAME, Ordering::Relaxed);
+    THEIRS.store(GAME, Ordering::Relaxed);
+    let other = OTHER.lock().unwrap().take();
+    if mine == GAME && other.is_none() {
+        return;
+    }
+    crate::scriptthread::run(move || {
+        if mine != GAME
+            && let Some(r) = native(PLAYER_PED_ID, &[])
+        {
+            apply_once([r[0], r[1]], GAME);
+        }
+        if let Some((h, _)) = other.filter(|o| exists(o.0)) {
+            apply_once(h, GAME);
+        }
+    });
+}
+
 /// Script-thread frame.
 pub fn frame() {
+    let mood = FACE.load(Ordering::Relaxed);
+    if mood != 0
+        && let Some(r) = native(PLAYER_PED_ID, &[])
+    {
+        let h = [r[0], r[1]];
+        let mut on = FACE_ON.lock().unwrap();
+        if *on != Some(h) {
+            face(h, mood);
+            *on = Some(h);
+        }
+    }
     let mine = MINE.load(Ordering::Relaxed);
     if mine != GAME
         && let Some(r) = native(PLAYER_PED_ID, &[])

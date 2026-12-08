@@ -6,7 +6,7 @@ use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -75,6 +75,10 @@ fn key_of(vk: u16, typing: bool) -> Option<Key> {
             0x1b => return Some(Key::Esc),
             0x20 => return Some(Key::Char(' ')),
             0x30..=0x39 | 0x41..=0x5a => return Some(Key::Char((vk as u8).to_ascii_lowercase() as char)),
+            // for typed coordinates (tp x y z): minus, dot, comma, also the numpad minus and dot
+            0xbd | 0x6d => return Some(Key::Char('-')),
+            0xbe | 0x6e => return Some(Key::Char('.')),
+            0xbc => return Some(Key::Char(',')),
             _ => {}
         }
     }
@@ -241,14 +245,14 @@ const SUB: usize = 900;
 const TOP: usize = 13;
 
 const SECTIONS: [(&str, &str, &[usize]); 49] = [
-    ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, SUB + 46, SUB + 47]),
-    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::weaponmods::TINT, crate::weaponmods::LIGHT]),
-    ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID]),
-    ("Character & body", "Switch character, play as someone else, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
-    ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, 48, 61, 54]),
-    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT]),
+    ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, SUB + 46, SUB + 47]),
+    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT]),
+    ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD]),
+    ("Character & body", "Switch character, play as someone else, phone off, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, crate::phone::PHONE_OFF, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
+    ("People", "Spawn people and enemies, copy someone, saved people, bodyguards (formation, weapons), nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, crate::guardx::IDS[0], crate::guardx::IDS[1], crate::guardx::IDS[2], crate::guardx::IDS[3], crate::guardx::IDS[4], crate::guardx::IDS[5], 48, 61, 54]),
+    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, crate::worldx::TIME_LOCK, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
-    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions", &[9, 53, 74, 5, 6, 7, SUB + 45]),
+    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, crate::teleports::TYPE]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip checkpoint, auto-skip on fail, skip cutscenes", &[62, TOGGLE + 28, TOGGLE + 27, SUB + 42]),
     ("Camera & GUI", "First person, free camera, hide HUD, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE]),
@@ -256,17 +260,17 @@ const SECTIONS: [(&str, &str, &[usize]); 49] = [
     ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
     ("Bullets", "Fire bullets, explosive bullets", &[TOGGLE + 37, TOGGLE + 10]),
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot", &[71, 22, 34, 20, 21, 32, 72]),
-    ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous", &[30, 36, 33, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7]),
-    ("Vehicle looks", "Clean or filthy, random looks, paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, 19, 14, 15, 18, 16, 17, 12, crate::vehlooks::IDS[0], crate::vehlooks::IDS[1], crate::vehlooks::IDS[2], crate::vehlooks::IDS[3]]),
+    ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous, drift, seat belt, drive on water, horn boost", &[30, 36, 33, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7, crate::vehx::DRIFT, crate::vehx::BELT, crate::vehx::WATER, crate::vehx::HORN]),
+    ("Vehicle looks", "Clean or filthy, random looks, paint, rainbow paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, 19, 14, crate::vehx::RAINBOW, 15, 18, 16, 17, 12, crate::vehlooks::IDS[0], crate::vehlooks::IDS[1], crate::vehlooks::IDS[2], crate::vehlooks::IDS[3]]),
     ("Controls", "Engine, lights, doors, hazard lights, speedometer", &[67, 68, 69, 70, TOGGLE + 31]),
-    ("Playable characters", "Play as Vicki, Mandy, or back to yourself", &[81, 82, 78]),
+    ("Playable characters", "Play as Vicki, Mandy, or back to yourself; phone off", &[81, 82, 78, crate::phone::PHONE_OFF]),
     ("Clothes", "Take off / put back; outfit next, remove piece, put piece back", &[60, 90, 57, 58, 59, 144]),
     ("Body", "Chest and butt jiggle, muscle, weight, body type, apply", &[83, 84, 95, 94, 96, 97]),
     ("Traffic", "Remove people, remove traffic, aggressive, kill near, clear area", &[TOGGLE + 5, TOGGLE + 6, TOGGLE + 34, 73, 75]),
     ("Spawn", "Props and buildings", &[0, 1]),
     ("Money", "Cash, bank, wallet & bank status, no wallet limit, empty the bank", &[85, 13, TOGGLE + 30, 35, 86]),
     ("Keys", "Rebind the menu keys", &[92, 93, 99]),
-    ("Handling", "Mass, drive force, top speed, brakes, grip, suspension of the car you are in; reset to stock", &[150, 151, 152, 153, 154, 155, 156, 157, 158, 159]),
+    ("Handling", "Mass, drive force, top speed, brakes, grip, suspension of the car you are in; reset to stock; engine power, top speed boost, speed limit, gravity, top gear, livery, gearbox info", &[150, 151, 152, 153, 154, 155, 156, 157, 158, 159, crate::vehtune::IDS[0], crate::vehtune::IDS[1], crate::vehtune::IDS[2], crate::vehtune::IDS[3], crate::vehtune::IDS[4], crate::vehtune::IDS[5], crate::vehtune::IDS[6], crate::vehtune::IDS[7], crate::vehtune::IDS[8]]),
     ("Body sizes", "Size of each body part for you and your partner, 0.25x to 10x, and chest lift, saved per character", &BODY_SIZES_H),
     ("Actions", "Play the game's own animations and scenarios on you or nearby people: idle, emotes, dances, poses", &ACT_ROOT),
     (crate::actions::CATEGORIES[0], "Game animations", &ACT_0),
@@ -292,17 +296,21 @@ const SECTIONS: [(&str, &str, &[usize]); 49] = [
     ("Combat", "Aimbot, triggerbot, one-shot kill, rapid fire, no recoil; gravity, delete, force and teleport guns", &crate::combat::IDS),
     // Extras (worldx.rs dispatch): sections 45..=47
     ("Landmarks", "City areas, beaches, airport, raceway, strip club, safehouses: go there, or save where you stand", &crate::teleports::IDS),
-    ("Walk style", "How you and a selected person walk: stroll, brisk, hurried, walk only, drunk, injured", &crate::walk::IDS),
+    ("Walk style", "How you and a selected person walk: stroll, brisk, drunk, the game's moods (injured, scared, sad...); your facial mood", &crate::walk::IDS),
     ("Cheats", "The game's cheat list: invincibility, weapons, wanted level, weather, time, drunk, parachute, vehicle spawns", &crate::cheats::IDS),
     // actions.rs category 9: section 48, listed in Actions
     (crate::actions::CATEGORIES[9], "You and 1 to 3 nearest people with game animations: beach, picnic, photo, dancing, cheering, toasts, workouts", &ACT_9),
 ];
 
 // Director (director.rs): the catalogs, then its own rows.
-const DIRECTOR: [usize; 25] = {
-    let mut a = [0, 1, 2, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, crate::height::SELECTED];
+const DIRECTOR: [usize; 5 + crate::director::ITEMS.len()] = {
+    let mut a = [0; 5 + crate::director::ITEMS.len()];
+    a[1] = 1;
+    a[2] = 2;
+    a[3] = 45;
+    a[4 + crate::director::ITEMS.len()] = crate::height::SELECTED;
     let mut i = 0;
-    while i < 20 {
+    while i < crate::director::ITEMS.len() {
         a[4 + i] = crate::director::ITEMS[i];
         i += 1;
     }
@@ -370,7 +378,9 @@ fn chain(k: usize) -> Vec<usize> {
 }
 
 fn item_row(i: usize) -> Row {
-    if i >= SUB { Row::Section(i - SUB) } else { Row::Action(i) }
+    // Only SUB..SUB + SECTIONS.len() are sections; the module ids above (actions 2000, moves 2700,
+    // height 2900, robbery 3200, events 3400, combat 3600, extras 4000..4400 incl. playerx 4240, vehx 4260, guardx 4280, phone 4290) are actions.
+    if (SUB..SUB + SECTIONS.len()).contains(&i) { Row::Section(i - SUB) } else { Row::Action(i) }
 }
 
 const VAR_GROUPS: [&str; 4] = ["Designed looks", "Logos & decals", "Paint liveries", "Props & extras"];
@@ -476,6 +486,9 @@ pub(crate) fn is_overlay(h: HWND) -> bool {
     h as usize == HWND_.load(Ordering::Relaxed)
 }
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+/// Unload asked the overlay thread to end. A thread that makes its window only after `remove`
+/// stopped waiting for it sees this and closes the window itself instead of looping forever.
+static QUIT: AtomicBool = AtomicBool::new(false);
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -838,7 +851,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         PARTNER_SET => crate::swap::set_partner(g),
         PARTNER_CLEAR => crate::swap::clear_partner(),
         k @ TOGGLE.. => format!("{} {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::toggle(k - TOGGLE) { tr("on") } else { tr("off") }),
-        40 => match crate::spawn::nearest_vehicle(g, 3.0) {
+        40 => match crate::vehx::mine_or_nearest(g, 3.0) {
             Some(v) => {
                 let base = g.base;
                 let r = crate::scriptthread::call(move || {
@@ -962,19 +975,19 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             format!("{} {}", ROOT[i], if on { "on" } else { "off" })
         }
         29 => if crate::player::heal(g, ped) { "healed".into() } else { "could not heal".into() },
-        30 => match crate::spawn::nearest_vehicle(g, 3.0) {
+        30 => match crate::vehx::mine_or_nearest(g, 3.0) {
             Some(v) if crate::player::fix_car(g, v) => "car repaired".into(),
             _ => "get in or next to a car first".into(),
         },
         31 => time_of_day(g, true),
-        32 => match crate::spawn::nearest_vehicle(g, 3.0) {
+        32 => match crate::vehx::mine_or_nearest(g, 3.0) {
             Some(v) => match crate::spawn::clear_slot(g, v, crate::spawn::TRACKER_SLOT) {
                 0 => "this car has no tracker".into(),
                 _ => "tracker removed".into(),
             },
             None => "get in or next to a car first".into(),
         },
-        22 => match crate::spawn::nearest_vehicle(g, 3.0) {
+        22 => match crate::vehx::mine_or_nearest(g, 3.0) {
             Some(veh) => crate::garage::make_active(g, ped, veh).unwrap_or_else(|e| format!("not made yours: {e}")),
             None => "get in a car first".into(),
         },
@@ -1037,14 +1050,14 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             Err(e) => e,
         },
         14 => {
-            let v = crate::spawn::nearest_vehicle(g, 3.0).unwrap_or_else(|| crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed));
+            let v = crate::vehx::mine_or_nearest(g, 3.0).unwrap_or_else(|| crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed));
             if v == 0 {
                 return "no vehicle".into();
             }
             crate::spawn::set_paint(g, v, None).map_or("could not paint".into(), |h| format!("paint {h:#x}"))
         }
         15 => {
-            let v = crate::spawn::nearest_vehicle(g, 3.0).unwrap_or_else(|| crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed));
+            let v = crate::vehx::mine_or_nearest(g, 3.0).unwrap_or_else(|| crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed));
             if v == 0 {
                 return "no vehicle".into();
             }
@@ -1094,7 +1107,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             let ok = if *preset { crate::spawn::apply_vehicle_preset(g, v, *item) > 0 } else { crate::spawn::install_item(g, v, *item) };
             if ok { format!("{name} ({}/{}): {r}", i + 1, list.len()) } else { format!("{name}: could not install") }
         }
-        19 | 33 => match crate::spawn::nearest_vehicle(g, 6.0) {
+        19 | 33 => match crate::vehx::mine_or_nearest(g, 6.0) {
             Some(v) => crate::spawn::randomize(g, v, i == 33),
             None => "no vehicle within 6 m".into(),
         },
@@ -1234,7 +1247,8 @@ fn teleport_xy(g: &Game, ped: u64, x: f32, y: f32, what: &str) -> String {
 }
 
 pub(crate) fn carried(g: &Game, ped: u64) -> (u64, bool) {
-    match crate::toggles::in_vehicle().then(|| crate::spawn::nearest_vehicle(g, 3.0)).flatten() {
+    // the car you are in (not the nearest: in traffic that can be the car beside you); on foot, you
+    match crate::vehx::my_vehicle(g) {
         Some(v) => (v, true),
         None => (ped, false),
     }
@@ -1260,21 +1274,26 @@ struct Here {
 }
 static HERE: Mutex<Here> = Mutex::new(Here { car: false, damaged: false, flipped: false, wanted: false, hurt: false, locked: false, inside: false, bond: "", partners: false, tempers: ["", ""], crime: 0, waypoint: false, route: false });
 
-fn sense(g: &Game) -> Here {
+/// None when the script thread did not answer within POLL (menu tick: keep the last state).
+fn sense(g: &Game) -> Option<Here> {
     let near = crate::spawn::nearest_vehicle(g, 3.0);
-    TRACKED.store(near.is_some_and(|v| crate::spawn::has_item(g, v, crate::spawn::ADVANCED_TRACKER)), Ordering::Relaxed);
+    // the cars around you, to turn the car you are in (a script handle) back into a pointer for
+    // the tracker flag: in your car the nearest car can be one beside you in traffic
+    let around = crate::vehx::cars_near_me(g);
     let base = g.base;
-    crate::scriptthread::call(move || {
+    let (here, mine) = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
         use crate::scriptthread::{PLAYER_PED_ID, native};
         let lo = |r: Option<[u64; 4]>| r.map_or(0.0, |r| f32::from_bits(r[0] as u32));
-        let Some(r) = native(PLAYER_PED_ID, &[]) else { return Here::default() };
+        let Some(r) = native(PLAYER_PED_ID, &[]) else { return (Here::default(), None) };
         let p = [r[0], r[1]];
         let inside = native(0xE5D1_5782_9F6B_52FE, &[p[0], p[1], 0]).map(|r| [r[0], r[1]]).filter(|v| v[0] != 0);
+        // the vehtune sliders follow the car you are in (review12: per car, not global)
+        crate::vehtune::seen_car(inside);
         let car = inside.or(near.map(|v| crate::scriptthread::handle_of(base, v)));
         let int = |r: Option<[u64; 4]>| r.map_or(0, |r| r[0] as u32 as i32);
         let health = int(native(0x158C_3F08_7DC9_7878, &p));
         let max = int(native(0x17CD_B10C_B8FF_5BE9, &p));
-        Here {
+        let here = Here {
             car: car.is_some(),
             damaged: car.is_some_and(|v| lo(native(0x81CC_3E91_BDEE_C47A, &v)) < 0.99),
             flipped: car.is_some_and(|v| lo(native(0xAE9F_3C41_A9C6_7419, &v)) < 0.5),
@@ -1288,9 +1307,19 @@ fn sense(g: &Game) -> Here {
             crime: crate::wanted::crime_tier(p),
             waypoint: native(crate::scriptthread::IS_WAYPOINT_ACTIVE, &[]).is_some_and(|r| r[0] & 0xff != 0),
             route: crate::spawn::MISSION_GPS_SLOTS.iter().any(|&s| native(0xA622_71C0_366E_CBA9, &[s]).is_some_and(|r| r[0] & 0xff != 0)),
-        }
-    })
-    .unwrap_or_default()
+        };
+        let mine = inside.and_then(|h| crate::vehx::pick_handle(&around, h, |e| crate::scriptthread::handle_of(base, e)));
+        (here, mine)
+    })?;
+    TRACKED.store(tracker_car(here.inside, mine, near).is_some_and(|v| crate::spawn::has_item(g, v, crate::spawn::ADVANCED_TRACKER)), Ordering::Relaxed);
+    Some(here)
+}
+
+/// The car the tracker flag (and its "remove tracker" row) is about: the car you are in, or on
+/// foot the nearest car. In a car that could not be matched to a pointer: none, rather than the
+/// car beside you.
+fn tracker_car(inside: bool, mine: Option<u64>, near: Option<u64>) -> Option<u64> {
+    if inside { mine } else { near }
 }
 
 fn applies(i: usize, h: &Here) -> bool {
@@ -1324,7 +1353,7 @@ fn refresh_here(g: &Game) {
         }
         *last = Some(std::time::Instant::now());
     }
-    let h = sense(g);
+    let Some(h) = sense(g) else { return };
     let changed = std::mem::replace(&mut *HERE.lock().unwrap(), h) != h;
     let mut m = MENU.lock().unwrap();
     if changed && m.at.is_none() && m.var.is_none() && m.cars.is_none() && m.pick.is_none() && !m.slots && !m.saved {
@@ -1353,7 +1382,11 @@ fn watch(g: &Game) {
         *last = Some(std::time::Instant::now());
     }
     let tracked_before = TRACKED.load(Ordering::Relaxed);
-    let h = sense(g);
+    let Some(h) = sense(g) else {
+        // no answer: compare against the same state next time
+        TRACKED.store(tracked_before, Ordering::Relaxed);
+        return;
+    };
     let before = std::mem::replace(&mut *HERE.lock().unwrap(), h);
     let tracked = TRACKED.load(Ordering::Relaxed);
     let new = if tracked && !tracked_before {
@@ -1555,6 +1588,10 @@ fn search_key(g: &Game, m: &mut Menu, press: Option<Key>) -> Option<Box<dyn FnOn
         Key::Move(1) => s.sel = (s.sel + n - 1) % n,
         Key::Move(2) => s.sel = (s.sel + 1) % n,
         Key::Jump(d) => s.sel = jump(s.sel, n, d),
+        Key::Move(4 | 5) if crate::teleports::parse_coords(&s.text).is_some() => {
+            let (g, text) = (*g, s.text.clone());
+            return Some(Box::new(move || crate::teleports::to_coords(&g, &text)));
+        }
         Key::Move(k @ (4 | 5)) => {
             let f = m.index.get(*s.hits.get(s.sel)?)?;
             let (section, row) = (f.section, f.row.clone());
@@ -1575,6 +1612,10 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
     let mut job: Option<Box<dyn FnOnce() -> String>> = None;
     match row {
         Row::Search => start_search(m),
+        Row::Action(crate::teleports::TYPE) => {
+            start_search(m);
+            set_search(m, "tp ".into());
+        }
         Row::Action(i) if i < 3 || i == 45 => {
             let i = if i == 45 { 3 } else { i };
             if i == 2 {
@@ -2003,7 +2044,12 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                     (is_sel, l, t, glow(r))
                 }
             };
-            if let Some(s) = &m.search {
+            if let Some(s) = &m.search
+                && let Some(p) = crate::teleports::parse_coords(&s.text)
+            {
+                let lines = vec![(false, s.text.clone(), Tail::Field(true), false), (true, format!("{} {:.1}, {:.1}, {:.1}", tr("Teleport to"), p[0], p[1], p[2]), Tail::None, false)];
+                (tr("Search").to_string(), lines, 0, 1, 0, ROWS - 1, m.status.clone(), tr("Enter: go to these coordinates (with your car)"), 0)
+            } else if let Some(s) = &m.search {
                 let win = ROWS - 1;
                 let first = s.sel.saturating_sub(win / 2).min(s.hits.len().saturating_sub(win));
                 let mut lines = vec![(false, s.text.clone(), Tail::Field(true), false)];
@@ -2016,7 +2062,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                     lines.push((false, tr("Nothing matches. Try wanted, car, teleport").into(), Tail::None, false));
                 }
                 let hint = s.hits.get(s.sel).and_then(|&h| m.index.get(h)).map_or("", |f| help(&m, &f.row));
-                let hint = if s.text.is_empty() { tr("Type a few letters: wanted, god, car, teleport, cash") } else { hint };
+                let hint = if s.text.is_empty() { tr("Type a few letters: wanted, god, car, teleport, cash") } else if s.text.starts_with("tp ") { tr("Type x y z, e.g. tp 100 -250.5 30") } else { hint };
                 (tr("Search").to_string(), lines, s.sel, s.hits.len(), first, win, m.status.clone(), hint, 0)
             } else {
                 let sel = *m.sel.last().unwrap_or(&0);
@@ -2711,6 +2757,7 @@ unsafe fn wndproc_inner(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
 }
 
 pub fn install() {
+    QUIT.store(false, Ordering::SeqCst);
     let t = std::thread::spawn(|| unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
         let class = wide(CLASS);
@@ -2719,10 +2766,19 @@ pub fn install() {
         let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         let h = CreateWindowExW(ex, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 640, 480, std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null());
         if h.is_null() {
+            // the class's window procedure is in this DLL: it must not outlive an unload
+            UnregisterClassW(class.as_ptr(), inst);
             return log!("menu: overlay window not created");
         }
         SetTimer(h, 1, 50, None);
-        HWND_.store(h as usize, Ordering::Relaxed);
+        HWND_.store(h as usize, Ordering::SeqCst);
+        // unload began before the window existed. Whoever takes HWND_ back to 0 closes the
+        // window: `remove` (it posts WM_CLOSE, handled by the loop below) or this thread here.
+        if QUIT.load(Ordering::SeqCst) && HWND_.compare_exchange(h as usize, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            DestroyWindow(h);
+            UnregisterClassW(class.as_ptr(), inst);
+            return log!("menu: overlay window made after unload began; closed");
+        }
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), inst, 0);
         if hook.is_null() {
             log!("menu: keyboard hook not set: menu keys also reach the game");
@@ -2743,18 +2799,64 @@ pub fn install() {
 }
 
 pub fn remove() {
-    let h = HWND_.swap(0, Ordering::Relaxed);
+    let Some(t) = THREAD.lock().unwrap().take() else { return };
+    // set before HWND_ is read: a window made after this point is closed by the thread itself
+    QUIT.store(true, Ordering::SeqCst);
+    // an unload right after install: the window may not exist yet, and without the WM_CLOSE the
+    // message loop never ends and the join below would hang the unload
+    wait_for(&t, std::time::Duration::from_secs(3), || HWND_.load(Ordering::SeqCst) != 0);
+    let h = HWND_.swap(0, Ordering::SeqCst);
     if h != 0 {
         unsafe { PostMessageW(h as HWND, WM_CLOSE, 0, 0) };
+    } else if !t.is_finished() {
+        // review12: no window yet. QUIT makes the thread close it as soon as it is made, so it
+        // ends on its own; wait for that rather than unmapping code it still runs
+        wait_for(&t, std::time::Duration::from_secs(10), || false);
     }
-    if let Some(t) = THREAD.lock().unwrap().take() {
+    if h != 0 || t.is_finished() {
         let _ = t.join();
+    } else {
+        log!("menu: overlay thread stuck before its window for 13 s; left running");
+    }
+}
+
+/// Wait up to `most` until `done` or the thread has ended.
+fn wait_for(t: &JoinHandle<()>, most: std::time::Duration, done: impl Fn() -> bool) {
+    let end = std::time::Instant::now() + most;
+    while !done() && !t.is_finished() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unload_wait_ends_with_the_thread_or_the_condition() {
+        // review12: remove waits for the overlay thread with wait_for; it must not sit out the
+        // whole wait once the thread has ended or the window is there
+        let t = std::thread::spawn(|| {});
+        let s = std::time::Instant::now();
+        wait_for(&t, std::time::Duration::from_secs(5), || false);
+        assert!(s.elapsed() < std::time::Duration::from_secs(2));
+        let t = std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_secs(3)));
+        let s = std::time::Instant::now();
+        wait_for(&t, std::time::Duration::from_secs(5), || true);
+        assert!(s.elapsed() < std::time::Duration::from_secs(1));
+        wait_for(&t, std::time::Duration::from_millis(50), || false);
+        assert!(!t.is_finished(), "the wait is bounded");
+        let _ = t.join();
+    }
+
+    #[test]
+    fn tracker_flag_follows_the_car_you_are_in() {
+        // review11 (Review 10 open #2): in your car the car beside you is never the one asked about
+        assert_eq!(tracker_car(true, Some(1), Some(2)), Some(1));
+        assert_eq!(tracker_car(true, None, Some(2)), None, "in a car not matched: not the neighbour");
+        assert_eq!(tracker_car(false, None, Some(2)), Some(2), "on foot: the nearest car");
+        assert_eq!(tracker_car(false, None, None), None);
+    }
 
     #[test]
     fn banner_unpacks_and_resizes() {
@@ -2929,10 +3031,33 @@ mod tests {
         }
         let dir = translations_dir();
         let path = dir.join("en.toml");
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(out.as_str()) {
+        // A Windows checkout (core.autocrlf) has CRLF: compare without CRs, and write a changed
+        // file with the line endings it had, so a test run leaves an unchanged file alone.
+        let old = std::fs::read_to_string(&path).ok();
+        const CRLF: &str = concat!('\r', '\n');
+        if old.as_deref().map(|t| t.replace(CRLF, "\n")).as_deref() != Some(out.as_str()) {
+            let out = if old.is_some_and(|t| t.contains(CRLF)) { out.replace('\n', CRLF) } else { out };
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(&path, &out).unwrap();
             println!("{} written ({} strings): commit it", path.display(), keys.len());
         }
+    }
+}
+#[cfg(test)]
+mod item_rows {
+    /// Module ids at or above SUB must stay actions: only SUB..SUB + SECTIONS.len() open a section.
+    #[test]
+    fn every_listed_row_has_a_label() {
+        let m = super::MENU.lock().unwrap();
+        for s in super::SECTIONS.iter() {
+            for &i in s.2 {
+                let r = super::item_row(i);
+                if let super::Row::Section(k) = r {
+                    assert!(k < super::SECTIONS.len(), "{i}");
+                }
+                let _ = super::row_label(&m, &r);
+            }
+        }
+        assert!(matches!(super::item_row(crate::combat::AIMBOT), super::Row::Action(_)));
     }
 }

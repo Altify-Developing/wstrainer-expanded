@@ -147,12 +147,16 @@ pub fn run_task(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: impl FnOn
         Some((Err(e), _)) => { log!("scriptspawn: {e}"); return None }
         None => { log!("scriptspawn: no script thread with task type {ty:x} ran the call"); return None }
     };
+    // Set on the script thread just before the holder is released, so the timeout release below
+    // never runs twice even if a poll job ran after its call_in gave up waiting.
+    let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     for _ in 0..300 {
+        let rel = released.clone();
         let done = st::call_in(thread, want, Duration::from_secs(5), move || {
             let at = resolve(holder[0] as u32);
             let q = crate::mem::read_bytes(at, 0x40)?;
             LAST.store(u64::from(q[0x12]) | (at << 8), std::sync::atomic::Ordering::Relaxed);
-            if q[0x12] != 5 {
+            if q[0x12] != 5 || rel.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 return None;
             }
             let mut h = holder;
@@ -175,25 +179,24 @@ pub fn run_task(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: impl FnOn
     }
     let l = LAST.load(std::sync::atomic::Ordering::Relaxed);
     log!("scriptspawn: {id:x} not done in time (task {:#x} status {})", l >> 8, l & 0xff);
-    release(base, thread, want, vec![holder]);
-    None
-}
-
-/// Unpins holders whose task never finished, on the thread that pinned them, so a timed-out
-/// request does not stay pinned (leaked) for the rest of the session. Best effort: if that
-/// thread does not run within 5 s (or the script thread is closing) the pin is left.
-fn release(base: u64, thread: u64, want: fn() -> bool, holders: Vec<[u64; 4]>) {
-    if holders.is_empty() {
-        return;
-    }
-    let n = holders.len();
-    let r = st::call_in(thread, want, Duration::from_secs(5), move || {
-        let unpin: unsafe extern "system" fn(*mut u64) = unsafe { std::mem::transmute(base + UNPIN) };
-        for mut h in holders {
-            unsafe { unpin(h.as_mut_ptr()) };
+    // Drop our hold on the unfinished task with the same UNPIN the success path uses, on the
+    // same script thread that pinned it (UNPIN only releases our holder; it does not cancel the
+    // task, which the game may still finish). If that thread no longer runs jobs (or unload
+    // closed the queue) the hold is left, as before.
+    let rel = released.clone();
+    let freed = st::call_in(thread, want, Duration::from_secs(1), move || {
+        if rel.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return false;
         }
+        let mut h = holder;
+        let unpin: unsafe extern "system" fn(*mut u64) = unsafe { std::mem::transmute(base + UNPIN) };
+        unsafe { unpin(h.as_mut_ptr()) };
+        true
     });
-    log!("scriptspawn: released {n} unfinished task(s): {}", if r.is_some() { "ok" } else { "thread did not run" });
+    if freed.is_none() {
+        log!("scriptspawn: {id:x} task hold not released (script thread {thread} ran no job)");
+    }
+    None
 }
 
 pub fn run_tasks(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: Vec<Box<dyn FnOnce(u32) -> Vec<u64> + Send>>) -> (Vec<Option<[u64; 2]>>, u64) {
@@ -222,16 +225,21 @@ pub fn run_tasks(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: Vec<Box<
         return (vec![None; n], 0);
     };
     let mut out: Vec<Option<Option<[u64; 2]>>> = holders.iter().map(|h| if h.is_some() { None } else { Some(None) }).collect();
+    // One flag per holder, swapped on the script thread just before that holder is released, so
+    // a poll job that ran after its call_in gave up, the next poll and the timeout release below
+    // never unpin the same holder twice.
+    let released: std::sync::Arc<Vec<std::sync::atomic::AtomicBool>> = std::sync::Arc::new((0..n).map(|_| std::sync::atomic::AtomicBool::new(false)).collect());
     for _ in 0..300 {
         let open: Vec<(usize, [u64; 4])> = holders.iter().enumerate().filter(|(i, _)| out[*i].is_none()).filter_map(|(i, h)| h.map(|h| (i, h))).collect();
         if open.is_empty() {
             break;
         }
+        let rel = released.clone();
         let done = st::call_in(thread, want, Duration::from_secs(5), move || {
             open.into_iter()
                 .filter_map(|(i, holder)| {
                     let q = crate::mem::read_bytes(resolve(holder[0] as u32), 0x40)?;
-                    if q[0x12] != 5 {
+                    if q[0x12] != 5 || rel[i].swap(true, std::sync::atomic::Ordering::SeqCst) {
                         return None;
                     }
                     let mut h = holder;
@@ -250,7 +258,26 @@ pub fn run_tasks(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: Vec<Box<
             break;
         }
     }
-    let stuck: Vec<[u64; 4]> = holders.iter().enumerate().filter(|(i, _)| out[*i].is_none()).filter_map(|(_, h)| *h).collect();
-    release(base, thread, want, stuck);
+    // Drop our hold on every task that did not finish, as run_task does: same UNPIN, same script
+    // thread, guarded by the per-holder flag.
+    let left: Vec<(usize, [u64; 4])> = holders.iter().enumerate().filter(|(i, _)| out[*i].is_none()).filter_map(|(i, h)| h.map(|h| (i, h))).collect();
+    if !left.is_empty() {
+        log!("scriptspawn: {id:x} {} of {n} tasks not done in time", left.len());
+        let count = left.len();
+        let rel = released.clone();
+        let freed = st::call_in(thread, want, Duration::from_secs(1), move || {
+            for (i, holder) in left {
+                if rel[i].swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    continue;
+                }
+                let mut h = holder;
+                let unpin: unsafe extern "system" fn(*mut u64) = unsafe { std::mem::transmute(base + UNPIN) };
+                unsafe { unpin(h.as_mut_ptr()) };
+            }
+        });
+        if freed.is_none() {
+            log!("scriptspawn: {id:x} {count} task holds not released (script thread {thread} ran no job)");
+        }
+    }
     (out.into_iter().map(Option::flatten).collect(), thread)
 }

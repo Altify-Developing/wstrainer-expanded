@@ -48,7 +48,7 @@ pub fn slider(_i: usize) -> Option<(Option<usize>, usize)> {
 }
 
 fn car(g: &Game) -> Option<u64> {
-    crate::spawn::nearest_vehicle(g, 3.0).filter(|&v| v != 0)
+    crate::vehx::mine_or_nearest(g, 3.0)
 }
 
 pub fn step(g: &Game, i: usize, fwd: bool) -> String {

@@ -23,6 +23,8 @@ pub const PART: [&str; 2] = ["Chest physics", "Butt physics"];
 static SCALED: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
 static AT: AtomicU64 = AtomicU64::new(0);
+/// The site last hooked (kept after unhook): remove retires its stub page.
+static SITE: AtomicU64 = AtomicU64::new(0);
 static GATEWAY: AtomicU64 = AtomicU64::new(0);
 static FACTOR: [AtomicU32; 2] = [AtomicU32::new(0x3f80_0000), AtomicU32::new(0x3f80_0000)];
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
@@ -96,6 +98,7 @@ fn install(g: &Game) {
     }, 2);
     if ok {
         AT.store(site, Ordering::SeqCst);
+        SITE.store(site, Ordering::SeqCst);
         log!("body physics: hooked ({} / {})", label(0), label(1));
     } else {
         log!("body physics: not hooked");
@@ -120,12 +123,19 @@ fn unhook() {
     }
 }
 
+/// stress.rs: whether the code hook is in.
+pub fn hooked() -> bool {
+    AT.load(Ordering::SeqCst) != 0
+}
+
 pub fn remove() {
     unhook();
     std::thread::sleep(std::time::Duration::from_millis(200));
     while IN_FLIGHT.load(Ordering::SeqCst) != 0 {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    // also covers a page from an earlier runtime unhook: the detour count is drained too
+    crate::vmhook::retire(SITE.load(Ordering::SeqCst));
 }
 
 extern "system" fn detour(node: u64, a2: u64, a3: u64, a4: u64, ctx: u64) -> u64 {

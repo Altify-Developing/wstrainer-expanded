@@ -191,7 +191,7 @@ pub fn tick(g: &Game) {
         return;
     }
     let g = *g;
-    let r = crate::scriptthread::call(move || {
+    let r = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
         let t = Instant::now();
         let (_, ents) = entities(&g)?;
         let me = native(PLAYER_PED_ID, &[])?;

@@ -20,7 +20,8 @@ use crate::locate::Game;
 use crate::log;
 use crate::scriptthread::{self as st, native};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 const REQUEST_SCRIPT_ASYNC: u64 = 0xC1D3_26E3_09B1_F532;
 const HAS_SCRIPT_WITH_NAME_HASH_LOADED: u64 = 0xBB37_C9E0_E033_A2A5;
@@ -130,6 +131,8 @@ pub const IDS: [usize; 1 + EVENTS.len()] = {
 
 /// (event index, thread id) of what we started.
 static STARTED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+/// Our own start threads (off the menu thread), joined on unload.
+static THREADS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
 fn hash(i: usize) -> u64 {
     u64::from(joaat(EVENTS[i].1))
@@ -144,8 +147,18 @@ pub fn index(name: &str) -> Option<usize> {
     EVENTS.iter().position(|e| e.1 == n).or_else(|| EVENTS.iter().position(|e| e.1.contains(&n) || e.0.to_ascii_lowercase().contains(&n)))
 }
 
+/// Script-thread wait for our calls (start threads, menu Stop, Reset everything, unload): a job not
+/// started within 1 s is dropped, so a stalled script thread cannot hold unload or the menu for 5 s.
+const WAIT: Duration = Duration::from_secs(1);
+
+/// STARTED is only changed on the script thread (start and stop_all run there in order), so an
+/// event started just before a stop is stopped too; tolerate poisoning on the game's thread.
+fn started() -> std::sync::MutexGuard<'static, Vec<(usize, u64)>> {
+    STARTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn loaded(h: u64) -> Option<bool> {
-    st::call(move || native(HAS_SCRIPT_WITH_NAME_HASH_LOADED, &[h]).map(|r| r[0] & 0xff != 0)).flatten()
+    st::call_for(WAIT, move || native(HAS_SCRIPT_WITH_NAME_HASH_LOADED, &[h]).map(|r| r[0] & 0xff != 0)).flatten()
 }
 
 /// Loads program `h` and waits until HAS_SCRIPT_WITH_NAME_HASH_LOADED is true.
@@ -186,6 +199,9 @@ pub fn ensure_loaded(g: &Game, h: u64) -> Result<(), &'static str> {
     let r = crate::scriptspawn::run_task(g, has_request_type, REQUEST_TYPE, REQUEST_SCRIPT_ASYNC, move |tok| vec![h, 0, u64::from(tok)]);
     log!("events: request {h:#x} task -> {}", if r.is_some() { "done" } else { "failed or timed out" });
     for _ in 0..50 {
+        if crate::stopping() {
+            return Err("unloading, not started");
+        }
         if loaded(h) == Some(true) {
             return Ok(());
         }
@@ -199,7 +215,7 @@ pub fn ensure_loaded(g: &Game, h: u64) -> Result<(), &'static str> {
 pub fn start(g: &Game, i: usize, stack: u64) -> String {
     let (name, prog) = EVENTS[i];
     let h = hash(i);
-    match st::call(move || native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0)).flatten() {
+    match st::call_for(WAIT, move || native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0)).flatten() {
         Some(true) => {}
         Some(false) => return format!("{name}: program {prog} not in the game files"),
         None => return format!("{name}: script thread busy or command not bound"),
@@ -207,10 +223,17 @@ pub fn start(g: &Game, i: usize, stack: u64) -> String {
     if let Err(e) = ensure_loaded(g, h) {
         return format!("{name}: {e}");
     }
-    let r = st::call(move || {
+    let r = st::call_for(WAIT, move || {
+        // unload has begun (its stop_all may already have run): start nothing new
+        if crate::stopping() {
+            return None;
+        }
         let args = [0u64; 8];
         let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, args.as_ptr() as u64, stack, 0]).map(|r| r[0] as u32 as u64);
         native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
+        if let Some(t) = t.filter(|&t| t != 0) {
+            started().push((i, t));
+        }
         t
     })
     .flatten();
@@ -218,15 +241,16 @@ pub fn start(g: &Game, i: usize, stack: u64) -> String {
         Some(0) | None => format!("{name}: start refused"),
         Some(t) => {
             log!("events: started {prog} ({h:#x}) thread {t} stack {stack}");
-            STARTED.lock().unwrap().push((i, t));
             format!("{name} started")
         }
     }
 }
 
+/// Menu Stop, Reset everything and unload. The list is taken on the script thread; if the job
+/// does not run, the list is kept for the next try.
 pub fn stop_all() -> String {
-    let ids: Vec<(usize, u64)> = std::mem::take(&mut *STARTED.lock().unwrap());
-    let r = st::call(move || {
+    let r = st::call_for(WAIT, || {
+        let ids = std::mem::take(&mut *started());
         let mut n = 0;
         for (_, t) in ids {
             if native(IS_THREAD_ACTIVE, &[t, 0]).is_some_and(|r| r[0] & 0xff != 0) {
@@ -238,8 +262,13 @@ pub fn stop_all() -> String {
     });
     match r {
         Some(n) => format!("stopped {n} event(s)"),
-        None => "script thread busy".into(),
+        None => format!("events not stopped, script thread busy ({} kept)", started().len()),
     }
+}
+
+/// How many started programs are still on the list (not yet stopped).
+pub fn pending() -> usize {
+    started().len()
 }
 
 pub fn label(t: usize) -> String {
@@ -275,12 +304,44 @@ pub fn activate(g: &Game, t: usize) -> String {
     }
 }
 
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
+
+/// On unload, after lib's STOP is set (`crate::nap` then returns false) and scriptthread::remove
+/// has closed the queue (pending calls return at once): wait up to SHUTDOWN_WAIT for our start
+/// threads.
+pub fn shutdown() {
+    let v = std::mem::take(&mut *THREADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    // the script thread is closed by now, so each script call returns at once and a start
+    // thread ends within a step; a thread still running when the DLL goes crashes the game,
+    // so the wait is generous (it is only long when something is really stuck)
+    let end = Instant::now() + SHUTDOWN_WAIT;
+    while v.iter().any(|h| !h.is_finished()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut left = 0;
+    for h in v {
+        if h.is_finished() {
+            let _ = h.join();
+        } else {
+            left += 1;
+        }
+    }
+    if left != 0 {
+        log!("events: {left} start thread(s) still running at unload");
+    }
+}
+
 /// Dev commands from mods\worldsmith\eventcmd.txt (one per line, file removed after):
 /// `event list` | `event stop` | `event <name> [stack]` (program name or part of the friendly name).
 pub fn devcmd_file(g: &Game) {
     let Some(path) = crate::log::beside("eventcmd.txt") else { return };
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
-    let _ = std::fs::remove_file(&path);
+    // moved aside first, so a line written while these run is not removed unread
+    let work = path.with_extension("processing");
+    if std::fs::rename(&path, &work).is_err() {
+        return;
+    }
+    let text = std::fs::read_to_string(&work).unwrap_or_default();
+    let _ = std::fs::remove_file(&work);
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let w: Vec<&str> = line.split_whitespace().collect();
         let out = match w.as_slice() {
@@ -312,5 +373,14 @@ mod tests {
         assert_eq!(super::joaat("freewaychallenge"), 0xE275_26D0);
         assert_eq!(super::joaat("streetracermeet"), 0xED91_2B03);
         assert_eq!(super::joaat("fightchallenge"), 0xD8EA_D8ED);
+    }
+
+    #[test]
+    fn stop_keeps_the_list_when_the_job_does_not_run() {
+        // no script thread in tests: call_for returns None at once
+        super::started().push((0, 0xDEAD_0002));
+        assert!(super::stop_all().contains("not stopped"));
+        assert!(super::started().contains(&(0, 0xDEAD_0002)));
+        super::started().retain(|s| s.1 != 0xDEAD_0002);
     }
 }

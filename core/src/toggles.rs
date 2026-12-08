@@ -70,7 +70,7 @@ const CAR_GOD: usize = 11;
 const CAR_FIX: usize = 12;
 const CAR_CLEAN: usize = 13;
 const SLOWMO: usize = 14;
-const FREEZE: usize = 15;
+pub(crate) const FREEZE: usize = 15;
 const REGEN: usize = 16;
 const IGNORED: usize = 17;
 const STAGGER: usize = 18;
@@ -88,7 +88,7 @@ pub(crate) const FIRST_PERSON: usize = 29;
 pub const WALLET: usize = 30;
 const SPEEDO: usize = 31;
 pub const FAST_RUN: usize = 32;
-const SEE_THROUGH: usize = 33;
+pub const SEE_THROUGH: usize = 33;
 pub const AGGRO: usize = 34;
 const FREECAM: usize = 35;
 const HIDE_HUD: usize = 36;
@@ -209,8 +209,10 @@ pub const REFUEL: u32 = 4;
 pub const FILTHY: u32 = 8;
 static ONCE: AtomicU32 = AtomicU32::new(0);
 
+/// Asked every worker tick (larp context, height, handling editor): bounded so a stalled script
+/// thread does not freeze the menu; no answer counts as on foot.
 pub fn in_vehicle() -> bool {
-    crate::scriptthread::call(|| {
+    crate::scriptthread::call_for(crate::scriptthread::POLL, || {
         let p = native(PLAYER_PED_ID, &[])?;
         native(GET_VEHICLE_PED_IS_USING, &[p[0], p[1], 0]).map(|r| r[0] != 0)
     })
@@ -351,6 +353,15 @@ pub fn fuel() -> Option<String> {
         tank([v[0], v[1]]).map(|(l, c)| format!("{l:.1} / {c:.1}"))
     })
     .flatten()
+}
+
+/// The proofs the damage-proof toggles hold (what playerx puts back after its melee blast shield).
+pub fn proof_bits() -> u64 {
+    proof_bits_of(ON.load(Ordering::Relaxed))
+}
+
+fn proof_bits_of(on: u64) -> u64 {
+    [(PROOFS, EXPLOSION_PROOF), (BULLET, BULLET_PROOF), (FIRE, FIRE_PROOF)].iter().filter(|(i, _)| on >> i & 1 == 1).fold(0, |a, (_, b)| a | b)
 }
 
 pub fn bits() -> u64 {
@@ -547,10 +558,23 @@ pub const VIGNETTES: [(&str, [f32; 4]); 8] = [
 ];
 pub static VIGNETTE: AtomicU32 = AtomicU32::new(0);
 const SLOT: usize = 0x80;
+/// Threads inside the vignette stub (lock inc on entry, lock dec before ret), so vignette_off
+/// knows when its page may be retired.
+const BUSY: usize = 0x88;
 const PRESETS: usize = 0x90;
 static VIGNETTE_AT: AtomicU64 = AtomicU64::new(0);
+/// The vignette stub page (kept after vignette_off, for retiring it).
+static VIGNETTE_PAGE: AtomicU64 = AtomicU64::new(0);
 static VIGNETTE_SLOT: AtomicU64 = AtomicU64::new(0);
 static VIGNETTE_FAILED: AtomicBool = AtomicBool::new(false);
+/// Vignette stub pages whose hook is out but which are not retired yet: turned off on the script
+/// thread (which must not wait), or still busy after 1 s. Retired by the next vignette_off off
+/// the script thread, at the latest at unload (lib.rs ws_stop), so free_retired can free them.
+static VIGNETTE_PENDING: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
+fn vignette_pending() -> std::sync::MutexGuard<'static, Vec<u64>> {
+    VIGNETTE_PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 pub fn set_vignette(k: usize) {
     let k = k % VIGNETTES.len();
@@ -573,12 +597,14 @@ fn vignette(on: bool) {
         return vignette_off();
     }
     let k = (VIGNETTE.load(Ordering::Relaxed) as usize % VIGNETTES.len()).max(1);
-    if VIGNETTE_AT.load(Ordering::SeqCst) == 0 && !VIGNETTE_FAILED.load(Ordering::Relaxed) {
+    // unload has begun (or already turned it off): never hook again
+    if VIGNETTE_AT.load(Ordering::SeqCst) == 0 && !VIGNETTE_FAILED.load(Ordering::Relaxed) && !crate::stopping() {
         let b = crate::scriptthread::game_base();
         let site = b + TC_TASK;
         let ok = crate::mem::read::<[u8; 16]>(site) == Some(TC_TASK_CODE)
             && crate::vmhook::patch_with(site, u64::from_le_bytes(TC_TASK_CODE[..8].try_into().unwrap()), |t, _| {
                 VIGNETTE_SLOT.store(t + SLOT as u64, Ordering::SeqCst);
+                VIGNETTE_PAGE.store(t, Ordering::SeqCst);
                 vignette_stub(b, t, k)
             }, 3);
         if ok {
@@ -597,16 +623,28 @@ fn vignette(on: bool) {
     }
 }
 
+/// `lock inc` (0x05) / `lock dec` (0x0d) qword [rip + to BUSY], appended to `c`.
+fn busy_count(c: &mut Vec<u8>, op: u8) {
+    c.extend([0xf0, 0x48, 0xff, op]);
+    let next = c.len() + 4;
+    c.extend(((BUSY as i64 - next as i64) as i32).to_le_bytes());
+}
+
 fn vignette_stub(b: u64, t: u64, k: usize) -> Vec<u8> {
-    let mut c = vec![0x48, 0x83, 0xec, 0x28, 0x48, 0xb8];
+    let mut c = vec![];
+    busy_count(&mut c, 0x05);
+    c.extend([0x48, 0x83, 0xec, 0x28, 0x48, 0xb8]);
     c.extend((b + TC_UPDATE).to_le_bytes());
     c.extend([0xff, 0xd0, 0x48, 0xb8]);
     c.extend((t + SLOT as u64).to_le_bytes());
     c.extend([0x48, 0x8b, 0x00, 0x0f, 0x10, 0x00, 0x48, 0xb8]);
     c.extend((b + TC_VIGNETTE).to_le_bytes());
-    c.extend([0x0f, 0x11, 0x00, 0xb0, 0x01, 0x48, 0x83, 0xc4, 0x28, 0xc3]);
+    c.extend([0x0f, 0x11, 0x00, 0xb0, 0x01]);
+    busy_count(&mut c, 0x0d);
+    c.extend([0x48, 0x83, 0xc4, 0x28, 0xc3]);
     c.resize(SLOT, 0xcc);
     c.extend((t + (PRESETS + 16 * k) as u64).to_le_bytes());
+    // BUSY starts at 0
     c.resize(PRESETS, 0);
     c.extend(VIGNETTES.iter().flat_map(|p| p.1).flat_map(f32::to_le_bytes));
     c
@@ -618,7 +656,67 @@ pub fn vignette_off() {
         VIGNETTE_SLOT.store(0, Ordering::SeqCst);
         unsafe { crate::vmhook::store_code(site, u64::from_le_bytes(TC_TASK_CODE[..8].try_into().unwrap())) };
         crate::log!("toggles: vignette back to the game's (timecycle task restored)");
+        let page = VIGNETTE_PAGE.load(Ordering::SeqCst);
+        if page != 0 {
+            let mut p = vignette_pending();
+            if !p.contains(&page) {
+                p.push(page);
+            }
+        }
     }
+    // the script thread must not wait here (the timecycle task may wait on it): its pages wait
+    // in VIGNETTE_PENDING for the next call off the script thread (at the latest, the unload)
+    if !crate::scriptthread::on_script_thread() {
+        retire_vignette_pages();
+    }
+}
+
+/// The pending pages to look at now: each once, never the page the hook currently jumps into
+/// (`active`, after the vignette was turned on again and reused that page).
+fn pages_to_retire(pending: Vec<u64>, active: Option<u64>) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::with_capacity(pending.len());
+    for p in pending {
+        if p != 0 && Some(p) != active && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn active_vignette_page() -> Option<u64> {
+    (VIGNETTE_AT.load(Ordering::SeqCst) != 0).then(|| VIGNETTE_PAGE.load(Ordering::SeqCst))
+}
+
+/// Retires every pending vignette page once no thread is inside it (waits up to 1 s per page,
+/// counted by the stub's BUSY slot). A page still busy stays pending (logged).
+fn retire_vignette_pages() {
+    let list = pages_to_retire(std::mem::take(&mut *vignette_pending()), active_vignette_page());
+    if list.is_empty() {
+        return;
+    }
+    // a thread that has just taken the jump has not counted itself yet
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut kept = Vec::new();
+    for page in list {
+        let busy = unsafe { &*((page + BUSY as u64) as *const AtomicU64) };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let mut idle = true;
+        while busy.load(Ordering::SeqCst) != 0 {
+            if std::time::Instant::now() > end {
+                idle = false;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if !idle {
+            crate::log!("toggles: vignette stub still busy after 1 s; its page is kept");
+            kept.push(page);
+        } else if active_vignette_page() != Some(page) {
+            // (turned on again meanwhile and reusing this page: it is in use, leave it)
+            crate::vmhook::retire_page(page);
+        }
+    }
+    vignette_pending().extend(kept);
 }
 
 fn restore(i: usize, c: &Ctx) {
@@ -655,7 +753,8 @@ fn restore(i: usize, c: &Ctx) {
         SLOWMO => {
             native(SET_TIME_SCALE, &[f(1.0)]);
         }
-        FREEZE => {
+        // Lock time at (worldx) holds the clock too: it lets it run when it goes off
+        FREEZE if crate::worldx::clock_may_run(false, crate::worldx::time_locked()) => {
             native(PAUSE_CLOCK, &[0, 0]);
         }
         REGEN => {
@@ -688,7 +787,7 @@ pub fn tick() {
     let ped = [p[0], p[1]];
     let player = native(GET_PLAYER_INDEX, &[]).map_or(0, |r| r[0]);
     let veh = native(GET_VEHICLE_PED_IS_USING, &[ped[0], ped[1], 0]).map(|r| [r[0], r[1]]).filter(|v| v[0] != 0);
-    let proofs = [(PROOFS, EXPLOSION_PROOF), (BULLET, BULLET_PROOF), (FIRE, FIRE_PROOF)].iter().filter(|(i, _)| on >> i & 1 == 1).fold(0, |a, (_, b)| a | b);
+    let proofs = proof_bits_of(on);
     let c = Ctx { ped, player, veh, proofs };
     let once = ONCE.swap(0, Ordering::Relaxed);
     if let Some(v) = c.veh {
@@ -1094,19 +1193,51 @@ fn cam_off() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn pending_vignette_pages_skip_the_active_one() {
+        use super::pages_to_retire;
+        assert_eq!(pages_to_retire(vec![], None), Vec::<u64>::new());
+        assert_eq!(pages_to_retire(vec![0x1000, 0x2000], None), vec![0x1000, 0x2000]);
+        assert_eq!(pages_to_retire(vec![0x1000, 0x2000], Some(0x2000)), vec![0x1000], "hooked again on that page");
+        assert_eq!(pages_to_retire(vec![0x1000, 0, 0x1000], Some(0x3000)), vec![0x1000], "zero and repeats dropped");
+    }
+
+    #[test]
+    fn vignette_stub_counts_threads_in_and_out() {
+        let c = super::vignette_stub(0x1_4000_0000, 0x1_3000_0000, 2);
+        assert_eq!(c.len(), super::PRESETS + 16 * super::VIGNETTES.len());
+        // both lock inc / lock dec address BUSY, relative to the next instruction
+        let locks: Vec<usize> = (0..super::SLOT - 8).filter(|&i| c[i..i + 3] == [0xf0, 0x48, 0xff]).collect();
+        assert_eq!(locks.len(), 2);
+        assert_eq!((c[locks[0] + 3], c[locks[1] + 3]), (0x05, 0x0d));
+        for i in locks {
+            let disp = i32::from_le_bytes(c[i + 4..i + 8].try_into().unwrap()) as i64;
+            assert_eq!(i as i64 + 8 + disp, super::BUSY as i64);
+        }
+        // returns 1 in al after the count goes down, as the game's own code does
+        let ret = c.iter().position(|&b| b == 0xc3).unwrap();
+        assert_eq!(c[ret - 14..ret - 9], [0xb0, 0x01, 0xf0, 0x48, 0xff]);
+        assert_eq!(c[ret - 4..=ret], [0x48, 0x83, 0xc4, 0x28, 0xc3]);
+        assert!(ret < super::SLOT);
+        assert_eq!(c[super::BUSY..super::BUSY + 8], [0; 8]);
+    }
+
+    #[test]
     fn vignette_stub_layout() {
         use super::{PRESETS, SLOT, VIGNETTES};
         let (b, t) = (0x7ff0_0000_0000, 0x7fef_0000_0000);
         let c = super::vignette_stub(b, t, 5);
         let q = |at: usize| u64::from_le_bytes(c[at..at + 8].try_into().unwrap());
-        assert_eq!(c[..6], [0x48, 0x83, 0xec, 0x28, 0x48, 0xb8]);
-        assert_eq!(q(6), b + 0x052a_9590);
-        assert_eq!(c[14..18], [0xff, 0xd0, 0x48, 0xb8]);
-        assert_eq!(q(18), t + SLOT as u64);
-        assert_eq!(c[26..34], [0x48, 0x8b, 0x00, 0x0f, 0x10, 0x00, 0x48, 0xb8]);
-        assert_eq!(q(34), b + 0x0ab4_98c8);
-        assert_eq!(c[42..52], [0x0f, 0x11, 0x00, 0xb0, 0x01, 0x48, 0x83, 0xc4, 0x28, 0xc3]);
-        assert!(c[52..SLOT].iter().all(|&x| x == 0xcc));
+        assert_eq!(c[..8], [0xf0, 0x48, 0xff, 0x05, 0x80, 0, 0, 0], "lock inc qword [rip + 0x80] = BUSY");
+        assert_eq!(c[8..14], [0x48, 0x83, 0xec, 0x28, 0x48, 0xb8]);
+        assert_eq!(q(14), b + 0x052a_9590);
+        assert_eq!(c[22..26], [0xff, 0xd0, 0x48, 0xb8]);
+        assert_eq!(q(26), t + SLOT as u64);
+        assert_eq!(c[34..42], [0x48, 0x8b, 0x00, 0x0f, 0x10, 0x00, 0x48, 0xb8]);
+        assert_eq!(q(42), b + 0x0ab4_98c8);
+        assert_eq!(c[50..55], [0x0f, 0x11, 0x00, 0xb0, 0x01]);
+        assert_eq!(c[55..63], [0xf0, 0x48, 0xff, 0x0d, 0x49, 0, 0, 0], "lock dec qword [rip + 0x49] = BUSY");
+        assert_eq!(c[63..68], [0x48, 0x83, 0xc4, 0x28, 0xc3]);
+        assert!(c[68..SLOT].iter().all(|&x| x == 0xcc));
         assert_eq!(q(SLOT), t + PRESETS as u64 + 16 * 5);
         assert_eq!(c.len(), PRESETS + 16 * VIGNETTES.len());
         let f = |at: usize| f32::from_le_bytes(c[at..at + 4].try_into().unwrap());
