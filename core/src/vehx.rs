@@ -378,10 +378,7 @@ pub fn tick(g: &Game) {
     NEXT_PAINT.store(now + RAINBOW_GAP, Ordering::Relaxed);
     // only the car you are in: the nearest car can be one beside you in traffic. refresh_mine
     // above may have just asked: reuse that answer instead of a second script-thread wait
-    let car = match reuse_answer(*MINE.lock().unwrap(), Instant::now()) {
-        Some(v) => v,
-        None => my_vehicle(g),
-    };
+    let car = my_vehicle(g);
     let old = *PAINTED.lock().unwrap();
     if old.is_some_and(|(v, _, _)| Some(v) != car) {
         unpaint(g);
@@ -405,15 +402,58 @@ pub fn tick(g: &Game) {
 /// does not answer in time (the next tick asks again). Also used by handling.rs (the car the
 /// editor reads) and menu.rs `carried` (teleport takes your car along), which must not pick the
 /// car beside you in traffic.
-/// Waits up to scriptthread::POLL: call it from the worker, never from the menu overlay thread
-/// (labels), which also runs the keyboard hook; that uses `my_vehicle_now`.
+/// Waits up to MINE_WAIT, and not at all when it answered within MINE_REUSE or did not answer
+/// within MINE_BACKOFF (pause menu, loading: no script frames): call it from the worker, never
+/// from the menu overlay thread (labels), which also runs the keyboard hook; that uses
+/// `my_vehicle_now`.
 pub(crate) fn my_vehicle(g: &Game) -> Option<u64> {
-    let r = ask_my_vehicle(g);
-    if let Some(v) = r {
-        *MINE.lock().unwrap() = Some((v, Instant::now()));
+    let now = Instant::now();
+    let last = *MINE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let missed = *MINE_MISSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match plan_ask(last, missed, now) {
+        Ask::Reuse(v) => v.filter(|&v| crate::spawn::is_live_vehicle(g, v)),
+        Ask::Skip => None,
+        Ask::Now => {
+            let r = ask_my_vehicle(g);
+            match r {
+                Some(v) => {
+                    *MINE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((v, Instant::now()));
+                    *MINE_MISSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                }
+                None => *MINE_MISSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now()),
+            }
+            r.flatten()
+        }
     }
-    r.flatten()
 }
+
+/// What my_vehicle does: reuse a very recent answer, skip asking while the script thread has
+/// just failed to answer, or ask.
+#[derive(Debug, PartialEq)]
+enum Ask {
+    Reuse(Option<u64>),
+    Skip,
+    Now,
+}
+
+fn plan_ask(last: Option<(Option<u64>, Instant)>, missed: Option<Instant>, now: Instant) -> Ask {
+    if let Some(v) = reuse_answer(last, now) {
+        return Ask::Reuse(v);
+    }
+    if missed.is_some_and(|m| now.saturating_duration_since(m) < MINE_BACKOFF) {
+        return Ask::Skip;
+    }
+    Ask::Now
+}
+
+/// review12 (Review 8 #2): how long the worker waits for the script thread to say which car you
+/// are in. Scripts run every frame, so an answer takes one frame; scriptthread::POLL (1 s) made
+/// every car action, teleport and handling step stall a full second whenever frames stopped.
+const MINE_WAIT: Duration = Duration::from_millis(300);
+/// After a missed answer, how long my_vehicle answers "not known" without waiting again.
+const MINE_BACKOFF: Duration = Duration::from_secs(1);
+/// When my_vehicle last got no answer from the script thread.
+static MINE_MISSED: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// my_vehicle's answer: Some(None) = on foot or no car near, None = the script thread did not answer.
 fn ask_my_vehicle(g: &Game) -> Option<Option<u64>> {
@@ -422,7 +462,7 @@ fn ask_my_vehicle(g: &Game) -> Option<Option<u64>> {
         return Some(None);
     }
     let base = g.base;
-    crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
+    crate::scriptthread::call_for(MINE_WAIT, move || {
         let me = native(PLAYER_PED_ID, &[])?;
         let v = native(GET_VEHICLE_PED_IS_USING, &[me[0], me[1], 0])?;
         pick_handle(&near, [v[0], v[1]], |e| crate::scriptthread::handle_of(base, e))
@@ -471,7 +511,7 @@ fn reuse_answer(last: Option<(Option<u64>, Instant)>, now: Instant) -> Option<Op
 /// The car you are in, or when on foot (or the script thread does not answer) the nearest car
 /// within `r` m. For the menu's car actions, which are meant for a car next to you as well but
 /// must not pick the car beside you in traffic while you are in your own. Worker only (waits up
-/// to scriptthread::POLL).
+/// to MINE_WAIT, see my_vehicle).
 pub(crate) fn mine_or_nearest(g: &Game, r: f32) -> Option<u64> {
     my_vehicle(g).or_else(|| crate::spawn::nearest_vehicle(g, r)).filter(|&v| v != 0)
 }
@@ -686,6 +726,20 @@ junk
         assert_eq!(reuse_answer(Some((None, t)), later(50)), Some(None), "on foot is an answer too");
         assert_eq!(reuse_answer(Some((Some(5), t)), t + MINE_REUSE), None, "older: ask again");
         assert_eq!(reuse_answer(Some((Some(5), later(10))), t), Some(Some(5)));
+    }
+
+    #[test]
+    fn my_vehicle_does_not_wait_again_right_after_a_miss() {
+        // review12 (Review 8 #2): a stalled script thread costs one MINE_WAIT per MINE_BACKOFF
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        assert_eq!(plan_ask(None, None, t), Ask::Now);
+        assert_eq!(plan_ask(Some((Some(5), t)), None, at(50)), Ask::Reuse(Some(5)));
+        assert_eq!(plan_ask(Some((None, t)), None, at(50)), Ask::Reuse(None), "on foot is an answer");
+        assert_eq!(plan_ask(Some((Some(5), t)), Some(at(300)), at(400)), Ask::Skip, "just missed: no wait");
+        assert_eq!(plan_ask(Some((Some(5), t)), Some(at(300)), at(300) + MINE_BACKOFF), Ask::Now, "later: ask again");
+        assert_eq!(plan_ask(None, Some(at(10)), t), Ask::Skip, "clock order does not matter");
+        assert!(MINE_WAIT < crate::scriptthread::POLL && MINE_WAIT >= Duration::from_millis(100));
     }
 
     #[test]
