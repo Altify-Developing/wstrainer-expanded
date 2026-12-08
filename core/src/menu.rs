@@ -2276,6 +2276,9 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             wrap_text(t, rect(pad, panel_h + gap + s(9), w - pad, hh), 0xf0f0f4, f_row);
         }
         GdiFlush();
+        // the last font drawn is still selected: swap in the stock font first, or DeleteObject fails
+        // on it and one font leaks per menu frame
+        SelectObject(dc, GetStockObject(SYSTEM_FONT));
         for f in [f_title, f_bar, f_row, f_small, f_foot, f_arrow, f_credit] {
             DeleteObject(f);
         }

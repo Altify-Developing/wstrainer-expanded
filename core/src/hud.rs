@@ -110,7 +110,7 @@ pub fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, 0x00ff_ffff);
         let font = CreateFontW(-((17.0 * k) as i32), 0, 0, 0, 600, 0, 0, 0, 0, 0, 0, ANTIALIASED_QUALITY as u32, 0, wide("Consolas").as_ptr());
-        SelectObject(dc, font);
+        let old_font = SelectObject(dc, font);
         for (n, l) in lines.iter().enumerate() {
             let t = wide(l);
             let mut r = RECT { left: pad, top: pad + line_h * n as i32, right: w - pad, bottom: pad + line_h * (n as i32 + 1) };
@@ -119,6 +119,9 @@ pub fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
         GdiFlush();
         let n = cover.len();
         cover.copy_from_slice(std::slice::from_raw_parts(bits as *const u32, n));
+        // deselect the font before deleting it: DeleteObject fails on an object still selected
+        // into a DC, which leaked one GDI font per overlay frame (GDI handle exhaustion in minutes)
+        SelectObject(dc, old_font);
         SelectObject(dc, old);
         DeleteObject(font);
         DeleteObject(bmp);
