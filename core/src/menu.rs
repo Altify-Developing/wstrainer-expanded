@@ -252,9 +252,9 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 49] = [
+const SECTIONS: [(&str, &str, &[usize]); 50] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, SUB + 46, SUB + 47]),
-    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT]),
+    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, SUB + ATTACHMENTS]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD]),
     ("Character & body", "Switch character, play as someone else, phone off, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, crate::phone::PHONE_OFF, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards (formation, weapons), nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, crate::guardx::IDS[0], crate::guardx::IDS[1], crate::guardx::IDS[2], crate::guardx::IDS[3], crate::guardx::IDS[4], crate::guardx::IDS[5], 48, 61, 54]),
@@ -308,7 +308,12 @@ const SECTIONS: [(&str, &str, &[usize]); 49] = [
     ("Cheats", "The game's cheat list: invincibility, weapons, wanted level, weather, time, drunk, parachute, vehicle spawns", &crate::cheats::IDS),
     // actions.rs category 9: section 48, listed in Actions
     (crate::actions::CATEGORIES[9], "You and 1 to 3 nearest people with game animations: beach, picnic, photo, dancing, cheering, toasts, workouts", &ACT_9),
+    // weaponmods.rs: section 49, listed in Weapons
+    ("Attachments", "Scopes, suppressors, grips, extended mags, flashlights: the mods the weapon in your hand can take, on or off (experimental)", &crate::weaponmods::ATTACH_IDS),
 ];
+
+/// Weapons > Attachments (weaponmods.rs): its rows follow the weapon in hand.
+const ATTACHMENTS: usize = 49;
 
 // Director (director.rs): the catalogs, then its own rows.
 const DIRECTOR: [usize; 5 + crate::director::ITEMS.len()] = {
@@ -1366,6 +1371,7 @@ fn applies(i: usize, h: &Here) -> bool {
         78 => crate::swap::is_borrowed(),
         90 => crate::outfit::active(),
         48 => crate::people::has_guards(),
+        t @ crate::weaponmods::SLOT0..crate::weaponmods::END => crate::weaponmods::shown(t),
         _ => true,
     }
 }
@@ -1382,8 +1388,9 @@ fn refresh_here(g: &Game) {
         }
         *last = Some(std::time::Instant::now());
     }
+    let attach = MENU.lock().unwrap().section == Some(ATTACHMENTS) && crate::weaponmods::rescan();
     let Some(h) = sense(g) else { return };
-    let changed = std::mem::replace(&mut *HERE.lock().unwrap(), h) != h;
+    let changed = std::mem::replace(&mut *HERE.lock().unwrap(), h) != h || attach;
     let mut m = MENU.lock().unwrap();
     if changed && m.at.is_none() && m.var.is_none() && m.cars.is_none() && m.pick.is_none() && !m.slots && !m.saved {
         let level = m.sel.len() - 1;

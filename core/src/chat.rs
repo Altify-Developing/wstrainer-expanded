@@ -48,11 +48,11 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 58] = [
+const COMMANDS: [&str; 59] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey",
     // dev verbs (bodyscale::run_line, director, moves, ...)
-    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective",
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach",
 ];
 
 const HELP: [&str; 6] = [
@@ -60,7 +60,7 @@ const HELP: [&str; 6] = [
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /dv, /fix, /clean, /flip",
     "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
     "/size <part> <k>, /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
-    "/me <text>, /ooc <text>, /report <text>, /clear, /chatkey slash|t",
+    "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
     "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
 ];
 
@@ -588,6 +588,9 @@ fn run(g: &Game, line: &str) -> String {
         ("bring", _) => bring_or_goto(g, true),
         ("goto", _) => bring_or_goto(g, false),
         ("chatkey", _) => set_key(rest),
+        ("attach", [] | ["list"]) => crate::weaponmods::devcmd(&["attach", "list"]),
+        ("attach", [n, ..]) => crate::weaponmods::devcmd(&["attach", n]),
+        ("detach", [n, ..]) => crate::weaponmods::devcmd(&["detach", n]),
         _ => match dev(g, line) {
             r if r == "unknown" => format!("unknown command /{cmd} (/help)"),
             r => r,
