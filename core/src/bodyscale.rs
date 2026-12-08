@@ -128,7 +128,27 @@ const SAG_DEG: f32 = 1.5;
 const SAG_MAX_DEG: f32 = 14.0;
 /// Inward yaw of each breast per unit of growth (they splay outward in the rest pose), capped.
 const YAW_DEG: f32 = 14.0;
-const YAW_MAX_DEG: f32 = 25.0;
+const YAW_MAX_DEG: f32 = 18.0;
+/// Past this growth the inward yaw slows to YAW_TAIL_DEG per unit (the tips crossed at 3x+).
+const YAW_KNEE: f32 = 0.8;
+const YAW_TAIL_DEG: f32 = 5.0;
+/// Midline: the inward shift is 2 cm per unit up to IN_KNEE, then only IN_TAIL_M per unit, so the
+/// inner surfaces meet instead of passing into each other; above MED_FROM the sideways (medial)
+/// scale of the main breast bone is flattened and the bone moves out by half the lost width, so
+/// the inner face presses flat against the other breast.
+const IN_M: f32 = 0.02;
+const IN_KNEE: f32 = 0.6;
+const IN_TAIL_M: f32 = 0.0;
+const MED_FROM: f32 = 0.4;
+const MED_FLAT: f32 = 0.2;
+const MED_R_M: f32 = 0.06;
+
+fn chest_in(g: f32) -> f32 {
+    if g <= IN_KNEE { IN_M * g } else { IN_M * IN_KNEE + IN_TAIL_M * (g - IN_KNEE) }
+}
+fn med_flat(g: f32) -> f32 {
+    1.0 / (1.0 + MED_FLAT * (g - MED_FROM).max(0.0))
+}
 /// Each cheek turns outward about the vertical so the inner surfaces part (a cleft).
 const BUTT_YAW_DEG: f32 = 8.0;
 const BUTT_YAW_MAX_DEG: f32 = 15.0;
@@ -622,11 +642,119 @@ pub fn devcmd(g: &Game) {
                 "set".into()
             }
             ["back"] => crate::swap::back_to_me(),
+            ["skin", rest @ ..] => skin(g, rest),
+            // raw: nat <hash hex> [f1.0 | i3 | hname]...: a native on the player ped, for probing
+            ["nat", h, rest @ ..] => match (crate::game::player_ped(g), u64::from_str_radix(h.trim_start_matches("0x"), 16)) {
+                (Ok(me), Ok(h)) => {
+                    let a: Vec<u64> = rest.iter().map(|x| arg(x)).collect();
+                    format!("{:x?}", crate::scriptthread::entity_cmd(g.base, me, h, &a))
+                }
+                _ => "bad".into(),
+            },
+            ["bones", which] => dump_bones(which),
             ["mark", ..] => String::new(),
             _ => "unknown".into(),
         };
         log!("devcmd: {line} -> {out}");
     }
+}
+
+static LAST_CTX: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// Dev: every data-0 bone of the player's skeleton (index, hash, parent, whether its scale lane
+/// is usable, default scale), or only the subtree under `which` (a bone name or hash), written to
+/// bones-<which>.txt beside the log.
+fn dump_bones(which: &str) -> String {
+    let ctx = LAST_CTX[0].load(Ordering::Relaxed);
+    if why_not(ctx).is_some() {
+        return "no player skeleton yet (set a size first)".into();
+    }
+    let (Some(tracks), Some(s)) = (read::<u64>(ctx + 0xc0), read::<u64>(ctx + 0xc8)) else { return "unreadable".into() };
+    let Some(sd) = read::<u64>(s + 0x18).filter(|&p| ptr_ok(p)) else { return "no data 0".into() };
+    let (Some(n), Some(size), Some(tab), Some(defs)) = (read::<u16>(sd + 0x6c), read::<u32>(sd + 0x18), read::<u64>(sd + 0x20), read::<u64>(sd + 0x28)) else { return "bad data".into() };
+    let mut hash = vec![0u32; usize::from(n)];
+    for i in 0..u64::from(size.min(0x1_0000)) {
+        if let Some([h, v]) = read::<[u32; 2]>(tab + 8 * i)
+            && h != u32::MAX
+            && (v as usize) < hash.len()
+        {
+            hash[v as usize] = h;
+        }
+    }
+    let rec = |b: u32| read::<[u16; 6]>(tracks + 0x20 + 12 * u64::from(b)).unwrap_or([0xffff; 6]);
+    let mut uses: HashMap<u16, u32> = HashMap::new();
+    for b in 0..u32::from(n) {
+        *uses.entry(rec(b)[2] & 0x7fff).or_insert(0) += 1;
+    }
+    let root = if which == "all" { None } else { u32::from_str_radix(which.trim_start_matches("0x"), 16).ok().filter(|_| which.starts_with("0x")).or(Some(joaat(which))) };
+    let top = root.and_then(|h| hash.iter().position(|&x| x == h)).map(|i| i as u32);
+    if root.is_some() && top.is_none() {
+        return format!("{which} not on this skeleton");
+    }
+    let mut out = String::new();
+    for b in 0..u32::from(n) {
+        let mut a = b;
+        let mut depth = 0;
+        let mut under = top.is_none();
+        for _ in 0..64 {
+            if Some(a) == top {
+                under = true;
+                break;
+            }
+            let p = u32::from(rec(a)[3] & 0x7ff);
+            if p == 0x7ff || p >= u32::from(n) {
+                break;
+            }
+            a = p;
+            depth += 1;
+        }
+        if !under {
+            continue;
+        }
+        let w = rec(b);
+        let lane = w[2] & 0x7fff;
+        let ok = w[2] & 0x8000 == 0 && uses.get(&lane) == Some(&1);
+        let d = read::<[f32; 3]>(defs + 0x50 * u64::from(b) + 0x20).unwrap_or([f32::NAN; 3]);
+        let t = read::<[f32; 3]>(defs + 0x50 * u64::from(b) + 0x10).unwrap_or([f32::NAN; 3]);
+        out += &format!("{b}	{:08x}	parent {}	depth {depth}	scale_lane {}	def {d:?}	rest_t {t:?}
+", hash[b as usize], w[3] & 0x7ff, if ok { "yes" } else { "no" });
+    }
+    let Some(path) = crate::log::beside(&format!("bones-{which}.txt")) else { return "no path".into() };
+    let lines = out.lines().count();
+    let _ = std::fs::write(&path, out);
+    format!("{lines} bones to bones-{which}.txt")
+}
+
+fn arg(x: &str) -> u64 {
+    match x.split_at(1) {
+        ("f", v) => u64::from(v.parse::<f32>().unwrap_or(0.0).to_bits()),
+        ("h", v) => u64::from(joaat(v)),
+        ("i", v) => v.parse::<i64>().unwrap_or(0) as u64,
+        _ => x.parse::<i64>().unwrap_or(0) as u64,
+    }
+}
+
+/// Skin and surface states (dev command and the Skin menu): wet, sweat (the oily sheen; the game
+/// has no sunscreen native), dirt, dirt preset (mud / sand looks), a damage pack, clear.
+pub fn skin(g: &Game, w: &[&str]) -> String {
+    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    let f = |i: usize| w.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+    let c = |h: u64, a: &[u64]| crate::scriptthread::entity_cmd(g.base, me, h, a).is_some();
+    let b = |x: f32| u64::from(x.to_bits());
+    let ok = match w.first().copied().unwrap_or("") {
+        "wet" => {
+            let v = f(1);
+            c(0x8F17_5D34_0630_0A44, &[b(v)]) & c(0x2DA8_E55F_BB34_9BB8, &[b(2.0 * v)]) & c(0x1012_8FD6_A87E_E4A5, &[b(v)]) & c(0xF035_1518_3149_9B64, &[b(v)])
+        }
+        "sweat" | "oil" => c(0xA69C_82E0_D84F_BFA0, &[b(100.0 * f(1))]),
+        "dirt" => c(0x93CA_7214_A2F6_FBF2, &[b(f(1))]) & c(0xE872_23F8_BC3B_8547, &[0, (f(1) * 100.0) as u64]),
+        "preset" => c(0x895D_CFB4_6986_74C9, &[f(1) as u64]),
+        "damage" => c(0x7734_F6C0_B920_6E78, &[u64::from(joaat(w.get(1).unwrap_or(&""))), b(0.0), b(1.0)]),
+        "clear" => c(0x255B_C181_638D_F889, &[]) & c(0xEBD9_4156_96AC_CF5C, &[]) & c(0x597B_AD5A_9A7A_26AA, &[]) & c(0x5A5B_A7E8_701D_D98A, &[]) & c(0x93CA_7214_A2F6_FBF2, &[b(0.0)]),
+        _ => return "skin wet|sweat|oil|dirt <0..1> | preset <n> | damage <pack> | clear".into(),
+    };
+    let r = |h: u64| crate::scriptthread::entity_cmd(g.base, me, h, &[]).map_or(f32::NAN, |r| f32::from_bits(r[0] as u32));
+    format!("{} ok={ok} wet={} sweat={} dirt={}", w.join(" "), r(0x4C68_AA23_7855_126A), r(0x3EBF_ABE9_D5A7_677E), r(0xE9FD_50E9_639E_69CC))
 }
 
 /// Dev: a scripted camera around the player: angle from her facing (0 = in front, 90 = her
@@ -819,8 +947,11 @@ pub fn remove() {
     while IN_FLIGHT.load(Ordering::SeqCst) != 0 {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    // Pose pools are refilled every frame and reused, so nothing is written back here.
-    drop(HOOK.lock().unwrap().take());
+    // Scale lanes are refilled every frame, but shift and turn lanes persist: write every
+    // recorded original back so a reload or unload does not leave (and later compound) offsets.
+    if let Some(mut h) = HOOK.lock().unwrap().take() {
+        restore_all(&mut h.wrote);
+    }
 }
 
 /// Hooked on the skeleton update proper (RVA 0x429d220): arg 3 is a float (xmm2), arg 5 is the
@@ -855,6 +986,7 @@ fn before(ctx: u64, args: [u64; 3]) {
     }
     let Some(mat) = read::<u64>(ctx + 0xd0).filter(|&m| m != 0) else { return };
     let Some(who) = TARGET.iter().position(|t| t.load(Ordering::Relaxed) == mat) else { return };
+    LAST_CTX[who].store(ctx, Ordering::Relaxed);
     TARGET_HITS.fetch_add(1, Ordering::Relaxed);
     let f: [f32; N] = std::array::from_fn(|p| {
         let v = f32::from_bits(FACTOR[who][p].load(Ordering::Relaxed));
@@ -862,7 +994,9 @@ fn before(ctx: u64, args: [u64; 3]) {
     });
     let Ok(mut h) = HOOK.try_lock() else { return };
     let h = h.get_or_insert_with(Hook::default);
-    if f.iter().all(|&x| x == 1.0) && h.wrote.is_empty() {
+    if f.iter().all(|&x| x == 1.0) {
+        // back to the game's sizes (Reset): undo shifts and turns too, which lift() skips at 1x
+        restore_all(&mut h.wrote);
         return;
     }
     let Some(key) = read::<[u64; 4]>(ctx + 0xc0) else { return };
@@ -907,11 +1041,12 @@ fn before(ctx: u64, args: [u64; 3]) {
             let slot = pool + bone.slot;
             if slot % 16 == 0 {
                 if wrote.len() > 4096 {
-                    wrote.clear();
+                    restore_all(wrote);
                 }
                 let mut a = axes(f[p], bone);
                 if p == 0 && !bone.soft {
                     a[1] *= 1.0 + PROJ_SCALE * (f[0] - 1.0 - PROJ_FROM).max(0.0);
+                    a[2] *= med_flat((f[0] - 1.0).max(0.0));
                 }
                 let iso = ISO.load(Ordering::Relaxed);
                 a = a.map(|x| x * shape_mod(bone.hash, &f));
@@ -928,7 +1063,7 @@ fn before(ctx: u64, args: [u64; 3]) {
             if OFFSETS && (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
                 let steps = if p == 0 && !bone.soft { f[LIFT] - 1.0 } else { 0.0 };
                 let (d, r) = if bone.soft { ([0.0; 3], QI) } else { mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() }))) };
-                lift(pool, bone, f[p], steps, d, r, wrote);
+                lift(pool, bone, p, f[p], steps, d, r, wrote);
             }
         }
     }
@@ -936,9 +1071,17 @@ fn before(ctx: u64, args: [u64; 3]) {
 
 /// Bone shift for directional growth (part `push`), and for the chest the lift: pitch the breast bone up about its local z
 /// (local +y points out of the chest, +x up) and shift it slightly up and forward.
-fn lift(pool: u64, bone: &Bone, size: f32, steps: f32, extra: [f32; 3], turn: [f32; 4], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
+fn lift(pool: u64, bone: &Bone, part: usize, size: f32, steps: f32, extra: [f32; 3], turn: [f32; 4], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
     let grow = (size.clamp(STEPS[0], STEPS[STEPS.len() - 1]) - 1.0).max(0.0);
-    let d = [bone.push[0] * grow + LIFT_UP_M * steps + extra[0], bone.push[1] * grow + LIFT_OUT_M * steps.max(0.0) + extra[1], bone.push[2] * grow + extra[2]];
+    let side = if part == 0 && !bone.soft {
+        // inward (sign of push z) capped near the midline, minus the medial flattening's move out
+        let sz = (1.0 + grow).powf(bone.gain * bone.shape[2]);
+        let out = 0.5 * MED_R_M * sz * (1.0 - med_flat(grow));
+        bone.push[2].signum() * (chest_in(grow) - out)
+    } else {
+        bone.push[2] * grow
+    };
+    let d = [bone.push[0] * grow + LIFT_UP_M * steps + extra[0], bone.push[1] * grow + LIFT_OUT_M * steps.max(0.0) + extra[1], side + extra[2]];
     if let Some((lane, def)) = bone.pos {
         let slot = pool + lane;
         if let Some(cur) = read::<[u32; 3]>(slot) {
@@ -1068,7 +1211,8 @@ fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, m: &[f32; 
             turn = [axis[0] / n * ang.sin(), 0.0, axis[2] / n * ang.sin(), ang.cos()];
         }
         // yaw about local x (up): turns +y (out of the chest) toward -z * zout, i.e. inward
-        let yaw = -(YAW_DEG * grow).min(YAW_MAX_DEG).to_radians() / 2.0 * bone.zout;
+        let deg = YAW_DEG * grow.min(YAW_KNEE) + YAW_TAIL_DEG * (grow - YAW_KNEE).max(0.0);
+        let yaw = -deg.min(YAW_MAX_DEG).to_radians() / 2.0 * bone.zout;
         turn = qmul([yaw.sin(), 0.0, 0.0, yaw.cos()], turn);
     }
     if part == 2 && grow > 0.0 {
@@ -1377,10 +1521,35 @@ fn put(slot: u64, old: [u32; 3], new: [u32; 3]) -> bool {
     if !ptr_ok(slot) || read::<[u32; 3]>(slot).is_none() {
         return false;
     }
-    (0..3).all(|i| {
-        let at = unsafe { &*((slot + 4 * i as u64) as *const AtomicU32) };
-        old[i] == new[i] || at.compare_exchange(old[i], new[i], Ordering::SeqCst, Ordering::SeqCst).is_ok()
-    })
+    let lane = |i: usize| unsafe { &*((slot + 4 * i as u64) as *const AtomicU32) };
+    for i in 0..3 {
+        if old[i] != new[i] && lane(i).compare_exchange(old[i], new[i], Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            // partial write: roll back the lanes that went through, so nothing is left scaled
+            // without a record of its original
+            for j in 0..i {
+                let _ = lane(j).compare_exchange(new[j], old[j], Ordering::SeqCst, Ordering::SeqCst);
+            }
+            return false;
+        }
+    }
+    true
+}
+
+/// Write every recorded original back where the lane still holds the value written, then forget
+/// them all. Rotation keys (slot | 1) get their w lane recomputed so the quaternion stays unit.
+fn restore_all(wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
+    for (k, (o, w)) in wrote.drain() {
+        let slot = k & !1;
+        if read::<[u32; 3]>(slot) == Some(w) && put(slot, w, o) && k & 1 == 1 && o.iter().all(|&x| x != MARK) {
+            let v = o.map(f32::from_bits);
+            let n = v.iter().map(|x| x * x).sum::<f32>();
+            if n <= 1.0 && let Some(cw) = read::<u32>(slot + 12) {
+                let ww = (1.0 - n).sqrt().copysign(f32::from_bits(cw));
+                let at = unsafe { &*((slot + 12) as *const AtomicU32) };
+                let _ = at.compare_exchange(cw, ww.to_bits(), Ordering::SeqCst, Ordering::SeqCst);
+            }
+        }
+    }
 }
 
 /// Why a context cannot be the posed skeleton this file reads, or None when it looks right.
