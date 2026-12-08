@@ -242,7 +242,7 @@ fn write_line(text: &str) {
 pub fn devcmd(g: &Game, w: &[&str]) -> String {
     match w {
         ["stop"] => stop(),
-        ["status"] => match &*RUN.lock().unwrap() {
+        ["status"] => match &*run_lock() {
             Some(r) => format!("pedtest: model {}/{} ({:?}), {} with failures so far", (r.at + 1).min(r.list.len()), r.list.len(), r.stage, r.broken),
             None => "pedtest: not running".into(),
         },
@@ -268,7 +268,7 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
 }
 
 fn start(g: &Game, n: usize, sex: Option<Sex>, seed: u64) -> String {
-    if RUN.lock().unwrap().is_some() {
+    if run_lock().is_some() {
         return "pedtest: already running (pedtest stop)".into();
     }
     if n == 0 {
@@ -283,12 +283,21 @@ fn start(g: &Game, n: usize, sex: Option<Sex>, seed: u64) -> String {
     log!("pedtest: start seed {seed} {}: {}", sex.map_or("any", Sex::word), names.join(" "));
     let now = Instant::now();
     let k = list.len();
-    *RUN.lock().unwrap() = Some(Run { g: *g, list, at: 0, stage: Stage::Spawn, next: now, since: now, cur: None, broken: 0 });
+    *run_lock() = Some(Run { g: *g, list, at: 0, stage: Stage::Spawn, next: now, since: now, cur: None, broken: 0 });
     format!("pedtest: {k} models (cap {MAX_N}), seed {seed}, log {LOG_FILE}")
 }
 
+/// RUN, also after a panic in a step (lib.rs `guard` catches it but the mutex stays poisoned):
+/// otherwise every later tick, `pedtest stop` and the unload in ws_stop would panic too, and the
+/// person would never be deleted.
+fn run_lock() -> std::sync::MutexGuard<'static, Option<Run>> {
+    RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn stop() -> String {
-    let Some(mut r) = RUN.lock().unwrap().take() else { return "pedtest: not running".into() };
+    let Some(mut r) = run_lock().take() else { return "pedtest: not running".into() };
+    // put a pending probe write back while the person still exists (it is in its skeleton)
+    crate::bodyscale::probe_clear();
     if let Some(mut c) = r.cur.take() {
         cleanup(&r.g, &mut c);
         if c.row.get("error") == "-" {
@@ -296,14 +305,13 @@ fn stop() -> String {
         }
         write_line(&c.row.line());
     }
-    crate::bodyscale::probe_clear();
     log!("pedtest: stopped at {}/{}", r.at, r.list.len());
     format!("pedtest: stopped at {}/{} ({} with failures)", r.at, r.list.len(), r.broken)
 }
 
 /// Unload (lib.rs ws_stop, before the script thread closes): end a running sweep and remove its person.
 pub fn shutdown() {
-    if RUN.lock().unwrap().is_some() {
+    if run_lock().is_some() {
         log!("unload: {}", stop());
     }
 }
@@ -329,7 +337,14 @@ fn cleanup(g: &Game, c: &mut Cur) -> String {
 
 /// Worker tick: one step of the running sweep when it is due.
 pub fn tick(_g: &Game) {
-    let mut s = RUN.lock().unwrap();
+    // a step panicked last time (caught by lib.rs guard): end the sweep and delete its person
+    // instead of running the same step again every tick
+    if RUN.is_poisoned() {
+        RUN.clear_poison();
+        log!("pedtest: a step failed (panic, see above): {}", stop());
+        return;
+    }
+    let mut s = run_lock();
     let Some(r) = s.as_mut() else { return };
     if Instant::now() < r.next {
         return;
@@ -657,6 +672,21 @@ zzzz\t00000000\ta_f_y_aa_bad_key_mixed_mid_00\tpacks.rpf/x\n";
         assert_eq!(pick(&many, 1000, None, 5).len(), MAX_N);
         assert_eq!(pick(&many, 10, None, 5), pick(&many, 10, None, 5));
         assert_ne!(pick(&many, 10, None, 5), pick(&many, 10, None, 6));
+    }
+
+    #[test]
+    fn a_poisoned_run_still_stops() {
+        // a step that panicked while holding RUN must not make stop / unload panic as well
+        let _ = std::thread::spawn(|| {
+            let _held = RUN.lock();
+            panic!("test: a step panics");
+        })
+        .join();
+        assert!(RUN.is_poisoned());
+        assert!(run_lock().is_none());
+        assert_eq!(stop(), "pedtest: not running");
+        shutdown();
+        RUN.clear_poison();
     }
 
     #[test]
