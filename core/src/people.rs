@@ -1102,6 +1102,12 @@ fn nearest_person(g: &Game) -> Option<(u64, [u64; 2])> {
     Some((read::<u64>(ptr(e + 0x20) + 0x60).filter(|&k| k != 0)?, h))
 }
 
+/// Model key and worn outfit of the closest live person (10 m), as nearest_person picks.
+pub fn nearest_model(g: &Game) -> Option<(u64, u32)> {
+    let (model, h) = nearest_person(g)?;
+    Some((model, crate::outfit::equipped(h)))
+}
+
 pub fn spawn_copy(g: &Game, model: u64, outfit: u32) -> String {
     let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
     let Some(p) = crate::game::world_position(me) else { return "no player".into() };

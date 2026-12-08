@@ -3,6 +3,7 @@ use crate::locate::Game;
 use crate::log;
 use crate::scriptthread::{PLAYER_PED_ID, native};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 const GET_PLAYER_INDEX: u64 = 0x26A8_372B_B81C_7A4F;
 const CHANGE_PLAYER_TO_PED: u64 = 0x0AB7_68C9_0340_657C;
@@ -107,6 +108,10 @@ pub fn play_nearest(g: &Game) -> String {
 }
 
 pub fn play_as(g: &Game, key: u64, name: &str) -> String {
+    play_as_dressed(g, key, name, 0)
+}
+
+fn play_as_dressed(g: &Game, key: u64, name: &str, outfit: u32) -> String {
     if ORIGINAL.lock().unwrap().is_some() {
         return "go back to yourself first".into();
     }
@@ -118,6 +123,9 @@ pub fn play_as(g: &Game, key: u64, name: &str) -> String {
         Ok(p) => p,
         Err(e) => return format!("{name}: {e}"),
     };
+    if outfit != 0 && !crate::outfit::wear_hash(g, p, outfit) {
+        log!("swap: outfit {outfit:08x} not applied to {name}");
+    }
     let r = crate::scriptthread::call(move || {
         let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;
         if let Some(why) = busy(me) {
@@ -173,5 +181,114 @@ pub fn back_to_me() -> String {
             e.into()
         }
         None => "script thread not ready".into(),
+    }
+}
+
+// Partner replacement: when the game's own character switch lands on Lucia, play a saved person instead.
+pub const PARTNER_SET_LABEL: &str = "Set nearest person as my partner";
+pub const PARTNER_CLEAR_LABEL: &str = "Clear partner replacement";
+const GET_CURRENT_PLAYER_ID: u64 = 0x726F_FB79_50D1_EB82;
+const PARTNER_TRIES: u32 = 5;
+
+static PARTNER: Mutex<Option<(u64, u32)>> = Mutex::new(None);
+static PARTNER_ON: AtomicBool = AtomicBool::new(false);
+static PARTNER_DONE: AtomicBool = AtomicBool::new(false);
+static PARTNER_TRIED: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_partner(g: &Game) -> String {
+    let Some((model, outfit)) = crate::people::nearest_model(g) else { return "nobody within 10 m".into() };
+    *PARTNER.lock().unwrap() = Some((model, outfit));
+    PARTNER_DONE.store(false, Ordering::Relaxed);
+    PARTNER_TRIED.store(0, Ordering::Relaxed);
+    let name = crate::people::name_of(g, model);
+    log!("swap: partner replacement set to {model:016x} outfit {outfit:08x}");
+    crate::settings::save();
+    format!("{name} replaces Lucia when you switch to her")
+}
+
+pub fn clear_partner() -> String {
+    if PARTNER.lock().unwrap().take().is_none() {
+        return "no partner replacement set".into();
+    }
+    crate::settings::save();
+    "partner replacement cleared".into()
+}
+
+pub fn partner_label() -> String {
+    let partner = *PARTNER.lock().unwrap();
+    match partner {
+        Some((m, _)) => format!("{PARTNER_SET_LABEL} ({})", crate::people::models().iter().find(|x| x.0 == m && x.1 != "?").map_or(format!("{m:016x}"), |x| x.1.clone())),
+        None => format!("{PARTNER_SET_LABEL} (none)"),
+    }
+}
+
+pub fn partner_to_settings() -> String {
+    PARTNER.lock().unwrap().map_or(String::new(), |(m, o)| format!("partner={m:x},{o:x}\n"))
+}
+
+pub fn partner_from_settings(v: Option<&str>) {
+    *PARTNER.lock().unwrap() = v.and_then(parse_partner);
+}
+
+fn parse_partner(v: &str) -> Option<(u64, u32)> {
+    let (m, o) = v.split_once(',')?;
+    Some((u64::from_str_radix(m.trim(), 16).ok().filter(|&m| m != 0)?, u32::from_str_radix(o.trim(), 16).ok()?))
+}
+
+fn transitioning() -> bool {
+    yes(IS_PLAYER_SWITCH_IN_PROGRESS, &[]) || yes(CHARACTER_IS_SWITCHING, &[]) || yes(IS_SCREEN_FADED_OUT, &[])
+}
+
+/// Called every ~2 s: watches the game's current lead and swaps Lucia for the saved partner.
+pub fn tick(g: &Game) {
+    let Some((model, outfit)) = *PARTNER.lock().unwrap() else { return };
+    let [jason, lucia] = crate::character::LEADS;
+    let Some(id) = crate::scriptthread::cmd(GET_CURRENT_PLAYER_ID, &[]).map(|r| r[0] as u32) else { return };
+    if id == jason {
+        PARTNER_DONE.store(false, Ordering::Relaxed);
+        PARTNER_TRIED.store(0, Ordering::Relaxed);
+        if PARTNER_ON.swap(false, Ordering::Relaxed) {
+            forget_borrowed();
+        }
+        return;
+    }
+    if id != lucia || PARTNER_DONE.load(Ordering::Relaxed) || is_borrowed() || PARTNER_TRIED.load(Ordering::Relaxed) >= PARTNER_TRIES {
+        return;
+    }
+    let wait = crate::scriptthread::call(|| transitioning() || native(PLAYER_PED_ID, &[]).is_none_or(|r| busy([r[0], r[1]]).is_some()));
+    if wait != Some(false) {
+        return;
+    }
+    PARTNER_TRIED.fetch_add(1, Ordering::Relaxed);
+    let msg = play_as_dressed(g, model, "your partner", outfit);
+    if is_borrowed() {
+        PARTNER_DONE.store(true, Ordering::Relaxed);
+        PARTNER_ON.store(true, Ordering::Relaxed);
+    }
+    log!("swap: switched to Lucia, partner replacement: {msg}");
+}
+
+// The game switched away (to Jason) while the partner body was played: drop it.
+fn forget_borrowed() {
+    let me = crate::scriptthread::call(|| native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])).flatten();
+    let b = *BORROWED.lock().unwrap();
+    if b.is_some() && b == me {
+        PARTNER_ON.store(true, Ordering::Relaxed);
+        return;
+    }
+    *ORIGINAL.lock().unwrap() = None;
+    if let Some(b) = BORROWED.lock().unwrap().take() {
+        crate::people::delete(b);
+    }
+    log!("swap: left Lucia, partner body removed");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn partner_parses() {
+        assert_eq!(super::parse_partner("95460bfdb3907738,1a2b"), Some((0x9546_0bfd_b390_7738, 0x1a2b)));
+        assert_eq!(super::parse_partner("0,0"), None);
+        assert_eq!(super::parse_partner("x"), None);
     }
 }

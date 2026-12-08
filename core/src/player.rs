@@ -118,6 +118,7 @@ pub fn tick(g: &Game) {
         return;
     }
     LAST.store(now, Ordering::Relaxed);
+    crate::swap::tick(g);
     let (god, ammo, stamina) = (GOD.load(Ordering::Relaxed), AMMO.load(Ordering::Relaxed), STAMINA.load(Ordering::Relaxed));
     if !(god || ammo || stamina) {
         return;
