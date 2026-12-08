@@ -113,11 +113,19 @@ fn command(i: usize, k: usize, gears: u64) -> Option<(u64, Vec<u64>)> {
             Some((SET_VEHICLE_MAX_SPEED, vec![f(if kmh > 0.0 { kmh / 3.6 } else { NO_LIMIT })]))
         }
         GRAVITY => Some((SET_VEHICLE_GRAVITY, vec![u64::from(k % 2 == 0)])),
-        // all gears: (count, 1), as the game's only script call puts it back; else top gear k
+        // all gears: (count, 1), as the game's only script call puts it back; else top gear k.
+        // An unknown or nonsense gear count (0, or -1 read as 0xffffffff) sends nothing: "all
+        // gears" would then be top gear 0 or a garbage number.
+        GEAR if !gears_known(gears) => None,
         GEAR => Some((SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR, vec![if k == 0 || k as u64 > gears { gears } else { k as u64 }, 1])),
         LIVERY => (k > 0).then(|| (SET_VEHICLE_LIVERY, vec![(k - 1) as u64])),
         _ => None,
     }
+}
+
+/// A gear count the gear row can use: 1 up to the slider's highest gear.
+fn gears_known(gears: u64) -> bool {
+    (1..GEARS as u64).contains(&gears)
 }
 
 /// The commands that put a touched car back to stock (livery has no getter: left as it is).
@@ -227,14 +235,23 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
     let done = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
         let car = my_car()?;
         let gears = if i == GEAR { run(GET_NUM_AVAILABLE_VEHICLE_GEARS, car, &[]).map_or(0, |r| r[0] & 0xffff_ffff) } else { 0 };
+        if i == GEAR && !gears_known(gears) {
+            // nothing sent, nothing noted: the slider stays where it was
+            return Some(Err(gears));
+        }
         if let Some((id, args)) = command(i, k, gears) {
             run(id, car, &args);
         }
         note(&mut TOUCHED.lock().unwrap(), car, i, k, gears);
-        Some(gears)
+        Some(Ok(gears))
     });
     match done {
-        Some(Some(gears)) => {
+        Some(Some(Err(gears))) => {
+            crate::log!("vehtune: top gear not changed, the car reports {gears} gears");
+            // an existing menu string: no new translation needed
+            format!("{}: {}", row_name(GEAR), tr("this model has none"))
+        }
+        Some(Some(Ok(gears))) => {
             AT[i - BASE].store(k, Ordering::Relaxed);
             if i == GEAR {
                 GEAR_COUNT.store(gears as usize, Ordering::Relaxed);
@@ -327,6 +344,12 @@ mod tests {
         assert_eq!(command(GEAR, 3, 7), Some((SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR, vec![3, 1])));
         // above the car's gear count: all gears
         assert_eq!(command(GEAR, 9, 7), Some((SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR, vec![7, 1])));
+        // review11: unknown gear count (0, or -1 as u32): no command, not "top gear 0"
+        assert_eq!(command(GEAR, 0, 0), None);
+        assert_eq!(command(GEAR, 3, 0), None);
+        assert_eq!(command(GEAR, 0, 0xffff_ffff), None);
+        assert_eq!(command(GEAR, 0, 10), Some((SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR, vec![10, 1])));
+        assert_eq!(command(GEAR, 0, 11), None);
         assert_eq!(command(LIVERY, 0, 0), None);
         assert_eq!(command(LIVERY, 1, 0), Some((SET_VEHICLE_LIVERY, vec![0])));
         assert_eq!(command(INFO, 1, 0), None);
