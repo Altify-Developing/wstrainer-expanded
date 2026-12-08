@@ -5,6 +5,9 @@
 //! group, people.rs `guard`) and places new bodyguards in that shape around you. The weapon rows
 //! pick one of people.rs's bodyguard loadouts per guard (mixed = the usual one-of-each order).
 //! Every command used here is in natives-gta6-merged.json (see FEATURE-GAPS.md, gaps5).
+//! Weapon rows are keyed by the guard's slot (people.rs `Guard`), and a guard already out is
+//! rearmed on a small thread of its own, not the menu's. The formation is set again when the
+//! group's members change.
 //! Experimental: not tested in game. Game formation, Reset everything and unload put the group back.
 
 use crate::lang::tr;
@@ -34,8 +37,14 @@ pub const WEAPON_NAMES: [&str; 5] = ["Assault rifle", "SMG", "Pump shotgun", "Sn
 
 static FORM_K: AtomicUsize = AtomicUsize::new(0);
 static WEAPON_K: [AtomicUsize; GUARDS] = [const { AtomicUsize::new(0) }; GUARDS];
-/// The group whose formation we changed, and which formation it has.
-static APPLIED: Mutex<Option<(usize, [u64; 2])>> = Mutex::new(None);
+/// The group whose formation we changed, which formation it has, and who was in it then.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Applied {
+    k: usize,
+    grp: [u64; 2],
+    members: u64,
+}
+static APPLIED: Mutex<Option<Applied>> = Mutex::new(None);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 
 fn f(x: f32) -> u64 {
@@ -116,15 +125,50 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
         }
         w @ WEAPON..END => {
             step(&WEAPON_K[w - WEAPON], WEAPON_NAMES.len() + 1, fwd);
-            let k = w - WEAPON;
-            if crate::people::guards().get(k).is_none() {
+            // the row's slot, not its place in the list: a guard that died does not shift the rows
+            let slot = w - WEAPON;
+            if crate::people::guard_in_slot(slot).is_none() {
                 return label(i);
             }
-            let r = crate::people::rearm_guard(g, k);
-            format!("{}: {r}", label(i))
+            // the loadout task and the draw wait up to ~2 s: done on the rearm thread, not here
+            rearm_later(g, slot);
+            format!("{}: {}", label(i), tr("arming"))
         }
         _ => String::new(),
     }
+}
+
+/// Slots waiting for the rearm thread, oldest first.
+static REARM: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static REARM_THREAD: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+
+/// Adds `slot` to the queue once: stepping a row several times rearms the guard once, with the
+/// pick it has when the thread gets to it.
+fn enqueue(q: &mut Vec<usize>, slot: usize) {
+    if !q.contains(&slot) {
+        q.push(slot);
+    }
+}
+
+/// Rearm the guard in `slot` off the menu thread (one thread, started when needed).
+fn rearm_later(g: &Game, slot: usize) {
+    enqueue(&mut REARM.lock().unwrap(), slot);
+    let mut t = REARM_THREAD.lock().unwrap();
+    if t.as_ref().is_some_and(|t| !t.is_finished()) {
+        return;
+    }
+    let g = *g;
+    *t = Some(std::thread::spawn(move || {
+        while !crate::stopping() {
+            let next = {
+                let mut q = REARM.lock().unwrap();
+                (!q.is_empty()).then(|| q.remove(0))
+            };
+            let Some(slot) = next else { break };
+            let r = crate::guard("guard rearm", || crate::people::rearm_guard(&g, slot));
+            crate::log!("guardx: guard slot {slot} rearm: {r}");
+        }
+    }));
 }
 
 /// Menu > Reset everything: game formation, mixed weapons; the next script frames put the group back.
@@ -139,10 +183,16 @@ pub fn reset() {
 /// Unload: put the group's formation back now (script thread still open).
 pub fn shutdown() {
     reset();
+    // the rearm thread sees `stopping` and ends after its current step; it must be gone before
+    // the DLL is
+    REARM.lock().unwrap().clear();
+    if let Some(t) = REARM_THREAD.lock().unwrap().take() {
+        let _ = t.join();
+    }
     if APPLIED.lock().unwrap().is_some() {
         crate::scriptthread::call(|| {
-            if let Some((_, grp)) = APPLIED.lock().unwrap().take() {
-                set(grp, 0);
+            if let Some(a) = APPLIED.lock().unwrap().take() {
+                set(a.grp, 0);
             }
         });
     }
@@ -166,18 +216,37 @@ pub fn frame() {
     }
     let Some(me) = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]]).filter(|h| h[0] != 0) else { return };
     let Some(grp) = native(GET_PED_GROUP_INDEX, &me).map(|r| [r[0], r[1]]).filter(|g| g[0] != 0) else { return };
-    if *applied == Some((want, grp)) {
-        return;
-    }
-    // a different group (Play as) or game formation: put the one we changed back first
-    if let Some((_, old)) = applied.take() {
+    let members = if want == 0 { 0 } else { members_key(&crate::people::group_members(me)) };
+    let Some((restore, next)) = plan(*applied, want, grp, members) else { return };
+    if let Some(old) = restore {
         set(old, 0);
     }
-    if want != 0 {
-        set(grp, want);
-        *applied = Some((want, grp));
+    if let Some(n) = next {
+        set(n.grp, n.k);
     }
-    crate::log!("guardx: formation {} on group {grp:x?}", FORMATIONS[want].0);
+    *applied = next;
+    crate::log!("guardx: formation {} on group {grp:x?} ({members:x} members key)", FORMATIONS[want].0);
+}
+
+/// One number for who is in the group, in any order (0 = nobody).
+fn members_key(m: &[[u64; 2]]) -> u64 {
+    m.iter().fold(0u64, |acc, p| {
+        let h = (p[0] ^ p[1].rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        acc.wrapping_add(h ^ (h >> 29))
+    })
+}
+
+/// What a frame does: (the group to put back to the game formation, the new state), or None
+/// when nothing changed. The formation is set again when the group's members change (a guard
+/// joins, dies or is dismissed), since the game may reset it then.
+fn plan(applied: Option<Applied>, want: usize, grp: [u64; 2], members: u64) -> Option<(Option<[u64; 2]>, Option<Applied>)> {
+    let next = (want != 0).then_some(Applied { k: want, grp, members });
+    if applied == next {
+        return None;
+    }
+    // a different group (Play as) or game formation: put the one we changed back first
+    let restore = applied.filter(|a| a.grp != grp || want == 0).map(|a| a.grp);
+    Some((restore, next))
 }
 
 /// Where bodyguard `i` of `n` stands in formation `k`, in metres in your frame (x right, y ahead).
@@ -280,5 +349,36 @@ mod tests {
         WEAPON_K[3].store(0, Ordering::Relaxed);
         assert_eq!(IDS.len(), END - BASE);
         assert!(IDS.windows(2).all(|w| w[1] == w[0] + 1));
+    }
+
+    #[test]
+    fn rearm_queue_holds_each_slot_once() {
+        let mut q = Vec::new();
+        enqueue(&mut q, 2);
+        enqueue(&mut q, 0);
+        enqueue(&mut q, 2);
+        assert_eq!(q, [2, 0]);
+    }
+
+    #[test]
+    fn formation_set_again_when_the_group_changes() {
+        let (a, b) = ([1, 0], [2, 0]);
+        let m3 = members_key(&[[10, 0], [11, 0], [12, 0]]);
+        assert_eq!(m3, members_key(&[[12, 0], [10, 0], [11, 0]]), "order does not matter");
+        let m2 = members_key(&[[10, 0], [12, 0]]);
+        assert_ne!(m3, m2);
+        assert_eq!(members_key(&[]), 0);
+        let on = |k, grp, members| Some(Applied { k, grp, members });
+        // first time: set, nothing to put back
+        assert_eq!(plan(None, 2, a, m3), Some((None, on(2, a, m3))));
+        // same group, same members: nothing
+        assert_eq!(plan(on(2, a, m3), 2, a, m3), None);
+        // a guard died (or joined): set again on the same group, nothing put back
+        assert_eq!(plan(on(2, a, m3), 2, a, m2), Some((None, on(2, a, m2))));
+        // another group (Play as): the old one goes back to the game formation
+        assert_eq!(plan(on(2, a, m3), 2, b, m3), Some((Some(a), on(2, b, m3))));
+        // game formation chosen: put back, forget
+        assert_eq!(plan(on(2, a, m3), 0, a, 0), Some((Some(a), None)));
+        assert_eq!(plan(None, 0, a, 0), None);
     }
 }
