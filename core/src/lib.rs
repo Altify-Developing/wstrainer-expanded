@@ -22,6 +22,7 @@ mod esp;
 mod game;
 mod garage;
 mod gamethread;
+mod handling;
 mod hotkey;
 mod scriptthread;
 mod settings;
@@ -156,6 +157,7 @@ fn run() {
             world::traffic_tick(&g);
             world::chaos_tick(&g);
             player::tick(&g);
+            larp::context_tick(&g);
             settings::save();
         });
         let now_fp = guard("first person hotkey", hotkey::down);

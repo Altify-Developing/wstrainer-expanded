@@ -79,3 +79,41 @@ fn set_mnk(turn_on: bool) -> String {
     crate::log!("larp: mouse and keyboard {}", if turn_on { "on" } else { "off" });
     if turn_on { "Mouse & keyboard on".into() } else { "Controller: PlayStation buttons".into() }
 }
+
+type SetInputContext = unsafe extern "C" fn(i32) -> i32;
+
+/// The context last sent to larp (-1 none yet).
+static CONTEXT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+const GET_VEHICLE_PED_IS_USING: u64 = 0xE5D1_5782_9F6B_52FE;
+const GET_ENTITY_MODEL: u64 = 0x6DEF_2C9A_2589_560C;
+/// Vehicle classes flown (menu.rs VEHICLE_CLASSES: 15 helicopters, 16 planes).
+const AIR_CLASSES: [u8; 2] = [15, 16];
+
+/// 0 on foot, 1 in a vehicle, 2 in a helicopter or plane.
+fn input_context(g: &crate::locate::Game) -> i32 {
+    if !crate::toggles::in_vehicle() {
+        return 0;
+    }
+    let hash = crate::scriptthread::call(|| {
+        use crate::scriptthread::{PLAYER_PED_ID, native};
+        let p = native(PLAYER_PED_ID, &[])?;
+        let v = native(GET_VEHICLE_PED_IS_USING, &[p[0], p[1], 0]).filter(|r| r[0] != 0)?;
+        native(GET_ENTITY_MODEL, &[v[0], v[1]]).map(|m| m[0] & 0xffff_ffff)
+    })
+    .flatten();
+    let class = hash.and_then(|h| crate::spawn::model_by_hash(g, h)).and_then(|m| crate::spawn::vehicle_class(g, m));
+    if class.is_some_and(|c| AIR_CLASSES.contains(&c)) { 2 } else { 1 }
+}
+
+/// Tells larp the input context (foot, vehicle, aircraft) when it changes, for the
+/// bindings file's [foot]/[vehicle]/[aircraft] sections. Worker tick.
+pub fn context_tick(g: &crate::locate::Game) {
+    let Some(f) = export(c"larp_set_input_context") else { return };
+    let now = input_context(g);
+    if CONTEXT.swap(now, std::sync::atomic::Ordering::Relaxed) != now {
+        let f: SetInputContext = unsafe { std::mem::transmute(f) };
+        unsafe { f(now) };
+        crate::log!("larp: input context {}", ["foot", "vehicle", "aircraft"][now as usize]);
+    }
+}
