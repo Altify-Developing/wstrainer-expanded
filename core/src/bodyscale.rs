@@ -71,6 +71,8 @@ const BONES: [&[&[u32]]; N] = [
 static AT: AtomicU64 = AtomicU64::new(0);
 static GATEWAY: AtomicU64 = AtomicU64::new(0);
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+static CALLS: AtomicU64 = AtomicU64::new(0);
+static TARGET_HITS: AtomicU64 = AtomicU64::new(0);
 static TARGET: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static MODEL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static FACTOR: [[AtomicU32; N]; 2] = [const { [const { AtomicU32::new(0x3f80_0000) }; N] }; 2];
@@ -242,6 +244,33 @@ fn tick_now(g: &Game) {
         ensure_hook(g);
     }
     let seen = SEEN.lock().unwrap().clone();
+    static DIAG: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let diag = {
+        let mut d = DIAG.lock().unwrap();
+        let due = d.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(5));
+        if due {
+            *d = Some(std::time::Instant::now());
+        }
+        due
+    };
+    if diag {
+        let f: Vec<Vec<f32>> = (0..2).map(|w| FACTOR[w].iter().map(|x| f32::from_bits(x.load(Ordering::Relaxed))).collect()).collect();
+        log!(
+            "body sizes: diag hooked={} calls={} target_hits={} distinct_ctx_last_500ms={} peds=[{:#x},{:#x}] models=[{:08x},{:08x}] targets=[{:#x},{:#x}] factors_you={:?} factors_partner={:?}",
+            AT.load(Ordering::Relaxed) != 0,
+            CALLS.load(Ordering::Relaxed),
+            TARGET_HITS.load(Ordering::Relaxed),
+            seen.len(),
+            peds[0].0,
+            peds[1].0,
+            MODEL[0].load(Ordering::Relaxed),
+            MODEL[1].load(Ordering::Relaxed),
+            TARGET[0].load(Ordering::Relaxed),
+            TARGET[1].load(Ordering::Relaxed),
+            f[0],
+            f[1]
+        );
+    }
     for who in 0..2 {
         let (ped, ctx) = peds[who];
         let want = ped != 0 && FACTOR[who].iter().any(|f| f.load(Ordering::Relaxed) != 1.0f32.to_bits());
@@ -254,7 +283,7 @@ fn tick_now(g: &Game) {
             continue;
         }
         let found = find_ctx(ped, &seen).unwrap_or(0);
-        if found != ctx {
+        if diag || found != ctx {
             log!("body sizes: {} skeleton {}", WHO[who], if found != 0 { format!("found at {found:#x}") } else { "not found yet".into() });
         }
         peds[who].1 = found;
@@ -364,6 +393,7 @@ pub fn remove() {
 
 extern "system" fn detour(a: u64, b: u64, ctx: u64, d: u64, e: u64) -> u64 {
     IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    CALLS.fetch_add(1, Ordering::Relaxed);
     crate::guard("body sizes", || before(ctx));
     let original: extern "system" fn(u64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(GATEWAY.load(Ordering::SeqCst) as usize) };
     let r = original(a, b, ctx, d, e);
@@ -382,6 +412,7 @@ fn before(ctx: u64) {
         s.push(ctx);
     }
     let Some(who) = TARGET.iter().position(|t| t.load(Ordering::Relaxed) == ctx) else { return };
+    TARGET_HITS.fetch_add(1, Ordering::Relaxed);
     let f: [f32; N] = std::array::from_fn(|p| f32::from_bits(FACTOR[who][p].load(Ordering::Relaxed)));
     let Ok(mut h) = HOOK.try_lock() else { return };
     let h = h.get_or_insert_with(Hook::default);
@@ -403,6 +434,9 @@ fn before(ctx: u64) {
                 h.cache.insert(ctx, c);
             }
             None => {
+                if h.cache.remove(&ctx).is_some() || TARGET_HITS.load(Ordering::Relaxed) < 4 {
+                    log!("body sizes: {} skeleton {ctx:#x} rejected (tracks/skeleton/pool unreadable)", WHO[who]);
+                }
                 h.cache.remove(&ctx);
                 return;
             }
