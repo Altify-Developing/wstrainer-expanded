@@ -1155,6 +1155,9 @@ fn before(ctx: u64, args: [u64; 3]) {
     }
     let Some(c) = cache.get_mut(&slot_key) else { return };
     let probing = PROBE_ONCE.load(Ordering::Relaxed);
+    // breast shaping (projection, medial flattening, lower pole, lift, sag, inward push) is for
+    // female bodies only; a male chest gets the plain size scale
+    let fem = !is_male_model(MODEL[who].load(Ordering::Relaxed));
     for p in [0usize, 2] {
         // chest: the main breast bones; butt: the outer hip helpers (the cheek lanes stay at the
         // default on every body, the hip helpers carry the body's heaviness)
@@ -1176,12 +1179,12 @@ fn before(ctx: u64, args: [u64; 3]) {
                     restore_all(wrote);
                 }
                 let mut a = axes(f[p], bone);
-                if p == 0 && !bone.soft {
+                if p == 0 && fem && !bone.soft {
                     let (from, pg, _, _) = chest_shape(f[CSHAPE]);
                     a[1] *= 1.0 + PROJ_SCALE * pg * chest_damp(who) * (f[0] - 1.0 - from).max(0.0);
                     a[2] *= med_flat((f[0] - 1.0).max(0.0));
                 }
-                if p == 0 && bone.lower {
+                if p == 0 && fem && bone.lower {
                     // natural shape: fuller lower pole (teardrop); implant: less below, round
                     let lp = chest_shape(f[CSHAPE]).3;
                     // on large natural chests a fuller lower pole is what hangs below a top's hem
@@ -1194,7 +1197,7 @@ fn before(ctx: u64, args: [u64; 3]) {
                 if iso != 0 && ISO_BONES[iso].1.contains(&bone.hash) || iso2 != 0 && ISO_BUTT[iso2].1.contains(&bone.hash) {
                     a = [0.5; 3];
                 }
-                if p == 0 && bone.lower && !OFFSETS {
+                if p == 0 && fem && bone.lower && !OFFSETS {
                     let l = (1.0 - LIFT_LOWER * (f[LIFT] - 1.0)).clamp(0.6, 1.4);
                     a = a.map(|x| x * l);
                 }
@@ -1203,7 +1206,7 @@ fn before(ctx: u64, args: [u64; 3]) {
                 }
                 apply(slot, bone.def, a, wrote);
             }
-            if OFFSETS && (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
+            if OFFSETS && (fem || p != 0) && (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
                 let steps = if p == 0 && !bone.soft { f[LIFT] - 1.0 } else { 0.0 };
                 let (d, r) = if bone.soft { ([0.0; 3], QI) } else { mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, f[CSHAPE], chest_damp(who), heavy_motion(MODEL[who].load(Ordering::Relaxed)), &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() }))) };
                 lift(pool, bone, p, f[p], steps, d, r, wrote);
@@ -1683,8 +1686,37 @@ fn natural_cap(who: usize, part: usize, eff: f32) -> f32 {
 /// matrix.log: trailerpark_casual_xxl_low, fitness_sport_xxl_mid, tourist_swim_xxl_low / _mid.
 /// The other female XXL archetypes in ped-models.tsv (genpoprural_casual_xxl_low / _mid,
 /// tourist_casual_xxl_low, touristbeachwear_casual_xxl_low) share the build and are included too.
+/// The 7 male XXL models (a_m_x_aa_*_xxl_*) follow (newpeds3): genpoprural_casual low / mid,
+/// tourist_casual low, tourist_swim low / mid, touristbeachwear_casual low, trailerpark_casual low.
 /// Every other model (Lucia, Vicki, Mandy, ...) is untouched.
-const HEAVY_MODELS: [u32; 8] = [0x1bca_28f9, 0xa398_811d, 0x1d75_bd33, 0xb17b_57d3, 0xf995_db8f, 0x70d6_8690, 0xae62_6db4, 0xfac3_9e80];
+const HEAVY_MODELS: [u32; 15] = [
+    0x1bca_28f9, 0xa398_811d, 0x1d75_bd33, 0xb17b_57d3, 0xf995_db8f, 0x70d6_8690, 0xae62_6db4, 0xfac3_9e80,
+    0x5e72_f637, 0xb836_f2d0, 0x5110_1d8f, 0x666b_1b82, 0xdaa0_50c1, 0xa3cc_5cbd, 0x09d9_4618,
+];
+
+/// Male models (joaat) from ped-models.tsv, by name: a sex token "m" after the first name part
+/// (a_m_*, s_m_*, g_m_*, ag_beu_player01_m_00). Unknown models count as female, so Lucia and every
+/// female body keep the breast shaping unchanged.
+fn is_male_model(model: u32) -> bool {
+    static MALE: std::sync::OnceLock<std::collections::HashSet<u32>> = std::sync::OnceLock::new();
+    model != 0 && MALE.get_or_init(|| crate::props::data_text("ped-models.tsv").map(|t| male_models(&t)).unwrap_or_default()).contains(&model)
+}
+
+fn male_models(tsv: &str) -> std::collections::HashSet<u32> {
+    tsv.lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut w = l.split('\t').skip(1);
+            let j = u32::from_str_radix(w.next()?, 16).ok()?;
+            male_name(w.next()?).then_some(j)
+        })
+        .collect()
+}
+
+fn male_name(name: &str) -> bool {
+    let t: Vec<&str> = name.split('_').skip(1).collect();
+    t.contains(&"m") && !t.contains(&"f")
+}
 const HEAVY_GAUGE: f32 = 1.40;
 const HEAVY_MOTION: f32 = 0.5;
 
@@ -2171,6 +2203,42 @@ mod tests {
         // joaat of each a_f_*_xxl_* name in ped-models.tsv (build 1.0.2.1)
         for n in ["a_f_x_aa_fitness_sport_xxl_mid_00", "a_f_x_aa_genpoprural_casual_xxl_low_00", "a_f_x_aa_genpoprural_casual_xxl_mid_00", "a_f_x_aa_tourist_casual_xxl_low_00", "a_f_x_aa_tourist_swim_xxl_low_00", "a_f_x_aa_tourist_swim_xxl_mid_00", "a_f_x_aa_touristbeachwear_casual_xxl_low_00", "a_f_x_aa_trailerpark_casual_xxl_low_00"] {
             assert_eq!(heavy_motion(joaat(n)), HEAVY_MOTION, "{n}");
+        }
+    }
+
+    #[test]
+    fn every_male_xxl_model_is_heavy() {
+        for n in ["a_m_x_aa_genpoprural_casual_xxl_low_00", "a_m_x_aa_genpoprural_casual_xxl_mid_00", "a_m_x_aa_tourist_casual_xxl_low_00", "a_m_x_aa_tourist_swim_xxl_low_00", "a_m_x_aa_tourist_swim_xxl_mid_00", "a_m_x_aa_touristbeachwear_casual_xxl_low_00", "a_m_x_aa_trailerpark_casual_xxl_low_00"] {
+            assert_eq!(heavy_motion(joaat(n)), HEAVY_MOTION, "{n}");
+        }
+        // non-XXL stays untouched
+        assert_eq!(heavy_motion(joaat("a_m_y_aa_localsexy_swim_athletic_mid_00")), 1.0);
+    }
+
+    #[test]
+    fn male_names() {
+        assert!(male_name("a_m_x_aa_trailerpark_casual_xxl_low_00"));
+        assert!(male_name("s_m_y_cop_01"));
+        assert!(male_name("ag_beu_player01_m_00"));
+        assert!(!male_name("a_f_x_aa_trailerpark_casual_xxl_low_00"));
+        assert!(!male_name("ag_beu_player02_f_00"));
+        assert!(!male_name("m_bil_x_00"));
+        assert!(!male_name("player_story000_01"));
+        let t = "# h\tj\tname\n3425175ea74efae5\t1bca28f9\ta_f_x_aa_trailerpark_casual_xxl_low_00\tx\nc7b77bd15cc17384\t09d94618\ta_m_x_aa_trailerpark_casual_xxl_low_00\tx\n";
+        let m = male_models(t);
+        assert!(m.contains(&0x09d9_4618) && !m.contains(&0x1bca_28f9) && m.len() == 1);
+    }
+
+    #[test]
+    fn real_tsv_sexes() {
+        // the shipped list: female XXL models are never male, the male ones are
+        let Ok(t) = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lists-extract/out/ped-models.tsv")) else { return };
+        let m = male_models(&t);
+        for &h in &HEAVY_MODELS[..8] {
+            assert!(!m.contains(&h), "{h:08x}");
+        }
+        for &h in &HEAVY_MODELS[8..] {
+            assert!(m.contains(&h), "{h:08x}");
         }
     }
 

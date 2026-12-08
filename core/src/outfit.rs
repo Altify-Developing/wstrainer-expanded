@@ -673,6 +673,10 @@ fn add_detail(g: &Game, e: u64, ped: [u64; 2]) {
     }
     let (mesh, worn) = parts(g, e);
     crate::log!("outfit: detail for {:016x}: upper mesh {mesh:016x}, (kit/var/slot/tone) {:08x?}", model_of(e), worn);
+    if let Some(why) = unknown_upper(mesh) {
+        crate::log!("outfit: detail skipped for {:016x}: upper mesh {mesh:016x} {why}, no detail and no lower piece", model_of(e));
+        return;
+    }
     let has = |s: u32| worn.iter().any(|x| x.2 == s);
     if mesh == FEMALE_UPPER && hold_kits(g, DETAIL_MODEL) {
         for (kit, slot) in DETAIL {
@@ -694,9 +698,28 @@ fn add_detail(g: &Game, e: u64, ped: [u64; 2]) {
         && let Some(&(_, slot, donors)) = LOWER.iter().find(|x| x.0 == mesh)
         && !has(slot)
     {
-        crate::log!("outfit: ped tone {skin:08x} is not Lucia's {LUCIA_TONE:08x}: lower detail from a tone-matched donor");
-        queue_lower(g, ped, slot, donors);
+        if has_donor(donors, skin) {
+            crate::log!("outfit: ped tone {skin:08x} is not Lucia's {LUCIA_TONE:08x}: lower detail from a tone-matched donor");
+            queue_lower(g, ped, slot, donors);
+        } else {
+            crate::log!("outfit: no lower piece of tone {skin:08x} known for a {} body: lower detail skipped", if mesh == MALE_UPPER { "male" } else { "female" });
+        }
     }
+}
+
+/// Why an upper body mesh gets no detail: None for the two known meshes (female, male).
+fn unknown_upper(mesh: u64) -> Option<&'static str> {
+    match mesh {
+        FEMALE_UPPER | MALE_UPPER => None,
+        0 => Some("not found (no body upper kit worn)"),
+        _ => Some("is neither the female nor the male body"),
+    }
+}
+
+/// The donor table has models for this tone. Male bodies have none for c68aaaa9 (no male model of
+/// that tone is in the repo's data), so those are skipped with a log line instead of a worker run.
+fn has_donor(donors: Donors, tone: u32) -> bool {
+    donors.iter().any(|d| d.0 == tone)
 }
 
 /// The tone-matched donor search runs when the experimental LOWER_ON is set, or as the stand-in for
@@ -930,6 +953,26 @@ fn remove_detail(ped: [u64; 2]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unknown_upper_mesh_is_reported() {
+        assert!(super::unknown_upper(super::FEMALE_UPPER).is_none());
+        assert!(super::unknown_upper(super::MALE_UPPER).is_none());
+        assert!(super::unknown_upper(0).is_some());
+        assert!(super::unknown_upper(0x1234_5678_9abc_def0).is_some());
+    }
+
+    #[test]
+    fn donor_tones() {
+        let fem = super::LOWER.iter().find(|x| x.0 == super::FEMALE_UPPER).unwrap().2;
+        let male = super::LOWER.iter().find(|x| x.0 == super::MALE_UPPER).unwrap().2;
+        for t in [0xbcd9_9747, 0x9311_440f, 0xa15a_e0a2, 0xc68a_aaa9, 0xe9f4_717c] {
+            assert!(super::has_donor(fem, t));
+        }
+        assert!(super::has_donor(male, 0xa15a_e0a2));
+        assert!(!super::has_donor(male, 0xc68a_aaa9));
+        assert!(!super::has_donor(fem, 0));
+    }
+
     #[test]
     fn cloth_rule() {
         assert!(super::is_cloth(0, 0x9311_440f));
