@@ -380,6 +380,8 @@ impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
             SelectObject(self.dc, self.old);
+            // the font is still selected: DeleteObject fails on it and one HFONT leaks per surface
+            SelectObject(self.dc, GetStockObject(SYSTEM_FONT));
             DeleteObject(self.bmp);
             DeleteObject(self.font);
             DeleteDC(self.dc);
