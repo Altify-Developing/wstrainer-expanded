@@ -1,0 +1,245 @@
+// worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
+
+//! World extras (wind, wind direction, blackout) and the menu dispatch for the extra modules:
+//! worldx, hud, camerafov, walk, teleports, vehlooks, weaponmods, cheats (ids 4000..4400).
+//! Freeze time already exists (toggles "Freeze time of day", World section).
+
+use crate::lang::tr;
+use crate::locate::Game;
+use crate::scriptthread::native;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+const SET_WIND_SPEED: u64 = 0x23FB_5660_2FF3_D27D;
+const SET_WIND_DIRECTION: u64 = 0xA0A8_2DD5_D52B_BF6E;
+const CLEAR_WIND_DIRECTION: u64 = 0xA117_AF47_CF2C_2E11;
+const DISABLE_LODLIGHTS: u64 = 0x953D_8116_32D7_B1D0;
+const DISABLE_VEHICLE_DISTANTLIGHTS: u64 = 0x2E0E_737B_E238_08C2;
+
+pub const EXT_BASE: usize = 4000;
+pub const EXT_END: usize = 4400;
+
+pub const BASE: usize = 4000;
+pub const WIND: usize = BASE;
+pub const WIND_DIR: usize = BASE + 1;
+pub const BLACKOUT: usize = BASE + 2;
+pub const END: usize = BASE + 3;
+pub const IDS: [usize; 3] = [WIND, WIND_DIR, BLACKOUT];
+
+/// Wind speeds in m/s; index 0 leaves the game's own wind alone.
+const WINDS: [f32; 5] = [-1.0, 0.0, 3.0, 8.0, 12.0];
+/// Wind directions in radians (0 = north); index 0 leaves the game's own.
+const DIRS: [f32; 5] = [-1.0, 0.0, std::f32::consts::FRAC_PI_2, std::f32::consts::PI, 3.0 * std::f32::consts::FRAC_PI_2];
+
+static WIND_K: AtomicUsize = AtomicUsize::new(0);
+static DIR_K: AtomicUsize = AtomicUsize::new(0);
+static DARK: AtomicBool = AtomicBool::new(false);
+/// Something to undo on the next tick (bit 0 wind direction, bit 1 blackout).
+static UNDO: AtomicUsize = AtomicUsize::new(0);
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+fn f(x: f32) -> u64 {
+    u64::from(x.to_bits())
+}
+
+fn wind_name(k: usize) -> &'static str {
+    match k {
+        1 => tr("Calm"),
+        2 => tr("Breeze"),
+        3 => tr("Windy"),
+        4 => tr("Gale"),
+        _ => tr("game"),
+    }
+}
+
+fn dir_name(k: usize) -> &'static str {
+    match k {
+        1 => tr("north"),
+        2 => tr("east"),
+        3 => tr("south"),
+        4 => tr("west"),
+        _ => tr("game"),
+    }
+}
+
+pub(crate) fn on_off(b: bool) -> &'static str {
+    if b { tr("on") } else { tr("off") }
+}
+
+pub fn label(i: usize) -> String {
+    match i {
+        WIND => format!("{}: {}", tr("Wind"), wind_name(WIND_K.load(Ordering::Relaxed))),
+        WIND_DIR => format!("{}: {}", tr("Wind direction"), dir_name(DIR_K.load(Ordering::Relaxed))),
+        BLACKOUT => format!("{}: {}", tr("Blackout (distant lights)"), on_off(DARK.load(Ordering::Relaxed))),
+        _ => String::new(),
+    }
+}
+
+pub fn help(i: usize) -> &'static str {
+    match i {
+        WIND => tr("Left / Right: game, calm, breeze, windy, gale (trees, water, rain; experimental)"),
+        WIND_DIR => tr("Left / Right: where the wind blows from (experimental)"),
+        _ => tr("Turns off the far-away city and car lights (the game has no full blackout command)"),
+    }
+}
+
+pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
+    match i {
+        WIND => Some((Some(WIND_K.load(Ordering::Relaxed)), WINDS.len())),
+        WIND_DIR => Some((Some(DIR_K.load(Ordering::Relaxed)), DIRS.len())),
+        _ => None,
+    }
+}
+
+fn step(i: usize, fwd: bool) -> String {
+    let (k, n) = if i == WIND { (&WIND_K, WINDS.len()) } else { (&DIR_K, DIRS.len()) };
+    let v = (k.load(Ordering::Relaxed) + if fwd { 1 } else { n - 1 }) % n;
+    k.store(v, Ordering::Relaxed);
+    if i == WIND_DIR && v == 0 {
+        UNDO.fetch_or(1, Ordering::Relaxed);
+    }
+    NEXT.store(0, Ordering::Relaxed);
+    label(i)
+}
+
+pub fn activate(_g: &Game, i: usize) -> String {
+    match i {
+        WIND | WIND_DIR => step(i, true),
+        BLACKOUT => {
+            let on = !DARK.fetch_xor(true, Ordering::Relaxed);
+            if !on {
+                UNDO.fetch_or(2, Ordering::Relaxed);
+            }
+            NEXT.store(0, Ordering::Relaxed);
+            label(i)
+        }
+        _ => String::new(),
+    }
+}
+
+pub fn slide_back(i: usize) -> String {
+    match i {
+        WIND | WIND_DIR => step(i, false),
+        _ => String::new(),
+    }
+}
+
+/// Worker tick: reapply wind and blackout every 2 s (weather changes reset them), sample the HUD.
+pub fn tick(g: &Game) {
+    crate::hud::tick(g);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    if now < NEXT.load(Ordering::Relaxed) {
+        return;
+    }
+    NEXT.store(now + 2000, Ordering::Relaxed);
+    let (w, d, dark, undo) = (WIND_K.load(Ordering::Relaxed), DIR_K.load(Ordering::Relaxed), DARK.load(Ordering::Relaxed), UNDO.swap(0, Ordering::Relaxed));
+    if w == 0 && d == 0 && !dark && undo == 0 {
+        return;
+    }
+    crate::scriptthread::call(move || {
+        if w != 0 {
+            native(SET_WIND_SPEED, &[f(WINDS[w])]);
+        }
+        if d != 0 {
+            native(SET_WIND_DIRECTION, &[f(DIRS[d])]);
+        } else if undo & 1 != 0 {
+            native(CLEAR_WIND_DIRECTION, &[]);
+        }
+        if dark || undo & 2 != 0 {
+            native(DISABLE_LODLIGHTS, &[u64::from(dark)]);
+            native(DISABLE_VEHICLE_DISTANTLIGHTS, &[u64::from(dark)]);
+        }
+    });
+}
+
+/// Script-thread frame: the per-frame parts (camera FOV and shake, walk styles).
+pub fn frame() {
+    crate::camerafov::frame();
+    crate::walk::frame();
+}
+
+pub fn ext_label(i: usize) -> String {
+    match i {
+        t @ BASE..END => label(t),
+        t @ crate::hud::BASE..crate::hud::END => crate::hud::label(t),
+        t @ crate::camerafov::BASE..crate::camerafov::END => crate::camerafov::label(t),
+        t @ crate::walk::BASE..crate::walk::END => crate::walk::label(t),
+        t @ crate::teleports::BASE..crate::teleports::END => crate::teleports::label(t),
+        t @ crate::vehlooks::BASE..crate::vehlooks::END => crate::vehlooks::label(t),
+        t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::label(t),
+        t @ crate::cheats::BASE..crate::cheats::END => crate::cheats::label(t),
+        _ => String::new(),
+    }
+}
+
+pub fn ext_help(i: usize) -> &'static str {
+    match i {
+        t @ BASE..END => help(t),
+        t @ crate::hud::BASE..crate::hud::END => crate::hud::help(t),
+        t @ crate::camerafov::BASE..crate::camerafov::END => crate::camerafov::help(t),
+        t @ crate::walk::BASE..crate::walk::END => crate::walk::help(t),
+        t @ crate::teleports::BASE..crate::teleports::END => crate::teleports::help(t),
+        t @ crate::vehlooks::BASE..crate::vehlooks::END => crate::vehlooks::help(t),
+        t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::help(t),
+        t @ crate::cheats::BASE..crate::cheats::END => crate::cheats::help(t),
+        _ => "",
+    }
+}
+
+pub fn ext_activate(g: &Game, i: usize) -> String {
+    match i {
+        t @ BASE..END => activate(g, t),
+        t @ crate::hud::BASE..crate::hud::END => crate::hud::activate(t),
+        t @ crate::camerafov::BASE..crate::camerafov::END => crate::camerafov::activate(t, true),
+        t @ crate::walk::BASE..crate::walk::END => crate::walk::step(g, t, true),
+        t @ crate::teleports::BASE..crate::teleports::END => crate::teleports::go(g, t),
+        t @ crate::vehlooks::BASE..crate::vehlooks::END => crate::vehlooks::step(g, t, true),
+        t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::activate(g, t, true),
+        t @ crate::cheats::BASE..crate::cheats::END => crate::cheats::activate(g, t),
+        _ => String::new(),
+    }
+}
+
+pub fn ext_slider(i: usize) -> Option<(Option<usize>, usize)> {
+    match i {
+        t @ BASE..END => slider(t),
+        t @ crate::camerafov::BASE..crate::camerafov::END => crate::camerafov::slider(t),
+        t @ crate::walk::BASE..crate::walk::END => crate::walk::slider(t),
+        crate::teleports::BASE..crate::teleports::END => Some((None, 1)),
+        t @ crate::vehlooks::BASE..crate::vehlooks::END => crate::vehlooks::slider(t),
+        t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::slider(t),
+        _ => None,
+    }
+}
+
+pub fn ext_slide_back(g: &Game, i: usize) -> String {
+    match i {
+        t @ BASE..END => slide_back(t),
+        t @ crate::camerafov::BASE..crate::camerafov::END => crate::camerafov::activate(t, false),
+        t @ crate::walk::BASE..crate::walk::END => crate::walk::step(g, t, false),
+        t @ crate::teleports::BASE..crate::teleports::END => crate::teleports::record(g, t),
+        t @ crate::vehlooks::BASE..crate::vehlooks::END => crate::vehlooks::step(g, t, false),
+        t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::activate(g, t, false),
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ranges_do_not_overlap() {
+        let r = [
+            (super::BASE, super::END),
+            (crate::hud::BASE, crate::hud::END),
+            (crate::camerafov::BASE, crate::camerafov::END),
+            (crate::walk::BASE, crate::walk::END),
+            (crate::teleports::BASE, crate::teleports::END),
+            (crate::vehlooks::BASE, crate::vehlooks::END),
+            (crate::weaponmods::BASE, crate::weaponmods::END),
+            (crate::cheats::BASE, crate::cheats::END),
+        ];
+        for w in r.windows(2) {
+            assert!(w[0].0 < w[0].1 && w[0].1 <= w[1].0, "{w:?}");
+        }
+        assert!(r[0].0 >= super::EXT_BASE && r[7].1 <= super::EXT_END);
+    }
+}

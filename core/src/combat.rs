@@ -1,0 +1,601 @@
+// worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
+
+//! Weapons > Combat: aimbot, triggerbot, one-shot kill, rapid fire, no camera shake,
+//! gravity / delete / force / teleport guns. Single player only. The per-frame work runs
+//! on the script thread (`frame`, called from scriptthread.rs); the worker tick keeps a copy
+//! of the Game and polls mods\worldsmith\combatcmd.txt in dev mode. See mod-src/COMBAT.md.
+
+use crate::locate::Game;
+use crate::scriptthread::{PLAYER_PED_ID, handle_of, native, to_v3, v3};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+const fn joaat(s: &str) -> u32 {
+    let b = s.as_bytes();
+    let mut h: u32 = 0;
+    let mut i = 0;
+    while i < b.len() {
+        h = h.wrapping_add(b[i].to_ascii_lowercase() as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+        i += 1;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+// natives (natives-gta6-merged.json)
+const GET_PLAYER_INDEX: u64 = 0x26A8_372B_B81C_7A4F;
+const IS_PLAYER_FREE_AIMING: u64 = 0xB41E_3162_6C90_6982;
+const GET_ENTITY_PLAYER_IS_FREE_AIMING_AT: u64 = 0xF47C_F152_597E_83EE;
+const GET_PED_BONE_COORDS: u64 = 0xBF17_94B1_E83F_8039;
+const SHOOT_SINGLE_BULLET_BETWEEN_COORDS: u64 = 0x389F_90D3_7989_AB34;
+const SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER: u64 = 0xEE48_4EF5_2885_1B79;
+const CAM_SET_GAMEPLAY_RELATIVE_HEADING_AND_PITCH: u64 = 0x9DE5_429C_2D9A_B686;
+const GET_GAMEPLAY_CAM_COORD: u64 = 0xF467_A691_A6AC_DFDF;
+const GET_GAMEPLAY_CAM_ROT: u64 = 0xA7D6_A859_FDAD_2D4A;
+const GET_GAMEPLAY_CAM_RELATIVE_HEADING: u64 = 0xFB76_6755_3B54_0AC9;
+const GET_GAMEPLAY_CAM_RELATIVE_PITCH: u64 = 0x57FC_07D8_6655_2144;
+const IS_GAMEPLAY_CAM_SHAKING: u64 = 0x5F5B_2410_15B3_A0B5;
+const STOP_GAMEPLAY_CAM_SHAKING: u64 = 0x6F04_9A06_1F21_BC2D;
+const SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE: u64 = 0x3B5B_B7C7_A8F1_CA0A;
+const GET_ENTITY_HEADING: u64 = 0x91D0_AAF8_3DCF_226A;
+const GET_ENTITY_COORDS: u64 = 0x6C66_0BB2_5792_A0F9;
+const SET_ENTITY_COORDS: u64 = 0xF9F5_FD94_F97B_C258;
+const SET_ENTITY_VELOCITY: u64 = 0x9169_2E90_E366_4484;
+const SET_ENTITY_HEALTH: u64 = 0x7420_54EA_53D8_9812;
+const APPLY_FORCE_TO_ENTITY: u64 = 0xCCC0_F63B_0EA1_70A2;
+const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xF7D1_A791_23E6_3D77;
+const DELETE_ENTITY: u64 = 0xAE3C_BE5B_F394_C9C9; // as director.rs
+const DELETE_PED: u64 = 0x066C_9A3A_33F1_0EBF; // as people.rs
+const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
+const IS_ENTITY_A_PED: u64 = 0xD225_B15A_307E_896E;
+const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;
+const IS_PED_A_COP: u64 = 0xCC53_2654_BF7A_E433;
+const IS_PED_IN_COMBAT: u64 = 0x9959_D871_B7A6_0E03;
+const GET_RELATIONSHIP_BETWEEN_PEDS: u64 = 0xF150_8EDE_145A_52C5;
+const HAS_ENTITY_CLEAR_LOS_TO_ENTITY: u64 = 0xD2DC_5E53_0320_0848;
+const IS_PED_SHOOTING: u64 = 0x32F8_0E5E_CB9E_97D7;
+const GET_SELECTED_PED_WEAPON: u64 = 0xA8FE_D254_7BDA_3A0F;
+const GET_PED_LAST_WEAPON_IMPACT_COORD: u64 = 0x6C87_037D_8038_A882;
+const GET_VEHICLE_PED_IS_USING: u64 = 0xE5D1_5782_9F6B_52FE;
+const IS_CONTROL_PRESSED: u64 = 0x6A8D_A5B5_0C5D_E432;
+const IS_CONTROL_JUST_PRESSED: u64 = 0xE224_B6D0_A7FB_E8EF;
+const SET_CONTROL_VALUE_NEXT_FRAME: u64 = 0x045C_4FA1_175D_A798;
+const INPUT_ATTACK: u64 = joaat("INPUT_ATTACK") as u64;
+const BONES: [(&str, u32, f32); 2] = [("head", joaat("SKEL_Head"), 0.65), ("chest", joaat("SKEL_Spine3"), 0.3)];
+
+// menu rows
+pub const BASE: usize = 3600;
+pub const AIMBOT: usize = BASE;
+pub const BONE: usize = BASE + 1;
+pub const TARGET: usize = BASE + 2;
+pub const COPS: usize = BASE + 3;
+pub const FOV: usize = BASE + 4;
+pub const SMOOTH: usize = BASE + 5;
+pub const TRIGGER: usize = BASE + 6;
+pub const ONE_SHOT: usize = BASE + 7;
+pub const RAPID: usize = BASE + 8;
+pub const NO_RECOIL: usize = BASE + 9;
+pub const GRAVITY: usize = BASE + 10;
+pub const DELETE: usize = BASE + 11;
+pub const FORCE: usize = BASE + 12;
+pub const TELEPORT: usize = BASE + 13;
+pub const END: usize = BASE + 14;
+pub const IDS: [usize; 14] = [AIMBOT, BONE, TARGET, COPS, FOV, SMOOTH, TRIGGER, ONE_SHOT, RAPID, NO_RECOIL, GRAVITY, DELETE, FORCE, TELEPORT];
+
+const SWITCHES: [(usize, &str); 10] = [
+    (AIMBOT, "Aimbot"),
+    (COPS, "Aimbot / triggerbot: include police"),
+    (TRIGGER, "Triggerbot"),
+    (ONE_SHOT, "One-shot kill"),
+    (RAPID, "Rapid fire"),
+    (NO_RECOIL, "No recoil (camera shake)"),
+    (GRAVITY, "Gravity gun"),
+    (DELETE, "Delete gun"),
+    (FORCE, "Force gun"),
+    (TELEPORT, "Teleport gun"),
+];
+const TARGETS: [&str; 2] = ["hostiles only", "all people"];
+const FOVS: [f32; 5] = [5.0, 10.0, 20.0, 45.0, 90.0];
+const SMOOTHS: [f32; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
+const RANGE_M: f32 = 120.0;
+
+/// Switch bits (bit = row - BASE).
+static ON: AtomicU32 = AtomicU32::new(0);
+static BONE_I: AtomicUsize = AtomicUsize::new(0);
+static TARGET_I: AtomicUsize = AtomicUsize::new(0);
+static FOV_I: AtomicUsize = AtomicUsize::new(2);
+static SMOOTH_I: AtomicUsize = AtomicUsize::new(1);
+static GAME: Mutex<Option<Game>> = Mutex::new(None);
+
+struct State {
+    peds: Vec<[u64; 2]>,
+    scanned: Option<Instant>,
+    held: Option<([u64; 2], f32)>,
+    was_shooting: bool,
+    rapid_frame: u32,
+    boosted: bool,
+}
+static STATE: Mutex<State> = Mutex::new(State { peds: Vec::new(), scanned: None, held: None, was_shooting: false, rapid_frame: 0, boosted: false });
+
+fn on(row: usize) -> bool {
+    ON.load(Ordering::Relaxed) >> (row - BASE) & 1 == 1
+}
+
+fn set(row: usize, v: bool) {
+    let b = 1 << (row - BASE);
+    if v { ON.fetch_or(b, Ordering::Relaxed) } else { ON.fetch_and(!b, Ordering::Relaxed) };
+}
+
+fn f(x: f32) -> u64 {
+    u64::from(x.to_bits())
+}
+
+fn ff(r: u64) -> f32 {
+    f32::from_bits(r as u32)
+}
+
+fn yes(id: u64, a: &[u64]) -> bool {
+    native(id, a).is_some_and(|r| r[0] & 0xff != 0)
+}
+
+fn wrap(a: f32) -> f32 {
+    (a + 540.0).rem_euclid(360.0) - 180.0
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// (heading, pitch) in degrees of a direction, game convention (heading 0 = +Y, counter-clockwise).
+fn angles(d: [f32; 3]) -> (f32, f32) {
+    (f32::atan2(-d[0], d[1]).to_degrees(), f32::atan2(d[2], d[0].hypot(d[1])).to_degrees())
+}
+
+fn dir_of(heading: f32, pitch: f32) -> [f32; 3] {
+    let (h, p) = (heading.to_radians(), pitch.to_radians());
+    [-h.sin() * p.cos(), h.cos() * p.cos(), p.sin()]
+}
+
+// ---------- menu ----------
+
+pub fn label(t: usize) -> String {
+    let st = |v: bool| if v { "on" } else { "off" };
+    match t {
+        BONE => format!("Aim at: {}", BONES[BONE_I.load(Ordering::Relaxed) % 2].0),
+        TARGET => format!("Aimbot targets: {}", TARGETS[TARGET_I.load(Ordering::Relaxed) % 2]),
+        FOV => format!("Aimbot field of view: {:.0} deg", FOVS[FOV_I.load(Ordering::Relaxed) % FOVS.len()]),
+        SMOOTH => match SMOOTH_I.load(Ordering::Relaxed) % SMOOTHS.len() {
+            0 => "Aimbot smoothing: off (snap)".into(),
+            i => format!("Aimbot smoothing: {}", ["", "light", "medium", "strong", "very strong"][i]),
+        },
+        t => SWITCHES.iter().find(|s| s.0 == t).map_or_else(String::new, |s| format!("{}: {}", s.1, st(on(t)))),
+    }
+}
+
+pub fn help(t: usize) -> &'static str {
+    match t {
+        AIMBOT => "While you aim, the camera locks onto the nearest target in the field of view",
+        BONE => "Left / Right: head or chest",
+        TARGET => "Left / Right: people fighting you, or everyone (police only with the switch below)",
+        COPS => "Lets the aimbot and triggerbot pick police officers",
+        FOV => "Left / Right: how far from the crosshair a target may be",
+        SMOOTH => "Left / Right: snap, or turn the camera onto the target more slowly",
+        TRIGGER => "Fires by itself while the crosshair is on a target",
+        ONE_SHOT => "Your weapons do 100x damage; who you shoot while aiming at them dies",
+        RAPID => "Holding fire while aiming sends extra bullets of your weapon",
+        NO_RECOIL => "Removes the camera shake when shooting (the game has no spread switch)",
+        GRAVITY => "Aim at a thing and fire to grab it; it floats ahead while you aim; fire again to throw, stop aiming to drop",
+        DELETE => "Removes what you shoot (people, cars, props); never you",
+        FORCE => "Whatever you shoot flies away",
+        TELEPORT => "You land where your bullet hits",
+        _ => "",
+    }
+}
+
+pub fn slider(t: usize) -> Option<(Option<usize>, usize)> {
+    let at = |a: &AtomicUsize, n: usize| Some((Some(a.load(Ordering::Relaxed) % n), n));
+    match t {
+        BONE => at(&BONE_I, BONES.len()),
+        TARGET => at(&TARGET_I, TARGETS.len()),
+        FOV => at(&FOV_I, FOVS.len()),
+        SMOOTH => at(&SMOOTH_I, SMOOTHS.len()),
+        _ => None,
+    }
+}
+
+pub fn step(t: usize, up: bool) -> String {
+    let (a, n) = match t {
+        BONE => (&BONE_I, BONES.len()),
+        TARGET => (&TARGET_I, TARGETS.len()),
+        FOV => (&FOV_I, FOVS.len()),
+        SMOOTH => (&SMOOTH_I, SMOOTHS.len()),
+        _ => return String::new(),
+    };
+    let v = a.load(Ordering::Relaxed) % n;
+    a.store(if up { (v + 1) % n } else { (v + n - 1) % n }, Ordering::Relaxed);
+    label(t)
+}
+
+pub fn activate(_g: &Game, t: usize) -> String {
+    if slider(t).is_some() {
+        return step(t, true);
+    }
+    if !(BASE..END).contains(&t) {
+        return String::new();
+    }
+    set(t, !on(t));
+    if t == GRAVITY && !on(t) {
+        STATE.lock().unwrap().held = None;
+    }
+    label(t)
+}
+
+// ---------- settings ----------
+
+pub fn to_settings() -> String {
+    format!(
+        "combat={:x},{},{},{},{}\n",
+        ON.load(Ordering::Relaxed),
+        BONE_I.load(Ordering::Relaxed),
+        TARGET_I.load(Ordering::Relaxed),
+        FOV_I.load(Ordering::Relaxed),
+        SMOOTH_I.load(Ordering::Relaxed)
+    )
+}
+
+pub fn from_settings(v: Option<&str>) {
+    let Some(v) = v else { return };
+    let p: Vec<&str> = v.split(',').map(str::trim).collect();
+    if let Some(b) = p.first().and_then(|s| u32::from_str_radix(s, 16).ok()) {
+        ON.store(b & ((1 << IDS.len()) - 1), Ordering::Relaxed);
+    }
+    for (i, (a, n)) in [(&BONE_I, BONES.len()), (&TARGET_I, TARGETS.len()), (&FOV_I, FOVS.len()), (&SMOOTH_I, SMOOTHS.len())].into_iter().enumerate() {
+        if let Some(x) = p.get(i + 1).and_then(|s| s.parse::<usize>().ok()).filter(|&x| x < n) {
+            a.store(x, Ordering::Relaxed);
+        }
+    }
+}
+
+pub fn reset_all() {
+    ON.store(0, Ordering::Relaxed);
+    BONE_I.store(0, Ordering::Relaxed);
+    TARGET_I.store(0, Ordering::Relaxed);
+    FOV_I.store(2, Ordering::Relaxed);
+    SMOOTH_I.store(1, Ordering::Relaxed);
+    STATE.lock().unwrap().held = None;
+}
+
+// ---------- worker tick ----------
+
+/// Worker tick: keeps the Game for the script-thread frame; dev command file.
+pub fn tick(g: &Game) {
+    {
+        let mut s = GAME.lock().unwrap();
+        if s.is_none() {
+            *s = Some(*g);
+        }
+    }
+    if crate::log::dev() {
+        devcmd_file();
+    }
+}
+
+/// Dev commands from mods\worldsmith\combatcmd.txt (one per line, file removed after):
+/// `combat status` | `combat on|off <name>` | `combat bone head|chest` | `combat targets hostile|all`
+/// | `combat fov <0-4>` | `combat smooth <0-4>` | `combat aim` (one-off: nearest target and bone now).
+/// Names: aimbot cops trigger oneshot rapid norecoil gravity delete force teleport.
+pub fn devcmd_file() {
+    let Some(path) = crate::log::beside("combatcmd.txt") else { return };
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let _ = std::fs::remove_file(&path);
+    const NAMES: [(&str, usize); 10] = [("aimbot", AIMBOT), ("cops", COPS), ("trigger", TRIGGER), ("oneshot", ONE_SHOT), ("rapid", RAPID), ("norecoil", NO_RECOIL), ("gravity", GRAVITY), ("delete", DELETE), ("force", FORCE), ("teleport", TELEPORT)];
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let row = |n: &str| NAMES.iter().find(|x| x.0 == n).map(|x| x.1);
+        let out = match w.as_slice() {
+            ["combat", "status"] => status(),
+            ["combat", v @ ("on" | "off"), n] => match row(n) {
+                Some(r) => {
+                    set(r, *v == "on");
+                    label(r)
+                }
+                None => format!("unknown switch {n}"),
+            },
+            ["combat", "bone", b] => {
+                BONE_I.store(usize::from(*b == "chest"), Ordering::Relaxed);
+                label(BONE)
+            }
+            ["combat", "targets", t] => {
+                TARGET_I.store(usize::from(*t == "all"), Ordering::Relaxed);
+                label(TARGET)
+            }
+            ["combat", "fov", n] => {
+                FOV_I.store(n.parse::<usize>().unwrap_or(2).min(FOVS.len() - 1), Ordering::Relaxed);
+                label(FOV)
+            }
+            ["combat", "smooth", n] => {
+                SMOOTH_I.store(n.parse::<usize>().unwrap_or(1).min(SMOOTHS.len() - 1), Ordering::Relaxed);
+                label(SMOOTH)
+            }
+            ["combat", "aim"] => crate::scriptthread::call(probe).unwrap_or_else(|| "script thread not ready".into()),
+            _ => "usage: combat status | on|off <aimbot|cops|trigger|oneshot|rapid|norecoil|gravity|delete|force|teleport> | bone head|chest | targets hostile|all | fov <0-4> | smooth <0-4> | aim".into(),
+        };
+        crate::log!("combatcmd: {line} -> {out}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn status() -> String {
+    let mut v: Vec<String> = IDS.iter().map(|&t| label(t)).collect();
+    v.push(format!("candidates {}", STATE.lock().unwrap().peds.len()));
+    v.join(" | ")
+}
+
+/// One-off read for testing: camera, aim state and the best target (script thread).
+fn probe() -> String {
+    let Some(me) = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]]) else { return "no player".into() };
+    let pid = native(GET_PLAYER_INDEX, &[]).map_or(0, |r| r[0] & 0xffff_ffff);
+    let aiming = yes(IS_PLAYER_FREE_AIMING, &[pid]);
+    let cam = native(GET_GAMEPLAY_CAM_COORD, &[]).map(|r| to_v3(&r)).unwrap_or_default();
+    let rot = native(GET_GAMEPLAY_CAM_ROT, &[2]).map(|r| to_v3(&r)).unwrap_or_default();
+    let rel = (native(GET_GAMEPLAY_CAM_RELATIVE_HEADING, &[]).map_or(0.0, |r| ff(r[0])), native(GET_GAMEPLAY_CAM_RELATIVE_PITCH, &[]).map_or(0.0, |r| ff(r[0])));
+    refresh(me, true);
+    let peds = STATE.lock().unwrap().peds.clone();
+    let best = pick(me, &peds, cam, rot, 180.0);
+    format!(
+        "aiming {aiming}, cam ({:.1}, {:.1}, {:.1}) rot ({:.1}, {:.1}) rel ({:.1}, {:.1}), {} people near, best {}",
+        cam[0], cam[1], cam[2], rot[0], rot[2], rel.0, rel.1, peds.len(),
+        best.map_or("none".into(), |(p, at, d)| format!("{:x}:{:x} bone ({:.1}, {:.1}, {:.1}) {:.1} deg off", p[0], p[1], at[0], at[1], at[2], d))
+    )
+}
+
+// ---------- script-thread frame ----------
+
+fn refresh(me: [u64; 2], force: bool) {
+    {
+        let s = STATE.lock().unwrap();
+        if !force && s.scanned.is_some_and(|t| t.elapsed() < Duration::from_millis(150)) {
+            return;
+        }
+    }
+    let Some(g) = *GAME.lock().unwrap() else { return };
+    let Ok(me_ptr) = crate::game::player_ped(&g) else { return };
+    let Some(at) = native(GET_ENTITY_COORDS, &[me[0], me[1], 0]).map(|r| to_v3(&r)) else { return };
+    let peds: Vec<[u64; 2]> = crate::people::peds_near(&g, me_ptr, at, RANGE_M).into_iter().map(|e| handle_of(g.base, e)).filter(|h| h[0] != 0 && *h != me).collect();
+    let mut s = STATE.lock().unwrap();
+    s.peds = peds;
+    s.scanned = Some(Instant::now());
+}
+
+fn alive(p: [u64; 2]) -> bool {
+    p[0] != 0 && yes(DOES_ENTITY_EXIST, &p) && !yes(IS_PED_DEAD_OR_DYING, &[p[0], p[1], 1])
+}
+
+fn wanted_target(me: [u64; 2], p: [u64; 2]) -> bool {
+    let cop = yes(IS_PED_A_COP, &p);
+    if cop && !on(COPS) {
+        return false;
+    }
+    if TARGET_I.load(Ordering::Relaxed) % 2 == 1 || cop {
+        return true;
+    }
+    yes(IS_PED_IN_COMBAT, &[p[0], p[1], me[0], me[1]]) || native(GET_RELATIONSHIP_BETWEEN_PEDS, &[p[0], p[1], me[0], me[1]]).is_some_and(|r| matches!(r[0] as u32, 4 | 5))
+}
+
+fn bone_at(p: [u64; 2]) -> Option<[f32; 3]> {
+    let (_, id, up) = BONES[BONE_I.load(Ordering::Relaxed) % 2];
+    let [a, b] = v3([0.0; 3]);
+    let at = native(GET_PED_BONE_COORDS, &[p[0], p[1], u64::from(id), a, b]).map(|r| to_v3(&r)).filter(|v| v.iter().any(|c| *c != 0.0) && v.iter().all(|c| c.is_finite()));
+    at.or_else(|| native(GET_ENTITY_COORDS, &[p[0], p[1], 0]).map(|r| to_v3(&r)).map(|v| [v[0], v[1], v[2] + up]))
+}
+
+/// Best target: (ped, aim point, degrees off the camera direction).
+fn pick(me: [u64; 2], peds: &[[u64; 2]], cam: [f32; 3], rot: [f32; 3], fov: f32) -> Option<([u64; 2], [f32; 3], f32)> {
+    let mut best: Option<([u64; 2], [f32; 3], f32)> = None;
+    for &p in peds {
+        if !alive(p) || !wanted_target(me, p) {
+            continue;
+        }
+        let Some(at) = bone_at(p) else { continue };
+        let (h, pi) = angles(sub(at, cam));
+        let off = wrap(h - rot[2]).hypot(pi - rot[0]);
+        if off > fov || best.is_some_and(|b| b.2 <= off) {
+            continue;
+        }
+        if !yes(HAS_ENTITY_CLEAR_LOS_TO_ENTITY, &[me[0], me[1], p[0], p[1], 17, 0]) {
+            continue;
+        }
+        best = Some((p, at, off));
+    }
+    best
+}
+
+fn aimed_at(pid: u64) -> Option<[u64; 2]> {
+    let mut buf = [0u64; 2];
+    yes(GET_ENTITY_PLAYER_IS_FREE_AIMING_AT, &[pid, buf.as_mut_ptr() as u64]).then_some(buf).filter(|b| b[0] != 0)
+}
+
+/// Every script frame (scriptthread.rs on_tick).
+pub fn frame() {
+    let bits = ON.load(Ordering::Relaxed);
+    let boosted = STATE.lock().unwrap().boosted;
+    if bits == 0 && !boosted {
+        return;
+    }
+    let Some(me) = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]]) else { return };
+    if me[0] == 0 {
+        return;
+    }
+    // one-shot kill: damage modifier on, back to 1.0 when switched off
+    if on(ONE_SHOT) != boosted {
+        native(SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER, &[me[0], me[1], f(if on(ONE_SHOT) { 100.0 } else { 1.0 })]);
+        STATE.lock().unwrap().boosted = on(ONE_SHOT);
+    } else if on(ONE_SHOT) && STATE.lock().unwrap().rapid_frame % 60 == 0 {
+        native(SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER, &[me[0], me[1], f(100.0)]);
+    }
+    if bits == 0 {
+        return;
+    }
+    let in_car = native(GET_VEHICLE_PED_IS_USING, &[me[0], me[1], 0]).is_some_and(|r| r[0] != 0);
+    let pid = native(GET_PLAYER_INDEX, &[]).map_or(0, |r| r[0] & 0xffff_ffff);
+    let aiming = !in_car && yes(IS_PLAYER_FREE_AIMING, &[pid]);
+    let shooting = yes(IS_PED_SHOOTING, &me);
+    let fire_held = yes(IS_CONTROL_PRESSED, &[0, INPUT_ATTACK]);
+    let fire_now = yes(IS_CONTROL_JUST_PRESSED, &[0, INPUT_ATTACK]);
+    let shot_start = {
+        let mut s = STATE.lock().unwrap();
+        s.rapid_frame = s.rapid_frame.wrapping_add(1);
+        let edge = shooting && !s.was_shooting;
+        s.was_shooting = shooting;
+        edge
+    };
+    let cam = native(GET_GAMEPLAY_CAM_COORD, &[]).map(|r| to_v3(&r)).unwrap_or_default();
+    let rot = native(GET_GAMEPLAY_CAM_ROT, &[2]).map(|r| to_v3(&r)).unwrap_or_default();
+    let dir = dir_of(rot[2], rot[0]);
+
+    // aimbot
+    if on(AIMBOT) && aiming {
+        refresh(me, false);
+        let peds = STATE.lock().unwrap().peds.clone();
+        if let Some((_, at, _)) = pick(me, &peds, cam, rot, FOVS[FOV_I.load(Ordering::Relaxed) % FOVS.len()]) {
+            let (h, p) = angles(sub(at, cam));
+            let ped_h = native(GET_ENTITY_HEADING, &me).map_or(0.0, |r| ff(r[0]));
+            let (want_h, want_p) = (wrap(h - ped_h), p);
+            let cur_h = native(GET_GAMEPLAY_CAM_RELATIVE_HEADING, &[]).map_or(want_h, |r| ff(r[0]));
+            let cur_p = native(GET_GAMEPLAY_CAM_RELATIVE_PITCH, &[]).map_or(want_p, |r| ff(r[0]));
+            let k = 1.0 / SMOOTHS[SMOOTH_I.load(Ordering::Relaxed) % SMOOTHS.len()];
+            let (nh, np) = (wrap(cur_h + wrap(want_h - cur_h) * k), cur_p + (want_p - cur_p) * k);
+            native(CAM_SET_GAMEPLAY_RELATIVE_HEADING_AND_PITCH, &[f(nh), f(np), f(1.0)]);
+        }
+    }
+
+    let target = if aiming { aimed_at(pid) } else { None };
+    let target_ped = target.filter(|&t| yes(IS_ENTITY_A_PED, &t) && alive(t));
+
+    // triggerbot
+    if on(TRIGGER) && aiming && target_ped.is_some_and(|t| wanted_target(me, t)) {
+        native(SET_CONTROL_VALUE_NEXT_FRAME, &[0, INPUT_ATTACK, f(1.0)]);
+    }
+
+    // one-shot kill: whoever you shoot while aiming at them
+    if on(ONE_SHOT) && shooting && let Some(t) = target_ped {
+        native(SET_ENTITY_HEALTH, &[t[0], t[1], 0, me[0], me[1], 0, 0]);
+    }
+
+    // rapid fire: an extra bullet every other frame along the camera ray
+    if on(RAPID) && aiming && fire_held && STATE.lock().unwrap().rapid_frame % 2 == 0 {
+        let w = native(GET_SELECTED_PED_WEAPON, &me).map_or(0, |r| r[0] & 0xffff_ffff);
+        if w != 0 {
+            let from = [cam[0] + dir[0] * 2.0, cam[1] + dir[1] * 2.0, cam[2] + dir[2] * 2.0];
+            let to = [cam[0] + dir[0] * 500.0, cam[1] + dir[1] * 500.0, cam[2] + dir[2] * 500.0];
+            let (a, b) = (v3(from), v3(to));
+            native(SHOOT_SINGLE_BULLET_BETWEEN_COORDS, &[a[0], a[1], b[0], b[1], 40, 1, w, me[0], me[1], 0, f(-1.0), 0]);
+        }
+    }
+
+    // no recoil: only the camera shake can go
+    if on(NO_RECOIL) && (shooting || fire_held) && yes(IS_GAMEPLAY_CAM_SHAKING, &[]) {
+        native(STOP_GAMEPLAY_CAM_SHAKING, &[1]);
+        native(SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE, &[f(0.0)]);
+    }
+
+    // gravity gun
+    if on(GRAVITY) {
+        let held = STATE.lock().unwrap().held;
+        match held {
+            Some((e, _)) if !yes(DOES_ENTITY_EXIST, &e) || !aiming => STATE.lock().unwrap().held = None,
+            Some((e, _)) if fire_now => {
+                let [a, b] = v3([dir[0] * 60.0, dir[1] * 60.0, dir[2] * 60.0]);
+                native(SET_ENTITY_VELOCITY, &[e[0], e[1], a, b]);
+                STATE.lock().unwrap().held = None;
+            }
+            Some((e, dist)) => {
+                if let Some(pos) = native(GET_ENTITY_COORDS, &[e[0], e[1], 0]).map(|r| to_v3(&r)) {
+                    let want = [cam[0] + dir[0] * dist, cam[1] + dir[1] * dist, cam[2] + dir[2] * dist];
+                    let d = sub(want, pos);
+                    let [a, b] = v3([d[0] * 8.0, d[1] * 8.0, d[2] * 8.0]);
+                    native(SET_ENTITY_VELOCITY, &[e[0], e[1], a, b]);
+                }
+            }
+            None if fire_now => {
+                if let Some(t) = target.filter(|&t| t != me)
+                    && let Some(pos) = native(GET_ENTITY_COORDS, &[t[0], t[1], 0]).map(|r| to_v3(&r))
+                {
+                    let d = sub(pos, cam);
+                    let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().clamp(4.0, 15.0);
+                    STATE.lock().unwrap().held = Some((t, dist));
+                }
+            }
+            None => {}
+        }
+    }
+
+    if !shot_start {
+        return;
+    }
+    // shot-triggered guns, once per shot
+    if let Some(t) = target.filter(|&t| t != me) {
+        if on(FORCE) && yes(DOES_ENTITY_EXIST, &t) {
+            let [a, b] = v3([dir[0] * 80.0, dir[1] * 80.0, dir[2] * 80.0 + 10.0]);
+            let [z0, z1] = v3([0.0; 3]);
+            native(APPLY_FORCE_TO_ENTITY, &[t[0], t[1], 1, a, b, z0, z1, 0, 0, 1, 1, 0, 1]);
+            let [va, vb] = v3([dir[0] * 40.0, dir[1] * 40.0, dir[2] * 40.0 + 5.0]);
+            native(SET_ENTITY_VELOCITY, &[t[0], t[1], va, vb]);
+        }
+        if on(DELETE) && yes(DOES_ENTITY_EXIST, &t) {
+            let mut h = t;
+            native(SET_ENTITY_AS_MISSION_ENTITY, &[h[0], h[1], 1, 1]);
+            native(if yes(IS_ENTITY_A_PED, &t) { DELETE_PED } else { DELETE_ENTITY }, &[h.as_mut_ptr() as u64]);
+        }
+    }
+    if on(TELEPORT) {
+        let mut buf = [0u64; 2];
+        if yes(GET_PED_LAST_WEAPON_IMPACT_COORD, &[me[0], me[1], buf.as_mut_ptr() as u64]) {
+            let at = to_v3(&buf);
+            if at.iter().any(|c| *c != 0.0) && at.iter().all(|c| c.is_finite()) {
+                let w = v3([at[0], at[1], at[2] + 0.5]);
+                native(SET_ENTITY_COORDS, &[me[0], me[1], w[0], w[1], 0, 1, 1, 0, f(-1.0)]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashes() {
+        assert_eq!(INPUT_ATTACK, 0x07CE_1E61);
+        assert_eq!(joaat("INPUT_SKIP_CUTSCENE"), 0xCDC4_E4E9);
+        assert_eq!(BONES[0].1, 0x34C5_3E77);
+    }
+
+    #[test]
+    fn angle_math() {
+        let (h, p) = angles([0.0, 1.0, 0.0]);
+        assert!(h.abs() < 1e-4 && p.abs() < 1e-4);
+        let (h, _) = angles([-1.0, 0.0, 0.0]);
+        assert!((h - 90.0).abs() < 1e-3);
+        let d = dir_of(90.0, 0.0);
+        assert!((d[0] + 1.0).abs() < 1e-4);
+        assert!((wrap(350.0) + 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        set(AIMBOT, true);
+        set(DELETE, true);
+        FOV_I.store(3, Ordering::Relaxed);
+        let s = to_settings();
+        reset_all();
+        from_settings(s.trim().strip_prefix("combat="));
+        assert!(on(AIMBOT) && on(DELETE) && !on(RAPID));
+        assert_eq!(FOV_I.load(Ordering::Relaxed), 3);
+        reset_all();
+    }
+}

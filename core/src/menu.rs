@@ -240,24 +240,24 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 44] = [
-    ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16]),
-    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere", &[49, 27, TOGGLE, SUB + 13, TOGGLE + 24]),
+const SECTIONS: [(&str, &str, &[usize]); 48] = [
+    ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, SUB + 46, SUB + 47]),
+    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::weaponmods::TINT, crate::weaponmods::LIGHT]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID]),
     ("Character & body", "Switch character, play as someone else, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, 48, 61, 54]),
-    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43]),
+    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
-    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions", &[9, 53, 74, 5, 6, 7]),
+    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions", &[9, 53, 74, 5, 6, 7, SUB + 45]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip checkpoint, auto-skip on fail, skip cutscenes", &[62, TOGGLE + 28, TOGGLE + 27, SUB + 42]),
-    ("Camera & GUI", "First person, free camera, hide HUD, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43]),
+    ("Camera & GUI", "First person, free camera, hide HUD, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE]),
     ("Menu", "Menu position, language, keys, reset everything, unload worldsmith", &[42, 98, SUB + 24, 80, 91]),
     ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
     ("Bullets", "Fire bullets, explosive bullets", &[TOGGLE + 37, TOGGLE + 10]),
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot", &[71, 22, 34, 20, 21, 32, 72]),
     ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous", &[30, 36, 33, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7]),
-    ("Vehicle looks", "Clean or filthy, random looks, paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, 19, 14, 15, 18, 16, 17, 12]),
+    ("Vehicle looks", "Clean or filthy, random looks, paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, 19, 14, 15, 18, 16, 17, 12, crate::vehlooks::IDS[0], crate::vehlooks::IDS[1], crate::vehlooks::IDS[2], crate::vehlooks::IDS[3]]),
     ("Controls", "Engine, lights, doors, hazard lights, speedometer", &[67, 68, 69, 70, TOGGLE + 31]),
     ("Playable characters", "Play as Vicki, Mandy, or back to yourself", &[81, 82, 78]),
     ("Clothes", "Take off / put back; outfit next, remove piece, put piece back", &[60, 90, 57, 58, 59, 144]),
@@ -288,6 +288,12 @@ const SECTIONS: [(&str, &str, &[usize]); 44] = [
     ("Robberies", "Start stickups, smash and grabs, store, illegal and bank jobs; keep some running (experimental)", &crate::robbery::IDS),
     // events.rs: section 43, listed in World
     ("Random events", "Start the game's random events on demand: street race challenger, chases, crashes, ambushes, encounters; stop", &crate::events::IDS),
+    // combat.rs: section 44, listed in Weapons
+    ("Combat", "Aimbot, triggerbot, one-shot kill, rapid fire, no recoil; gravity, delete, force and teleport guns", &crate::combat::IDS),
+    // Extras (worldx.rs dispatch): sections 45..=47
+    ("Landmarks", "City areas, beaches, airport, raceway, strip club, safehouses: go there, or save where you stand", &crate::teleports::IDS),
+    ("Walk style", "How you and a selected person walk: stroll, brisk, hurried, walk only, drunk, injured", &crate::walk::IDS),
+    ("Cheats", "The game's cheat list: invincibility, weapons, wanted level, weather, time, drunk, parachute, vehicle spawns", &crate::cheats::IDS),
 ];
 
 // Director (director.rs): the catalogs, then its own rows.
@@ -663,6 +669,8 @@ fn row_label(m: &Menu, r: &Row) -> String {
             t @ crate::moves::BASE..crate::moves::END => crate::moves::label(t),
             t @ crate::height::BASE..crate::height::END => crate::height::label(t),
             t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::label(t),
+            t @ crate::combat::BASE..crate::combat::END => crate::combat::label(t),
+            t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_label(t),
             t @ crate::events::BASE..crate::events::END => crate::events::label(t),
             t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::label(t),
             crate::bodyscale::RESET => tr("Reset body sizes").into(),
@@ -815,6 +823,8 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         t @ crate::moves::BASE..crate::moves::END => crate::moves::activate(g, t),
         t @ crate::height::BASE..crate::height::END => crate::height::step(g, t, true),
         t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::activate(g, t),
+        t @ crate::combat::BASE..crate::combat::END => crate::combat::activate(g, t),
+        t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_activate(g, t),
         t @ crate::events::BASE..crate::events::END => crate::events::activate(g, t),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, true),
         crate::bodyscale::RESET => crate::bodyscale::reset(g),
@@ -1138,6 +1148,8 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => Some(crate::bodyscale::slider(t)),
         t @ crate::moves::BASE..crate::moves::END => crate::moves::slider(t),
         t @ crate::height::BASE..crate::height::END => crate::height::slider(t),
+        t @ crate::combat::BASE..crate::combat::END => crate::combat::slider(t),
+        t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_slider(t),
         41 => at(toggles::WEATHER.load(Ordering::Relaxed) as usize, toggles::WEATHERS.len()),
         55 => at(esp::MODE.load(Ordering::Relaxed), esp::MODES.len()),
         56 => at(esp::RANGE.load(Ordering::Relaxed), 4),
@@ -1167,6 +1179,8 @@ fn slide_back(g: &Game, i: usize) -> String {
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, false),
         t @ (crate::moves::SPEED_ID | crate::moves::INTENSITY_ID) => crate::moves::step(g, t, false),
         t @ crate::height::BASE..crate::height::END => crate::height::step(g, t, false),
+        t @ crate::combat::BASE..crate::combat::END => crate::combat::step(t, false),
+        t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_slide_back(g, t),
         t if t == crate::bodyscale::CLIP[2] => crate::outfit::restore_all(g),
         t if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_step(t, false),
         41 => toggles::prev_weather(),
@@ -1731,6 +1745,8 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             t @ crate::moves::BASE..crate::moves::END => crate::moves::help(t),
             t @ crate::height::BASE..crate::height::END => crate::height::help(t),
             t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::help(t),
+            t @ crate::combat::BASE..crate::combat::END => crate::combat::help(t),
+            t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_help(t),
             t @ crate::events::BASE..crate::events::END => crate::events::help(t),
             crate::bodyscale::ACTIONS..crate::bodyscale::RESET => "Left / Right: size of this part, saved for this character",
             crate::bodyscale::RESET => "Sets every part back to the game's size",
@@ -2502,7 +2518,8 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let open = MENU.lock().unwrap().open;
         let banner = if open { None } else { closed_banner() };
         let gauge = (!open && banner.is_none()).then(crate::toggles::gauge).flatten();
-        let frame = if open { render(client_h) } else if let Some((t, keys)) = banner { render_prompt(client_h, &t, keys) } else { gauge.and_then(|(v, top)| render_gauge(client_h, v, top)) };
+        let hud_only = !open && banner.is_none() && gauge.is_none();
+        let frame = if open { render(client_h) } else if let Some((t, keys)) = banner { render_prompt(client_h, &t, keys) } else { gauge.and_then(|(v, top)| render_gauge(client_h, v, top)).or_else(|| crate::hud::render(client_h)) };
         let Some((w, hh, pixels)) = frame else { return };
         let screen = GetDC(std::ptr::null_mut());
         let dc = CreateCompatibleDC(screen);
@@ -2519,7 +2536,7 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
             let old = SelectObject(dc, bmp);
             let m = (client_h as f32 / 1080.0 * 48.0) as i32;
             let c = CORNER.load(Ordering::Relaxed) % 4;
-            let c = if gauge.is_some() { 3 } else { c };
+            let c = if gauge.is_some() { 3 } else if hud_only { 0 } else { c };
             let dst = POINT { x: if c & 1 == 1 { origin.x + client_w - w - m } else { origin.x + m }, y: if c & 2 == 2 { origin.y + client_h - hh - m } else { origin.y + m } };
             let size = SIZE { cx: w, cy: hh };
             let src = POINT { x: 0, y: 0 };
@@ -2624,7 +2641,7 @@ unsafe fn wndproc_inner(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             WM_TIMER => {
-                let open = (MENU.lock().unwrap().open || closed_banner().is_some() || crate::toggles::gauge().is_some()) && crate::game_focused();
+                let open = (MENU.lock().unwrap().open || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()) && crate::game_focused();
                 if open && let Some(gw) = crate::shot::game_window() {
                     let mut r: RECT = std::mem::zeroed();
                     GetClientRect(gw, &mut r);

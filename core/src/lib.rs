@@ -20,6 +20,7 @@ mod bodyscale;
 mod build;
 mod car;
 mod character;
+mod combat;
 mod director;
 mod esp;
 mod game;
@@ -60,6 +61,14 @@ mod vmhook;
 mod wallet;
 mod wanted;
 mod world;
+mod worldx;
+mod hud;
+mod camerafov;
+mod walk;
+mod teleports;
+mod vehlooks;
+mod weaponmods;
+mod cheats;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -112,6 +121,7 @@ pub extern "C" fn ws_stop() {
     }
     wallet::restore();
     toggles::shutdown();
+    camerafov::shutdown();
     toggles::vignette_off();
     padmenu::stop();
     menu::remove();
@@ -172,6 +182,7 @@ fn run() {
             esp::tick(&g);
             garage::tick(&g);
             wanted::tick(&g);
+            combat::tick(&g);
             wallet::tick(&g);
             resume::tick(&g);
             toggles::run_tick(&g);
@@ -181,6 +192,7 @@ fn run() {
             larp::context_tick(&g);
             director::tick(&g);
             robbery::tick();
+            worldx::tick(&g);
             settings::save();
         });
         let now_fp = guard("first person hotkey", hotkey::down);
