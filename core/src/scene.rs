@@ -25,6 +25,12 @@ const SET_BLOCKING_OF_NON_TEMPORARY_EVENTS: u64 = 0x9268_240B_6075_56B2;
 const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
 const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;
 const IS_PED_HUMAN: u64 = 0x566D_8862_467F_F9E2;
+/// The vehicle the scripts pass for a vehicle role (hauntedfreeway func_009D8E): the one the ped is
+/// using (rva 0x4BF5050), else the last one it used (rva 0x4BCB520).
+const GET_VEHICLE_PED_IS_USING: u64 = 0xE5D1_5782_9F6B_52FE;
+const GET_LAST_VEHICLE_PED_WAS_USING: u64 = 0x1BAF_6545_A8D3_4CFD;
+/// How far (m) from the first actor a vehicle may be to take a vehicle role.
+const VEHICLE_RANGE: f32 = 20.0;
 
 /// AnimScene method handlers (RVA in game_scarlett_master.exe 1.0.2.1, first 8 bytes for a check).
 /// Script slot -> method hash -> name (openrage names-methods.tsv).
@@ -59,6 +65,9 @@ enum Role {
     Fixed(u32),
     /// A further role the first actor also takes (no extra person). Listed after the other roles.
     Also(u32),
+    /// A vehicle, not a person: the one the first actor is using, else the last one it used, else the
+    /// nearest to it (within VEHICLE_RANGE). Listed after the people roles.
+    Vehicle(u32),
 }
 
 pub struct Def {
@@ -71,14 +80,14 @@ pub struct Def {
     /// SetString key, then its value for a male and for a female customer (or first actor).
     strings: &'static [(u32, [u32; 2])],
     bools: &'static [(u32, u64)],
-    /// Role index whose actor gives the origin (position and heading), as the scripts do.
+    /// Role index whose actor (or vehicle) gives the origin (position and heading), as the scripts do.
     origin: usize,
 }
 
 const CF: u64 = 0x808_0000;
 use Role::*;
 /// Every role, SetString/SetBool and create flag below is what the scripts pass (see SCENES.md).
-pub const LIST: [Def; 59] = [
+pub const LIST: [Def; 64] = [
     // Strip club: private dance; customer = player, dancer 0xD5D73112 (set when the dancer arrives).
     Def { name: "private", label: "Scene: private dance", scene: [0x4369_A9E0; 2], flags: 0, roles: &[Customer, Fixed(PRIVATE_DANCER)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0)], origin: 1 },
     Def { name: "private2", label: "Scene: private dance (two customers)", scene: [0xB26A_9C1C; 2], flags: 0, roles: &[Customer, Customer, Fixed(PRIVATE_DANCER), Fixed(PRIVATE_DANCER2)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0), (0xEA3E_8444, 1)], origin: 2 },
@@ -169,11 +178,45 @@ pub const LIST: [Def; 59] = [
     // css_misst ig16 crawl (0x68F2E830 func_00667E): the player in Jason, Lucia and 0x6F0783F5 roles,
     // SetString 0xC3809C09 = the role by model.
     Def { name: "misstcrawl", label: "Scene: crawling (strand)", scene: [0xD68F_71D6; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Also(CUSTOMER_F), Also(0x6F07_83F5)], strings: &[(0xC380_9C09, [CUSTOMER_M, CUSTOMER_F])], bools: &[], origin: 0 },
+    // ie_haufw car crawl (0xCDC14107 func_009D8E case 2, created by func_0144C2 with flags 0): "ghost"
+    // 0xA5030132, "Car" 0x69697274 = the player's vehicle (using, else last), the player as Jason or
+    // Lucia by model; Method_51(vehicle) puts the origin on the car. You first, then the ghost.
+    Def { name: "carcrawl", label: "Scene: crawling on a car", scene: [0x1E1C_BF24; 2], flags: 0, roles: &[Customer, Fixed(0xA503_0132), Vehicle(0x6969_7274)], strings: &[], bools: &[], origin: 2 },
+    // mny_party ig15 vent crawl 01/02 (moneypartyhard 0xCF4876EA func_055EFD(.., 1, 2, 0, 0): flags 0;
+    // roles func_047DFB: "player" 0x6F0783F5 = Lucia; SetString 0x5166BFFE before Start, no origin set).
+    Def { name: "ventcrawl", label: "Scene: crawling in a vent 1", scene: [0xB1E2_6739; 2], flags: 0, roles: &[Fixed(0x6F07_83F5)], strings: &[(0x5166_BFFE, [0xE6C6_CF47; 2])], bools: &[], origin: 0 },
+    Def { name: "ventcrawl2", label: "Scene: crawling in a vent 2", scene: [0x02E0_090F; 2], flags: 0, roles: &[Fixed(0x6F07_83F5)], strings: &[(0x5166_BFFE, [0x5621_5F16; 2])], bools: &[], origin: 0 },
+    // Paired respawn car lean (story000 func_2BDA40 / 0x08D17348 func_37ECB5): player and partner by
+    // sex, "vehicle" 0xDD245B9C = the respawn car, SetString 0x4BAE1903 by the player's sex, flags
+    // func_0CEFE8 = 32 | 1024 for this scene. The script places the car itself; origin = the car here.
+    Def { name: "carlean", label: "Scene: leaning on a car together", scene: [0xDB7D_0728; 2], flags: 0x420, roles: &[Customer, Customer, Vehicle(0xDD24_5B9C)], strings: &[(0x4BAE_1903, [0xB853_4739, 0xB676_DE89])], bools: &[], origin: 2 },
+    // com_kbos_plndate ig22 trans to kneel (0x15AA1361 func_02EA94, flags 32): Jason, Lucia, "plane"
+    // 0x198530F1 (Method_51 on the plane puts the origin there); "coke" prop left out.
+    Def { name: "planekneel", label: "Scene: kneeling (plane)", scene: [0xC01F_ABA9; 2], flags: 32, roles: &[Fixed(CUSTOMER_M), Fixed(CUSTOMER_F), Vehicle(0x1985_30F1)], strings: &[], bools: &[], origin: 2 },
 ];
 
-/// People a scene needs (roles other than the first actor's extra ones).
+/// People a scene needs (roles other than the first actor's extra ones and vehicles).
 fn actors(d: &Def) -> usize {
-    d.roles.iter().filter(|r| !matches!(r, Also(_))).count()
+    d.roles.iter().filter(|r| !matches!(r, Also(_) | Vehicle(_))).count()
+}
+
+fn vehicle_role(d: &Def) -> Option<u32> {
+    d.roles.iter().find_map(|r| if let Vehicle(h) = *r { Some(h) } else { None })
+}
+
+/// Vehicle for a vehicle role, on the game thread: the one `p` is using, else the last one it used
+/// (both as hauntedfreeway does for the player), if within VEHICLE_RANGE of `p`; else the nearest of `near`.
+fn vehicle_for(p: [u64; 2], near: &[[u64; 2]]) -> Option<[u64; 2]> {
+    let at = native(GET_ENTITY_COORDS, &[p[0], p[1], 1]).map(|r| st::to_v3(&r))?;
+    let dist = |v: [u64; 2]| native(GET_ENTITY_COORDS, &[v[0], v[1], 1]).map(|r| st::to_v3(&r)).map_or(f32::MAX, |q| (q[0] - at[0]).hypot(q[1] - at[1]));
+    let usable = |v: [u64; 2]| v[0] != 0 && yes(DOES_ENTITY_EXIST, &v);
+    if let Some(v) = native(GET_VEHICLE_PED_IS_USING, &[p[0], p[1], 0]).map(|r| [r[0], r[1]]).filter(|&v| usable(v)) {
+        return Some(v);
+    }
+    if let Some(v) = native(GET_LAST_VEHICLE_PED_WAS_USING, &p).map(|r| [r[0], r[1]]).filter(|&v| usable(v) && dist(v) < VEHICLE_RANGE) {
+        return Some(v);
+    }
+    near.iter().copied().filter(|&v| usable(v)).map(|v| (dist(v), v)).filter(|x| x.0 < VEHICLE_RANGE).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
 }
 
 /// Who plays the roles.
@@ -269,6 +312,12 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
         Cast::TwoNearest => actors(d).max(2),
     };
     let (base, cands) = (g.base, nearest(g, need));
+    // Vehicles around you for a vehicle role (the first actor is you or one of the people near you).
+    let here = crate::game::player_ped(g).ok().and_then(crate::game::world_position);
+    let cars: Vec<u64> = match (vehicle_role(d), here) {
+        (Some(_), Some(p)) => crate::spawn::vehicles_near(g, [p[0], p[1]], VEHICLE_RANGE + 15.0),
+        _ => Vec::new(),
+    };
     let started = st::call(move || {
         let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;
         let mut people: Vec<[u64; 2]> = Vec::new();
@@ -290,8 +339,17 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
         }
         // One scene for a one-role scene played by two people; otherwise one scene, roles in order.
         let groups: Vec<Vec<[u64; 2]>> = if actors(d) == 1 { people.iter().map(|&p| vec![p]).collect() } else { vec![people.clone()] };
+        let cars: Vec<[u64; 2]> = cars.into_iter().map(|v| st::handle_of(base, v)).collect();
         let mut ids = Vec::new();
         for grp in groups {
+            // The vehicle role (hauntedfreeway car crawl, the car respawn): found before anything is made.
+            let car = match vehicle_role(d) {
+                Some(_) => match vehicle_for(grp[0], &cars) {
+                    Some(v) => Some(v),
+                    None => return Some(Err(format!("{}: no vehicle within {VEHICLE_RANGE:.0} m", d.label))),
+                },
+                None => None,
+            };
             // Variant by the customer's sex, or by the first actor's when there is no customer role.
             let who = d.roles.iter().position(|r| *r == Customer).and_then(|k| grp.get(k)).or(grp.first()).copied();
             let male = who.is_none_or(|p| yes(IS_PED_MALE, &p));
@@ -308,18 +366,25 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
                 let Some(role) = d.roles.get(k) else { break };
                 let role = match *role {
                     Customer => if yes(IS_PED_MALE, &p) { CUSTOMER_M } else { CUSTOMER_F },
-                    Fixed(h) | Also(h) => h,
+                    Fixed(h) | Also(h) | Vehicle(h) => h,
                 };
                 if p != me {
                     native(SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &[p[0], p[1], 1]);
                 }
-                native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]);
+                // Someone sitting in the scene's car keeps their seat (clearing tasks would pull them out).
+                let seated = car.is_some_and(|v| native(GET_VEHICLE_PED_IS_USING, &[p[0], p[1], 0]).is_some_and(|r| [r[0], r[1]] == v));
+                if !seated {
+                    native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]);
+                }
                 method(&SET_ENTITY, id, &[u64::from(role), p[0], p[1], 0]);
             }
             for r in d.roles {
                 if let Also(h) = *r {
                     method(&SET_ENTITY, id, &[u64::from(h), grp[0][0], grp[0][1], 0]);
                 }
+            }
+            if let (Some(h), Some(v)) = (vehicle_role(d), car) {
+                method(&SET_ENTITY, id, &[u64::from(h), v[0], v[1], 0]);
             }
             for &(k, v) in d.strings {
                 method(&SET_STRING, id, &[u64::from(k), u64::from(v[usize::from(!male)]), 0]);
@@ -329,7 +394,10 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
             }
             // Origin (SetOrigin, rotation order 2): where the dancer / robot stands, facing as they
             // face, like the scripts; the first actor if that role is not cast.
-            let o = grp.get(d.origin).unwrap_or(&grp[0]);
+            let o = match (d.roles.get(d.origin), car.as_ref()) {
+                (Some(Vehicle(_)), Some(v)) => v,
+                _ => grp.get(d.origin).unwrap_or(&grp[0]),
+            };
             let at = native(GET_ENTITY_COORDS, &[o[0], o[1], 1])?;
             let rot = native(GET_ENTITY_ROTATION, &[o[0], o[1], 2])?;
             method(&SET_ORIGIN, id, &[at[0], at[1], rot[0], rot[1], 2]);
@@ -423,5 +491,30 @@ pub fn run_by_name(g: &Game, args: &[&str]) -> String {
                 None => format!("no scene {n} (scene list)"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_is_consistent() {
+        for d in &LIST {
+            assert!(LIST.iter().filter(|e| e.name == d.name).count() == 1, "{} twice", d.name);
+            // People roles first: play() pairs people with d.roles by index.
+            let people = actors(d);
+            assert!(people >= 1, "{}", d.name);
+            assert!(d.roles[..people].iter().all(|r| matches!(r, Customer | Fixed(_))), "{}: people roles must come first", d.name);
+            assert!(d.roles.iter().filter(|r| matches!(r, Vehicle(_))).count() <= 1, "{}", d.name);
+            assert!(d.origin < d.roles.len() && !matches!(d.roles[d.origin], Also(_)), "{}: origin", d.name);
+        }
+        let car = |n: &str| LIST.iter().find(|d| d.name == n).unwrap();
+        assert_eq!(vehicle_role(car("carcrawl")), Some(0x6969_7274));
+        assert_eq!(actors(car("carcrawl")), 2);
+        assert_eq!(vehicle_role(car("carlean")), Some(0xDD24_5B9C));
+        assert_eq!(car("carlean").flags, 0x420);
+        assert_eq!(vehicle_role(car("ventcrawl")), None);
+        assert_eq!(actors(car("misstcrawl")), 1);
     }
 }
