@@ -72,7 +72,7 @@ fn worn(g: &Game, e: u64, all: bool) -> Vec<(u32, u32, u32)> {
 }
 
 fn target(g: &Game, me_only: bool) -> Option<(u64, [u64; 2], bool)> {
-    let me = crate::game::player_ped(g).ok()?;
+    let me = crate::game::current_player_ped(g).ok()?;
     let p = crate::game::world_position(me)?;
     let near = crate::people::peds_near(g, me, p, 50.0);
     let last = *crate::people::LAST.lock().unwrap();
@@ -264,7 +264,7 @@ pub fn wear_hash(g: &Game, ped: [u64; 2], o: u32) -> bool {
 }
 
 pub(crate) fn entity_of(g: &Game, h: [u64; 2]) -> Option<u64> {
-    let me = crate::game::player_ped(g).ok()?;
+    let me = crate::game::current_player_ped(g).ok()?;
     let near = crate::people::peds_near(g, me, crate::game::world_position(me)?, 100.0);
     let base = g.base;
     crate::scriptthread::call(move || near.into_iter().find(|&e| crate::scriptthread::handle_of(base, e) == h)).flatten()

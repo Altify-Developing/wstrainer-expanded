@@ -626,7 +626,7 @@ pub fn devcmd(g: &Game) {
             ["restore"] => crate::outfit::restore_all(g),
             ["heading", d] => {
                 let d: f32 = d.parse().unwrap_or(0.0);
-                match crate::game::player_ped(g) {
+                match crate::game::current_player_ped(g) {
                     Ok(me) => format!("{:?}", crate::scriptthread::entity_cmd(g.base, me, 0xBA3B_9AE4_30D4_63F9, &[u64::from(d.to_bits())])),
                     Err(e) => e,
                 }
@@ -656,7 +656,7 @@ pub fn devcmd(g: &Game) {
             ["camrot"] => {
                 let r = crate::scriptthread::call(|| crate::scriptthread::native(0xA7D6_A859_FDAD_2D4A, &[2]).map(|r| crate::scriptthread::to_v3(&r))).flatten();
                 let c = crate::scriptthread::call(|| crate::scriptthread::native(0xF467_A691_A6AC_DFDF, &[]).map(|r| crate::scriptthread::to_v3(&r))).flatten();
-                let me = crate::game::player_ped(g).ok();
+                let me = crate::game::current_player_ped(g).ok();
                 format!("rot {r:?} coord {c:?} ped {:?} heading {:?}", me.and_then(crate::game::world_position), me.and_then(|m| crate::scriptthread::entity_cmd(g.base, m, 0x91D0_AAF8_3DCF_226A, &[])))
             }
             ["toggle", i] => i.parse::<usize>().map_or("bad".into(), |i| format!("{} {}", crate::toggles::NAMES.get(i).unwrap_or(&"?"), crate::toggles::toggle(i))),
@@ -667,7 +667,7 @@ pub fn devcmd(g: &Game) {
                 }
                 _ => "bad".into(),
             },
-            ["tp", x, y, z] => match (crate::game::player_ped(g), x.parse::<f32>(), y.parse::<f32>(), z.parse::<f32>()) {
+            ["tp", x, y, z] => match (crate::game::current_player_ped(g), x.parse::<f32>(), y.parse::<f32>(), z.parse::<f32>()) {
                 (Ok(me), Ok(x), Ok(y), Ok(z)) => format!("{}", crate::spawn::teleport(g, me, [x, y, z])),
                 _ => "bad".into(),
             },
@@ -679,7 +679,7 @@ pub fn devcmd(g: &Game) {
             ["lead"] => crate::swap::switch_lead(),
             ["skin", rest @ ..] => skin(g, rest),
             // raw: nat <hash hex> [f1.0 | i3 | hname]...: a native on the player ped, for probing
-            ["nat", h, rest @ ..] => match (crate::game::player_ped(g), u64::from_str_radix(h.trim_start_matches("0x"), 16)) {
+            ["nat", h, rest @ ..] => match (crate::game::current_player_ped(g), u64::from_str_radix(h.trim_start_matches("0x"), 16)) {
                 (Ok(me), Ok(h)) => {
                     let a: Vec<u64> = rest.iter().map(|x| arg(x)).collect();
                     format!("{:x?}", crate::scriptthread::entity_cmd(g.base, me, h, &a))
@@ -855,7 +855,7 @@ pub(crate) fn skin_on(g: &Game, me: u64, w: &[&str]) -> String {
 fn dev_cam(g: &Game, v: Option<[f32; 4]>) -> String {
     use crate::scriptthread::{native, v3};
     static CAM: AtomicU64 = AtomicU64::new(0);
-    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    let Ok(me) = crate::game::current_player_ped(g) else { return "no player".into() };
     let Some(p) = crate::game::world_position(me) else { return "no position".into() };
     // facing from the ped's matrix (forward row at + 0x50): heading = atan2(-fx, fy)
     let h = read::<[f32; 2]>(me + 0x50).map_or(0.0, |f| (-f[0]).atan2(f[1]).to_degrees());

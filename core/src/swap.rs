@@ -153,6 +153,11 @@ fn play_as_dressed(g: &Game, key: u64, name: &str, outfit: u32) -> String {
     }
 }
 
+/// Your own ped while you play as someone else (kept for Back to yourself).
+pub fn original() -> Option<[u64; 2]> {
+    *ORIGINAL.lock().unwrap()
+}
+
 pub fn is_borrowed() -> bool {
     ORIGINAL.lock().unwrap().is_some()
 }

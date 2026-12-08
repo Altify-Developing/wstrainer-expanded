@@ -223,6 +223,8 @@ pub const POSES: [(&str, &str); 37] = [
 const LEGACY_POSES: usize = 20;
 
 const GROUND: f32 = -0.86;
+/// Splits root height: 12 cm above the lying floor, so the flat legs stay on top of the ground.
+const SPLITS_Z: f32 = GROUND + 0.12;
 
 /// The frame of pose `p` with poses.toml's tuning (director5) on top.
 fn pose_frame(p: usize) -> Frame {
@@ -286,7 +288,9 @@ fn pose_frame_base(p: usize) -> Frame {
             f.body(-135.0, 0.0).lift(0.15, -0.35).both(THIGH, 90.0).both(UPPER, 170.0);
         }
         15 => {
-            f.flex(THIGH[1], 90.0).flex(THIGH[0], -90.0).lift(0.0, -0.9).abd(UPPER, 80.0);
+            // splits: -0.9 put the pelvis below the lying floor (GROUND) and the flat legs sank into
+            // the sand in the catalog; the legs lie at thigh thickness above the floor
+            f.flex(THIGH[1], 90.0).flex(THIGH[0], -90.0).lift(0.0, SPLITS_Z).abd(UPPER, 80.0);
         }
         16 => {
             f.both(THIGH, 90.0).abd(THIGH, 50.0).lift(0.0, GROUND).spine(-10.0).both(UPPER, 30.0);
@@ -804,7 +808,7 @@ fn run_group(g: &Game, me: u64, gi: usize) -> String {
 
 /// devcmd: `group <name>`, `group stop`, `group list`.
 pub fn group_cmd(g: &Game, w: &[&str]) -> String {
-    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    let Ok(me) = crate::game::current_player_ped(g) else { return "no player".into() };
     match w {
         ["stop"] => {
             let old = std::mem::take(&mut *GROUP.lock().unwrap());
@@ -966,14 +970,14 @@ pub fn step(g: &Game, id: usize, up: bool) -> String {
 
 fn apply_speed(g: &Game) {
     let s = speed();
-    if let Ok(me) = crate::game::player_ped(g) {
+    if let Ok(me) = crate::game::current_player_ped(g) {
         pose_set(me, None, Some(s), None);
         rate(g, me, s);
     }
 }
 
 pub fn activate(g: &Game, id: usize) -> String {
-    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    let Ok(me) = crate::game::current_player_ped(g) else { return "no player".into() };
     match id {
         SPEED_ID | INTENSITY_ID => step(g, id, true),
         STOP_ID => {
@@ -1028,7 +1032,7 @@ fn run_pose(g: &Game, me: u64, p: usize, k: f32) -> String {
 
 /// devcmd: `move <name> [speed]`, `move stop`, `move list`, `move probe`.
 pub fn devcmd(g: &Game, w: &[&str]) -> String {
-    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    let Ok(me) = crate::game::current_player_ped(g) else { return "no player".into() };
     match w {
         ["stop"] => stop_me(g, me),
         ["list"] => WORKOUT.iter().map(|e| e.0).collect::<Vec<_>>().join(" "),
@@ -1052,7 +1056,7 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
 
 /// devcmd: `pose <name> [intensity]`, `pose stop`, `pose list`, `pose sway`.
 pub fn pose_cmd(g: &Game, w: &[&str]) -> String {
-    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    let Ok(me) = crate::game::current_player_ped(g) else { return "no player".into() };
     match w {
         ["stop"] => stop_me(g, me),
         ["list"] => POSES.iter().map(|e| e.0).collect::<Vec<_>>().join(" "),
@@ -1544,6 +1548,13 @@ lift = [-99, 99, -99]
         let f = f.scaled(safe_k(9.0));
         assert!(f.r.iter().flatten().all(|x| x.is_finite() && x.abs() <= 270.0), "{:?}", f.r);
         assert!(f.lift.iter().all(|x| x.is_finite() && x.abs() < 2.0), "{:?}", f.lift);
+    }
+
+    #[test]
+    fn splits_stays_above_the_floor() {
+        let p = POSES.iter().position(|e| e.0 == "splits").unwrap();
+        let z = pose_frame_base(p).lift[2];
+        assert!(z > GROUND + 0.05, "splits root {z} sinks the legs");
     }
 
     #[test]

@@ -162,9 +162,12 @@ const LIST: &[(&str, &str, usize, Kind)] = &[
     ("dance_latin_high", "Latin (high)", 2, s("stand_dance_latin_high")),
     ("dance_drunk", "Drunk dance", 2, s("stand_dance_drunk_med")),
     // club & sexy dances
-    ("twerk", "Twerk", 3, s("stand_dance_twerk")),
+    // twerk and sexy techno play the scenario's own base clip: the scenarios (stand_dance_twerk,
+    // stand_dance_techno_sexy_low) left the ped idle in the catalog (0 of 24 / 8 of 24); a clip's
+    // dictionary is loaded and waited for (load_dict) before it starts, a scenario is not
+    ("twerk", "Twerk", 3, a("ambient@scenarios@stand@dance@twerk@female_a@average@base", "base", LOOP)),
     ("dance_sexy_hiphop", "Sexy hip hop", 3, s("stand_dance_hiphop_sexy_low")),
-    ("dance_sexy_techno", "Sexy techno", 3, s("stand_dance_techno_sexy_low")),
+    ("dance_sexy_techno", "Sexy techno", 3, a("ambient@scenarios@stand@dance@techno@sexy@low@female_a@average@base", "base", LOOP)),
     // lean
     ("lean_wall", "Lean on a wall", 4, s("lean_wall_back")),
     ("lean_wall_phone", "Lean on a wall, phone", 4, s("lean_wall_back_cellphone")),
@@ -497,6 +500,13 @@ mod tests {
     }
 
     #[test]
+    fn catalog_dances_are_loaded_clips() {
+        let k = |n: &str| LIST.iter().find(|x| x.0 == n).unwrap().3;
+        assert!(matches!(k("twerk"), Anim(d, c, fl) if d == joaat("ambient@scenarios@stand@dance@twerk@female_a@average@base") && c == joaat("base") && fl & LOOP != 0));
+        assert!(matches!(k("dance_sexy_techno"), Anim(d, _, fl) if d == joaat("ambient@scenarios@stand@dance@techno@sexy@low@female_a@average@base") && fl & LOOP != 0));
+    }
+
+    #[test]
     fn ground_clips_snap_and_bend_holds() {
         let k = |n: &str| LIST.iter().find(|x| x.0 == n).unwrap().3;
         for n in ["lie_up", "lie_down", "sit_ground_clip"] {
@@ -616,7 +626,7 @@ fn targets(g: &Game, all: bool) -> Vec<u64> {
     if !all {
         return Vec::new();
     }
-    let Ok(me) = crate::game::player_ped(g) else { return Vec::new() };
+    let Ok(me) = crate::game::current_player_ped(g) else { return Vec::new() };
     let Some(p) = crate::game::world_position(me) else { return Vec::new() };
     let mut near: Vec<(f32, u64)> = crate::people::peds_near(g, me, p, RADIUS)
         .into_iter()
@@ -717,7 +727,7 @@ fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool) -> String {
     let grounded = matches!(kind, Anim(_, _, fl) if fl & GROUND != 0);
     let mut floor: Vec<(u64, [f32; 3])> = Vec::new();
     if grounded {
-        let me_ent = crate::game::player_ped(g).ok();
+        let me_ent = crate::game::current_player_ped(g).ok();
         for e in me_ent.into_iter().filter(|_| !all).chain(others.iter().copied()).take(MAX_PEOPLE + 1) {
             if let Some(p) = crate::game::world_position(e)
                 && let Some(gz) = crate::spawn::ground_z(g, p[0], p[1], p[2] + 1.5)
@@ -802,7 +812,7 @@ fn play_group(g: &Game, gi: usize) -> String {
             return format!("{label}: the animation did not load");
         }
     }
-    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    let Ok(me) = crate::game::current_player_ped(g) else { return "no player".into() };
     let Some(p0) = crate::game::world_position(me) else { return "no position".into() };
     let mut peds = vec![me];
     peds.extend(group_candidates(g, me, p0).into_iter().take(roles.len() - 1));
@@ -880,16 +890,18 @@ fn group_candidates(g: &Game, me: u64, p: [f32; 3]) -> Vec<u64> {
 
 /// Deletes every ped within CLEAR_RADIUS of you (not you, not the people you play as).
 fn clear_near(g: &Game) -> String {
-    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    let Ok(me) = crate::game::current_player_ped(g) else { return "no player".into() };
     let Some(p) = crate::game::world_position(me) else { return "no position".into() };
     let near: Vec<u64> = crate::people::peds_near(g, me, p, CLEAR_RADIUS).into_iter().filter(|&e| e != me).collect();
     let base = g.base;
+    // your own ped stays alive while you play as someone else: Back to yourself needs it
+    let own = crate::swap::original();
     let n = st::call(move || {
         let mine = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]]);
         let mut n = 0;
         for e in near {
             let mut h = st::handle_of(base, e);
-            if h[0] == 0 || Some(h) == mine || native(DOES_ENTITY_EXIST, &h).is_none_or(|r| r[0] & 0xff == 0) {
+            if h[0] == 0 || Some(h) == mine || Some(h) == own || native(DOES_ENTITY_EXIST, &h).is_none_or(|r| r[0] & 0xff == 0) {
                 continue;
             }
             native(SET_ENTITY_AS_MISSION_ENTITY, &[h[0], h[1], 1, 1]);
