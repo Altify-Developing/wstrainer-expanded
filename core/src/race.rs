@@ -61,6 +61,13 @@ struct State {
     last: Option<Instant>,
 }
 static S: Mutex<State> = Mutex::new(State { sites: Vec::new(), last: None });
+/// The memory scan thread (tick); joined in remove so it never runs past the DLL's unload.
+static SCAN: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+
+/// stress.rs: how many places are patched now.
+pub fn sites() -> usize {
+    S.lock().map_or(0, |s| s.sites.len())
+}
 
 fn set2(at: u64, from: [u8; 2], to: [u8; 2]) -> bool {
     let Some(mut b) = crate::mem::read::<[u8; 8]>(at) else { return false };
@@ -74,7 +81,7 @@ fn set2(at: u64, from: [u8; 2], to: [u8; 2]) -> bool {
 fn find() -> Vec<u64> {
     let mut out = Vec::new();
     let mut at = 0x1_0000u64;
-    while at < 0x7fff_ffff_0000 {
+    while at < 0x7fff_ffff_0000 && ON.load(Ordering::Relaxed) && !crate::stopping() {
         let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         if unsafe { VirtualQuery(at as *const _, &mut m, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
             break;
@@ -116,7 +123,7 @@ pub fn tick() {
     }
     s.last = Some(Instant::now());
     drop(s);
-    std::thread::spawn(|| {
+    let h = std::thread::spawn(|| {
         let found = find();
         SCANNING.store(false, Ordering::SeqCst);
         let mut s = S.lock().unwrap();
@@ -132,6 +139,10 @@ pub fn tick() {
             }
         }
     });
+    // the previous scan has ended (SCANNING was false): join it so no handle piles up
+    if let Some(old) = SCAN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replace(h) {
+        let _ = old.join();
+    }
 }
 
 fn revert() {
@@ -159,5 +170,10 @@ pub fn label() -> String {
 
 pub fn remove() {
     ON.store(false, Ordering::Relaxed);
+    // a scan still running would patch and touch memory after the DLL is gone: let it end first
+    let scan = SCAN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    if let Some(t) = scan {
+        let _ = t.join();
+    }
     revert();
 }

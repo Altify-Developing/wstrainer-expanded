@@ -59,6 +59,7 @@ mod events;
 mod scene;
 mod shot;
 mod spawn;
+mod stress;
 mod swap;
 mod toggles;
 mod vmhook;
@@ -172,6 +173,8 @@ pub unsafe extern "C" fn ws_start(dir: *const u16) -> i32 {
     let len = (0..).take_while(|&i| unsafe { *dir.add(i) } != 0).count();
     let dir = PathBuf::from(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(dir, len) }));
     log::init(dir);
+    // dev: a `load` row in stress.tsv (hot-reload leak check, see stress.rs)
+    guard("stress load row", || stress::mark("load"));
     STOP.store(false, Ordering::Relaxed);
     *WORKER.lock().unwrap() = Some(std::thread::spawn(run));
     1
@@ -199,6 +202,7 @@ pub extern "C" fn ws_stop() {
     spawn::cancel();
     director::release_all();
     pedtest::shutdown();
+    stress::shutdown();
     spawn::release_all();
     outfit::release_kits();
     scriptthread::remove();
@@ -209,6 +213,8 @@ pub extern "C" fn ws_stop() {
     height::remove();
     race::remove();
     vmhook::remove();
+    // dev: an `unload` row: with every thread joined and hook out, mod_threads and hooks read 0
+    guard("stress unload row", || stress::mark("unload"));
 }
 
 fn run() {
@@ -287,6 +293,7 @@ fn run() {
                 events::devcmd_file(&g);
             });
             guard("pedtest", || pedtest::tick(&g));
+            guard("stress", || stress::tick(&g));
         }
         let n12 = dev && pressed(VK_F12);
         if n12 && !f12 {

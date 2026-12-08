@@ -579,6 +579,26 @@ fn delete_selected(g: &Game) -> String {
     format!("deleted {}", it.name)
 }
 
+/// stress.rs: how many items the scene holds.
+pub fn item_count() -> usize {
+    STATE.lock().unwrap().items.len()
+}
+
+/// stress.rs: the entity of the item placed last.
+pub fn last_ent() -> Option<u64> {
+    STATE.lock().unwrap().items.last().map(|i| i.ent)
+}
+
+/// stress.rs: deletes the item of entity `ent` (as Director > Delete); false if it is not in the scene.
+pub fn delete_ent(g: &Game, ent: u64) -> bool {
+    {
+        let mut s = STATE.lock().unwrap();
+        let Some(k) = s.items.iter().position(|i| i.ent == ent) else { return false };
+        s.sel = k;
+    }
+    delete_selected(g).starts_with("deleted")
+}
+
 pub fn clear(g: &Game) -> String {
     MOVING.store(false, Ordering::Relaxed);
     let items = std::mem::take(&mut STATE.lock().unwrap().items);

@@ -2729,12 +2729,21 @@ pub fn install() {
 }
 
 pub fn remove() {
+    let Some(t) = THREAD.lock().unwrap().take() else { return };
+    // an unload right after install: the window may not exist yet, and without the WM_CLOSE the
+    // message loop never ends and the join below would hang the unload
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while HWND_.load(Ordering::Relaxed) == 0 && !t.is_finished() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     let h = HWND_.swap(0, Ordering::Relaxed);
     if h != 0 {
         unsafe { PostMessageW(h as HWND, WM_CLOSE, 0, 0) };
     }
-    if let Some(t) = THREAD.lock().unwrap().take() {
+    if h != 0 || t.is_finished() {
         let _ = t.join();
+    } else {
+        log!("menu: overlay thread did not start its window; left running");
     }
 }
 

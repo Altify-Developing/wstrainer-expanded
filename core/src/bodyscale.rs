@@ -697,6 +697,7 @@ pub fn devcmd(g: &Game) {
             ["height", rest @ ..] => crate::height::devcmd(g, rest),
             ["handling", rest @ ..] => crate::handling_vi::devcmd(g, rest),
             ["pedtest", rest @ ..] => crate::pedtest::devcmd(g, rest),
+            ["stress", rest @ ..] => crate::stress::devcmd(g, rest),
             ["mark", ..] => String::new(),
             _ => "unknown".into(),
         };
