@@ -221,6 +221,28 @@ pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option
     rx.recv_timeout(Duration::from_secs(5)).ok()
 }
 
+/// As `call`, but waits at most `wait`. A job not started by then is dropped instead of
+/// running later (its inputs, e.g. ped pointers, may be stale by then).
+pub fn call_for<R: Send + 'static>(wait: Duration, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    if !OPEN.load(Ordering::SeqCst) {
+        return None;
+    }
+    let live = std::sync::Arc::new(AtomicBool::new(true));
+    let alive = live.clone();
+    let (tx, rx) = mpsc::channel();
+    QUEUE.lock().unwrap().push(Box::new(move || {
+        if alive.swap(false, Ordering::SeqCst) {
+            let _ = tx.send(f());
+        }
+    }));
+    let r = rx.recv_timeout(wait).ok();
+    if r.is_none() && !live.swap(false, Ordering::SeqCst) {
+        // it started just as we gave up: take its answer
+        return rx.recv_timeout(Duration::from_secs(5)).ok();
+    }
+    r
+}
+
 pub fn native(id: u64, args: &[u64]) -> Option<[u64; 4]> {
     let &h = HANDLERS.get()?.get(&id)?;
     let mut a = [0u64; 32];

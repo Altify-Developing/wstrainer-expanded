@@ -51,6 +51,8 @@ const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xF7D1_A791_23E6_3D77;
 const DELETE_ENTITY: u64 = 0x42E6_5B68_B32C_7387; // ENTITY::DELETE_ENTITY, 1 cell (natives-gta6-merged.json)
 const DELETE_PED: u64 = 0x066C_9A3A_33F1_0EBF; // as people.rs
 const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
+const IS_ENTITY_A_MISSION_ENTITY: u64 = 0xB24B_442E_EC7E_6F09; // as world.rs, 2 cells
+const IS_PED_A_PLAYER: u64 = 0x7393_4974_EDAC_B3CB; // as world.rs
 const IS_ENTITY_A_PED: u64 = 0xD225_B15A_307E_896E;
 const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;
 const IS_PED_A_COP: u64 = 0xCC53_2654_BF7A_E433;
@@ -102,6 +104,8 @@ const TARGETS: [&str; 2] = ["hostiles only", "all people"];
 const FOVS: [f32; 5] = [5.0, 10.0, 20.0, 45.0, 90.0];
 const SMOOTHS: [f32; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
 const RANGE_M: f32 = 120.0;
+/// Teleport gun: frames to wait for this shot's impact before giving up.
+const TP_WAIT: u32 = 30;
 
 /// Switch bits (bit = row - BASE).
 static ON: AtomicU32 = AtomicU32::new(0);
@@ -118,8 +122,12 @@ struct State {
     was_shooting: bool,
     rapid_frame: u32,
     boosted: bool,
+    /// teleport gun: last frame's impact coordinate (outer None = not sampled yet)
+    tp_seen: Option<Option<[f32; 3]>>,
+    /// teleport gun: frames left to wait for a new impact after a shot
+    tp_left: u32,
 }
-static STATE: Mutex<State> = Mutex::new(State { peds: Vec::new(), scanned: None, held: None, was_shooting: false, rapid_frame: 0, boosted: false });
+static STATE: Mutex<State> = Mutex::new(State { peds: Vec::new(), scanned: None, held: None, was_shooting: false, rapid_frame: 0, boosted: false, tp_seen: None, tp_left: 0 });
 
 fn on(row: usize) -> bool {
     ON.load(Ordering::Relaxed) >> (row - BASE) & 1 == 1
@@ -230,6 +238,10 @@ pub fn activate(_g: &Game, t: usize) -> String {
     set(t, !on(t));
     if t == GRAVITY && !on(t) {
         STATE.lock().unwrap().held = None;
+    }
+    if t == TELEPORT {
+        let mut s = STATE.lock().unwrap();
+        (s.tp_seen, s.tp_left) = (None, 0);
     }
     label(t)
 }
@@ -546,6 +558,31 @@ pub fn frame() {
         }
     }
 
+    // teleport gun: the impact coordinate is only written when this shot's bullet lands, often a
+    // frame or more after the shot starts. Wait (up to TP_WAIT frames) for it to differ from the
+    // one seen the frame before, so we never land where the previous bullet hit.
+    if on(TELEPORT) {
+        let mut buf = [0u64; 2];
+        let now = yes(GET_PED_LAST_WEAPON_IMPACT_COORD, &[me[0], me[1], buf.as_mut_ptr() as u64]).then(|| to_v3(&buf));
+        let go = {
+            let mut s = STATE.lock().unwrap();
+            if shot_start {
+                s.tp_left = TP_WAIT;
+            }
+            let fresh = s.tp_left > 0 && s.tp_seen.is_some_and(|seen| seen != now);
+            s.tp_seen = Some(now);
+            s.tp_left = if fresh { 0 } else { s.tp_left.saturating_sub(1) };
+            if fresh { now } else { None }
+        };
+        if let Some(at) = go.filter(|at| at.iter().any(|c| *c != 0.0) && at.iter().all(|c| c.is_finite())) {
+            let w = v3([at[0], at[1], at[2] + 0.5]);
+            native(SET_ENTITY_COORDS, &[me[0], me[1], w[0], w[1], 0, 1, 1, 0, f(-1.0)]);
+        }
+    } else {
+        let mut s = STATE.lock().unwrap();
+        (s.tp_seen, s.tp_left) = (None, 0);
+    }
+
     if !shot_start {
         return;
     }
@@ -558,20 +595,14 @@ pub fn frame() {
             let [va, vb] = v3([dir[0] * 40.0, dir[1] * 40.0, dir[2] * 40.0 + 5.0]);
             native(SET_ENTITY_VELOCITY, &[t[0], t[1], va, vb]);
         }
-        if on(DELETE) && yes(DOES_ENTITY_EXIST, &t) {
+        // never mission / story entities (that includes what Director placed: delete those from
+        // its menu), other players, or the vehicle you are using
+        let mine = native(GET_VEHICLE_PED_IS_USING, &[me[0], me[1], 0]).is_some_and(|r| r[0] != 0 && [r[0], r[1]] == t);
+        let guarded = mine || yes(IS_ENTITY_A_MISSION_ENTITY, &t) || (yes(IS_ENTITY_A_PED, &t) && yes(IS_PED_A_PLAYER, &t));
+        if on(DELETE) && !guarded && yes(DOES_ENTITY_EXIST, &t) {
             let mut h = t;
             native(SET_ENTITY_AS_MISSION_ENTITY, &[h[0], h[1], 1, 1]);
             native(if yes(IS_ENTITY_A_PED, &t) { DELETE_PED } else { DELETE_ENTITY }, &[h.as_mut_ptr() as u64]);
-        }
-    }
-    if on(TELEPORT) {
-        let mut buf = [0u64; 2];
-        if yes(GET_PED_LAST_WEAPON_IMPACT_COORD, &[me[0], me[1], buf.as_mut_ptr() as u64]) {
-            let at = to_v3(&buf);
-            if at.iter().any(|c| *c != 0.0) && at.iter().all(|c| c.is_finite()) {
-                let w = v3([at[0], at[1], at[2] + 0.5]);
-                native(SET_ENTITY_COORDS, &[me[0], me[1], w[0], w[1], 0, 1, 1, 0, f(-1.0)]);
-            }
         }
     }
 }

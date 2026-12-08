@@ -19,7 +19,8 @@ use crate::locate::Game;
 use crate::log;
 use crate::scriptthread::{self as st, native};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 const REQUEST_SCRIPT_ASYNC: u64 = 0xC1D3_26E3_09B1_F532;
 const HAS_SCRIPT_WITH_NAME_HASH_LOADED: u64 = 0xBB37_C9E0_E033_A2A5;
@@ -129,6 +130,8 @@ pub const IDS: [usize; 1 + EVENTS.len()] = {
 
 /// (event index, thread id) of what we started.
 static STARTED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+/// Our own start threads (off the menu thread), joined on unload.
+static THREADS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
 fn hash(i: usize) -> u64 {
     u64::from(joaat(EVENTS[i].1))
@@ -237,14 +240,38 @@ pub fn activate(_g: &Game, t: usize) -> String {
     match t {
         STOP => stop_all(),
         t @ FIRST..END => {
-            // Loading can take seconds: run off the menu thread.
-            std::thread::spawn(move || {
+            // Loading can take seconds: run off the menu thread (joined in shutdown).
+            let h = std::thread::spawn(move || {
                 let out = start(t - FIRST, DEFAULT_STACK);
                 log!("events: {out}");
             });
+            let mut v = THREADS.lock().unwrap();
+            v.retain(|h| !h.is_finished());
+            v.push(h);
             format!("starting {}...", EVENTS[t - FIRST].0)
         }
         _ => String::new(),
+    }
+}
+
+/// On unload, after lib's STOP is set (`crate::nap` then returns false) and scriptthread::remove
+/// has closed the queue (pending calls return at once): wait up to 3 s for our start threads.
+pub fn shutdown() {
+    let v = std::mem::take(&mut *THREADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let end = Instant::now() + Duration::from_secs(3);
+    while v.iter().any(|h| !h.is_finished()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut left = 0;
+    for h in v {
+        if h.is_finished() {
+            let _ = h.join();
+        } else {
+            left += 1;
+        }
+    }
+    if left != 0 {
+        log!("events: {left} start thread(s) still running at unload");
     }
 }
 

@@ -134,6 +134,7 @@ pub extern "C" fn ws_stop() {
     spawn::release_all();
     outfit::release_kits();
     scriptthread::remove();
+    events::shutdown();
     gamethread::remove();
     jiggle::remove();
     bodyscale::remove();
