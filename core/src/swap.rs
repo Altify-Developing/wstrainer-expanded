@@ -61,7 +61,12 @@ fn become_ped(me: [u64; 2], p: [u64; 2]) -> bool {
 
 pub fn switch_lead() -> String {
     if ORIGINAL.lock().unwrap().is_some() {
-        return "go back to yourself first".into();
+        // playing the partner (or anyone): return to the lead first, then switch as usual
+        let back = back_to_me();
+        if ORIGINAL.lock().unwrap().is_some() {
+            return back;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
     crate::scriptthread::call(|| {
         let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;
