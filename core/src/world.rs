@@ -1,8 +1,10 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::log;
 use crate::mem::{ptr_ok, read};
+use crate::people::PedPool;
 use crate::scriptthread::{PLAYER_PED_ID, native};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,8 +28,8 @@ const KILL_RADIUS: f32 = 50.0;
 const KILL_MAX: usize = 40;
 
 pub fn kill_near(g: &Game) -> String {
-    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
-    let Some(p) = crate::game::world_position(me) else { return "no player".into() };
+    let Ok(me) = crate::game::player_ped(g) else { return tr("no player").into() };
+    let Some(p) = crate::game::world_position(me) else { return tr("no player").into() };
     let peds = crate::people::peds_near(g, me, p, KILL_RADIUS);
     let (base, guards) = (g.base, crate::people::guards());
     let n = crate::scriptthread::call(move || {
@@ -59,11 +61,11 @@ const NUKE_TYPE: u64 = 55;
 const NUKE_SCALE: f32 = 10.0;
 
 pub fn nuke(g: &Game) -> String {
-    let Some([x, y]) = crate::spawn::waypoint(g) else { return "no waypoint set on the map".into() };
-    let Some(p) = crate::game::player_ped(g).ok().and_then(crate::game::world_position) else { return "no player".into() };
+    let Some([x, y]) = crate::spawn::waypoint(g) else { return tr("no waypoint set on the map").into() };
+    let Some(p) = crate::game::player_ped(g).ok().and_then(crate::game::world_position) else { return tr("no player").into() };
     let d = (x - p[0]).hypot(y - p[1]);
     if d < NUKE_MIN {
-        return format!("the waypoint is only {d:.0} m away (at least {NUKE_MIN:.0} m)");
+        return tr("the waypoint is only {d} m away (at least {min} m)").replacen("{d}", &format!("{d:.0}"), 1).replacen("{min}", &format!("{NUKE_MIN:.0}"), 1);
     }
     let z = crate::spawn::ground_z(g, x, y, 1000.0).unwrap_or(p[2]);
     let spots: Vec<[f32; 3]> = std::iter::once([x, y, z]).chain((0..8).map(|k| (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos()).map(|(s, c)| [x + 15.0 * c, y + 15.0 * s, z])).collect();
@@ -74,7 +76,7 @@ pub fn nuke(g: &Game) -> String {
         }
     });
     log!("world: nuked {x:.0}, {y:.0} ({d:.0} m away)");
-    format!("boom at the waypoint, {d:.0} m away")
+    tr("boom at the waypoint, {d} m away").replacen("{d}", &format!("{d:.0}"), 1)
 }
 
 const SCRIPT_OWNER: (u64, [u8; 8]) = (0x00B8_2E60, [0x48, 0x83, 0xec, 0x28, 0xe8, 0x37, 0x91, 0x2b]);
@@ -97,12 +99,12 @@ fn pool(g: &Game, k: u64) -> Vec<u64> {
 }
 
 pub fn clear_area(g: &Game) -> String {
-    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
-    let Some(p) = crate::game::world_position(me) else { return "no player".into() };
+    let Ok(me) = crate::game::player_ped(g) else { return tr("no player").into() };
+    let Some(p) = crate::game::world_position(me) else { return tr("no player").into() };
     let b = g.base;
     if [SCRIPT_OWNER, NONRANDOM_OCCUPANT, PED_CAN_BE_DELETED, VEHICLE_DELETE, PED_DELETE].iter().any(|(rva, code)| read::<[u8; 8]>(b + rva) != Some(*code)) {
         log!("world: clear area off, unexpected code");
-        return "clear area is off (game code not as expected)".into();
+        return tr("clear area is off (game code not as expected)").into();
     }
     let mut keep: Vec<u64> = crate::spawn::SPAWNED_VEHICLES.lock().unwrap().clone();
     keep.extend(crate::people::held_cars());
@@ -131,9 +133,9 @@ pub fn clear_area(g: &Game) -> String {
     match r {
         Some((c, n)) => {
             log!("world: cleared {c} cars, {n} people");
-            format!("cleared {c} cars and {n} people (press again for more)")
+            tr("cleared {c} cars and {n} people (press again for more)").replacen("{c}", &c.to_string(), 1).replacen("{n}", &n.to_string(), 1)
         }
-        None => "the game did not answer".into(),
+        None => tr("the game did not answer").into(),
     }
 }
 
@@ -187,8 +189,16 @@ pub fn chaos_tick(g: &Game) {
     }
     let Ok(me) = crate::game::player_ped(g) else { return };
     let Some(p) = crate::game::world_position(me) else { return };
-    let peds = crate::people::peds_near(g, me, p, 60.0);
-    let near: Vec<bool> = peds.iter().map(|&e| crate::game::world_position(e).is_some_and(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < RIOT_RADIUS)).collect();
+    let pool = PedPool::read(g);
+    let peds: Vec<_> = pool
+        .nearby(me, p, 60.0)
+        .filter_map(|slot| Some((slot, slot.entity_id()?)))
+        .collect();
+    let near: Vec<bool> = peds.iter().map(|(slot, _)| {
+        crate::game::world_position(slot.address)
+            .is_some_and(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < RIOT_RADIUS)
+    }).collect();
+    let game = *g;
     let (base, guards) = (g.base, crate::people::guards());
     let (old, made) = (RIOTERS.lock().unwrap().clone(), KILLABLE.lock().unwrap().clone());
     // bounded, and dropped if not started in time: a late run would change peds whose result
@@ -197,10 +207,22 @@ pub fn chaos_tick(g: &Game) {
         let me = native(PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]);
         let (mut rioters, mut killable) = (Vec::new(), Vec::new());
         let mut crowd = Vec::new();
-        for (e, close) in peds.into_iter().zip(near) {
-            let h = crate::scriptthread::handle_of(base, e);
+        for ((slot, scanned_id), close) in peds.into_iter().zip(near) {
+            let Some(live) = PedPool::read(&game).validate_slot(pool, slot, scanned_id) else {
+                continue;
+            };
+            let h = crate::scriptthread::handle_of(base, live.address);
             let yes = |id: u64, rest: &[u64]| native(id, &[&h[..], rest].concat()).is_some_and(|r| r[0] & 0xff != 0);
-            if h[0] == 0 || h == me || guards.contains(&h) || !yes(DOES_ENTITY_EXIST, &[]) || yes(IS_PED_DEAD_OR_DYING, &[1]) || !yes(IS_PED_HUMAN, &[]) || yes(IS_PED_A_PLAYER, &[]) {
+            // The slot can change while the handle is being created.
+            if h[0] == 0
+                || h == me
+                || guards.contains(&h)
+                || PedPool::read(&game).validate_slot(pool, slot, scanned_id).is_none()
+                || !yes(DOES_ENTITY_EXIST, &[])
+                || yes(IS_PED_DEAD_OR_DYING, &[1])
+                || !yes(IS_PED_HUMAN, &[])
+                || yes(IS_PED_A_PLAYER, &[])
+            {
                 continue;
             }
             if die {

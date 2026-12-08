@@ -15,11 +15,14 @@ pub(crate) fn guard<R: Default>(what: &'static str, f: impl FnOnce() -> R) -> R 
 }
 
 mod actions;
+mod altmap;
 mod body;
 mod bodyscale;
 mod build;
 mod car;
 mod character;
+mod chat;
+mod dances;
 mod combat;
 mod director;
 mod director_xml;
@@ -29,6 +32,7 @@ mod garage;
 mod gamethread;
 mod handling;
 mod handling_file;
+mod handling_gears;
 mod handling_lab;
 mod handling_vi;
 mod height;
@@ -44,6 +48,8 @@ mod log;
 mod mem;
 mod menu;
 mod mission;
+mod nosave;
+mod storyx;
 mod moves;
 mod natives;
 mod outfit;
@@ -83,6 +89,10 @@ mod vehmods;
 mod guardx;
 mod phone;
 mod posetune;
+mod trainerx;
+mod trainerfx;
+mod tpx;
+mod racers;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -273,6 +283,7 @@ pub extern "C" fn ws_stop() {
     scriptthread::remove();
     gamethread::remove();
     jiggle::remove();
+    nosave::remove();
     bodyscale::remove();
     height::remove();
     race::remove();
@@ -315,6 +326,7 @@ fn run() {
         }
     }
     settings::load(&g);
+    guard("altmap load", altmap::load);
     props::load();
     // spawned.txt: drop records earlier sessions left and those already deleted
     guard("spawned.txt trim", || spawn::trim_at_load(&g));
@@ -325,6 +337,8 @@ fn run() {
     while nap(Duration::from_millis(50)) {
         guard("worker tick", || {
             menu::tick(&g);
+            altmap::tick(&g);
+            chat::tick(&g);
             esp::tick(&g);
             garage::tick(&g);
             wanted::tick(&g);
@@ -338,6 +352,8 @@ fn run() {
             larp::context_tick(&g);
             director::tick(&g);
             robbery::tick(&g);
+            racers::tick(&g);
+            nosave::tick();
             events::tick(&g);
             spawn::trim_tick();
             worldx::tick(&g);

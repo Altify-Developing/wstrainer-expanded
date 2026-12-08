@@ -4,6 +4,7 @@
 //! dependency), the placement schema, a writer, and model name / hash resolution. No game calls
 //! here: director.rs spawns what this reads and hands over what it writes.
 
+use crate::lang::tr;
 use crate::director::Kind;
 use std::collections::HashMap;
 
@@ -205,14 +206,14 @@ pub fn parse(src: &str) -> Result<Node, String> {
         }
         count += 1;
         if count > MAX_NODES {
-            return Err(format!("more than {MAX_NODES} elements"));
+            return Err(tr("more than {n} elements").replacen("{n}", &MAX_NODES.to_string(), 1));
         }
         let node = Node { name: name.to_string(), attrs: attrs_of(&inner[k..]), ..Node::default() };
         if closed {
             stack.last_mut().unwrap().kids.push(node);
         } else {
             if stack.len() > MAX_DEPTH {
-                return Err(format!("nested deeper than {MAX_DEPTH}"));
+                return Err(tr("nested deeper than {n}").replacen("{n}", &MAX_DEPTH.to_string(), 1));
             }
             stack.push(node);
         }
@@ -221,7 +222,7 @@ pub fn parse(src: &str) -> Result<Node, String> {
         let done = stack.pop().unwrap();
         stack.last_mut().unwrap().kids.push(done);
     }
-    stack.pop().unwrap().kids.into_iter().next().ok_or_else(|| "no XML element in the file".into())
+    stack.pop().unwrap().kids.into_iter().next().ok_or_else(|| tr("no XML element in the file").into())
 }
 
 /// Bytes of a file as text: UTF-8, or else Latin-1 (Menyoo writes ISO-8859-1).
@@ -363,7 +364,7 @@ fn placement(p: &Node) -> Option<Placement> {
 pub fn read_placements(xml: &str) -> Result<Import, String> {
     let root = parse(xml)?;
     if !root.name.eq_ignore_ascii_case("SpoonerPlacements") {
-        return Err(format!("not a Menyoo SpoonerPlacements file (root <{}>)", root.name));
+        return Err(tr("not a Menyoo SpoonerPlacements file (root <{name}>)").replacen("{name}", &root.name, 1));
     }
     let mut im = Import { clear: truthy(root.text_of("ClearDatabase")), preset: truthy(root.text_of("WorldsmithPreset")), ..Import::default() };
     for p in root.kids.iter().filter(|k| k.name.eq_ignore_ascii_case("Placement")) {

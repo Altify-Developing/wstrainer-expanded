@@ -87,3 +87,118 @@ mod tests {
         assert_eq!(super::IDS.len(), super::KINDS.len());
     }
 }
+// ---------------------------------------------------------------------------------------------
+// Plate text (`/plate <text>`). Found live on 1.0.2.1 (see mod-src/PLATE.md): the vehicle's
+// customization component (the one `spawn::install_item` gets from 0x4e68150, slot 30, stride
+// 0x530) holds the plate text as a NUL-padded ASCII string at +0x508, e.g. "AF3  92K". Cars
+// without a plate have zeros there. The write only happens when the current bytes already look
+// like a plate string, so a wrong build or a moved field is refused instead of corrupted.
+
+const COMP_OF: u64 = 0x04e6_8150;
+const PLATE_AT: u64 = 0x508;
+/// Bytes checked: the text field (8 chars) plus the 8 that follow it, which must stay NUL.
+const PLATE_SPAN: usize = 16;
+pub const PLATE_MAX: usize = 8;
+
+fn plate_char(c: u8) -> bool {
+    c.is_ascii_uppercase() || c.is_ascii_digit() || c == b' '
+}
+
+/// The text in `b` (the 16 bytes at +0x508) when they look like a plate: 1..=8 plate characters,
+/// not all spaces, then only NULs.
+pub fn plate_of(b: &[u8]) -> Option<String> {
+    if b.len() < PLATE_SPAN {
+        return None;
+    }
+    let n = b.iter().position(|&c| c == 0)?;
+    if n == 0 || n > PLATE_MAX || !b[..n].iter().all(|&c| plate_char(c)) || b[..n].iter().all(|&c| c == b' ') || b[n..PLATE_SPAN].iter().any(|&c| c != 0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&b[..n]).into_owned())
+}
+
+/// The bytes to write for `text`: upper-cased, 1..=8 plate characters, NUL-padded to 8.
+pub fn plate_bytes(text: &str) -> Result<[u8; PLATE_MAX], String> {
+    let t = text.trim().to_ascii_uppercase();
+    if t.is_empty() || t.len() > PLATE_MAX || !t.bytes().all(plate_char) {
+        return Err(format!("plate text must be 1-{PLATE_MAX} letters, digits or spaces"));
+    }
+    let mut out = [0u8; PLATE_MAX];
+    out[..t.len()].copy_from_slice(t.as_bytes());
+    Ok(out)
+}
+
+/// `/plate` shows the plate of the car you are in or next to; `/plate <text>` sets it.
+pub fn plate_cmd(g: &Game, rest: &str) -> String {
+    let new = if rest.trim().is_empty() {
+        None
+    } else {
+        match plate_bytes(rest) {
+            Ok(b) => Some(b),
+            Err(e) => return e,
+        }
+    };
+    let Some(v) = car(g) else { return tr("get in or next to a car first").into() };
+    let g = *g;
+    crate::gamethread::call(move || unsafe {
+        let comp_of: unsafe extern "system" fn(u32) -> u64 = std::mem::transmute(g.base + COMP_OF);
+        let comp = comp_of(crate::mem::read::<u32>(v + 0x9c).unwrap_or(0));
+        if !crate::mem::ptr_ok(comp) {
+            return "plate: this vehicle has no customization data".to_string();
+        }
+        let at = comp + PLATE_AT;
+        let Some(cur) = crate::mem::read_bytes(at, PLATE_SPAN) else { return "plate: not readable".to_string() };
+        let Some(old) = plate_of(&cur) else {
+            crate::log!("plate: {v:#x} comp {comp:#x}: +0x508 is not plate text ({}), not written", cur.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            return "plate: this car has no plate text (or the field moved); nothing written".to_string();
+        };
+        let Some(new) = new else { return format!("plate: {old}") };
+        (at as *mut [u8; PLATE_MAX]).write_unaligned(new);
+        let now = crate::mem::read_bytes(at, PLATE_SPAN).and_then(|b| plate_of(&b)).unwrap_or_default();
+        crate::log!("plate: {v:#x} comp {comp:#x}: {old:?} -> {now:?}");
+        format!("plate: {old} -> {now}")
+    })
+    .unwrap_or_else(|| "plate: the game thread did not answer".into())
+}
+
+#[cfg(test)]
+mod plate_tests {
+    use super::*;
+
+    fn field(s: &[u8]) -> [u8; 16] {
+        let mut b = [0u8; 16];
+        b[..s.len()].copy_from_slice(s);
+        b
+    }
+
+    #[test]
+    fn reads_real_plates() {
+        assert_eq!(plate_of(&field(b"AF3  92K")).as_deref(), Some("AF3  92K"));
+        assert_eq!(plate_of(&field(b"7H3 KING")).as_deref(), Some("7H3 KING"));
+        assert_eq!(plate_of(&field(b"ABC")).as_deref(), Some("ABC"));
+    }
+
+    #[test]
+    fn refuses_non_plates() {
+        assert_eq!(plate_of(&[0u8; 16]), None);
+        let mut hash = [0u8; 16];
+        hash[12..].copy_from_slice(&0x87df_6b19u32.to_le_bytes());
+        assert_eq!(plate_of(&hash), None);
+        assert_eq!(plate_of(&field(b"ab3  92k")), None);
+        assert_eq!(plate_of(&field(b"AF3  92K1")), None);
+        assert_eq!(plate_of(&field(b"    ")), None);
+        let mut tail = field(b"AF3  92K");
+        tail[15] = 1;
+        assert_eq!(plate_of(&tail), None);
+    }
+
+    #[test]
+    fn builds_bytes() {
+        assert_eq!(&plate_bytes(" worldsm ").unwrap(), b"WORLDSM\0");
+        assert_eq!(&plate_bytes("LUCIA 1").unwrap(), b"LUCIA 1\0");
+        assert!(plate_bytes("").is_err());
+        assert!(plate_bytes("TOOLONG99").is_err());
+        assert!(plate_bytes("A-1").is_err());
+        assert_eq!(plate_of(&field(&plate_bytes("x").unwrap())).as_deref(), Some("X"));
+    }
+}

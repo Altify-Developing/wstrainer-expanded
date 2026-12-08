@@ -18,6 +18,7 @@
 
 use crate::handling_vi::{self as vi, Field, Inst, Kind, Mem};
 use crate::locate::Game;
+use crate::lang::tr;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Mutex;
@@ -418,7 +419,7 @@ pub(crate) fn commit(writes: Vec<Write>) -> Result<usize, String> {
         Ok(())
     });
     match r {
-        None => Err("game thread not available".into()),
+        None => Err(tr("game thread not available").into()),
         Some(Err(l)) => Err(format!("{l} changed since planning; nothing written")),
         Some(Ok(())) => {
             let mut s = STOCK.lock().unwrap();
@@ -487,8 +488,8 @@ pub(crate) struct Live {
 pub(crate) fn live(g: &Game, write: bool) -> Result<Live, String> {
     let v = match crate::vehx::my_vehicle(g) {
         Some(v) => v,
-        None if write => return Err("get in the car first (presets only change the car you are in)".into()),
-        None => crate::spawn::nearest_vehicle(g, 3.0).ok_or("no vehicle within 3 m")?,
+        None if write => return Err(tr("get in the car first (presets only change the car you are in)").into()),
+        None => crate::spawn::nearest_vehicle(g, 3.0).ok_or(tr("no vehicle within 3 m"))?,
     };
     let c = vi::chain(&vi::Live, g.base, v).map_err(|e| format!("vehicle {v:#x}: {e}"))?;
     Ok(Live { vehicle: v, name: c.name, parent: c.parent, parts: c.parts.iter().map(|p| (p.0, p.1)).collect() })

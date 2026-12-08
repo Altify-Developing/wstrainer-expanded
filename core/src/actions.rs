@@ -7,6 +7,7 @@
 //! animation is a dictionary and clip pair a script plays with PLAY_ENTITY_SCRIPTED_ANIM.
 //! Scene entries play anim scenes (strip club dances, robots) through scene.rs.
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::scriptthread::{self as st, PLAYER_PED_ID, native};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -725,13 +726,13 @@ pub const fn ids<const N: usize>(cat: usize) -> [usize; N] {
 
 pub fn label(id: usize) -> String {
     match id {
-        STOP => "Stop actions".into(),
-        TARGET => format!("Play on: {}", if ALL.load(Ordering::Relaxed) { "all nearby people" } else { "you" }),
+        STOP => tr("Stop actions").into(),
+        TARGET => format!("{}: {}", tr("Play on"), if ALL.load(Ordering::Relaxed) { tr("all nearby people") } else { tr("you") }),
         i if (FIRST..END).contains(&i) => match LIST[i - FIRST].3 {
-            SceneCast => format!("Scenes played by: {}", crate::scene::CAST.lock().unwrap().label()),
+            SceneCast => format!("{}: {}", tr("Scenes played by"), crate::scene::CAST.lock().unwrap().label()),
             // Paired respawn scenes have translated labels (scene::tr_labels); tr leaves the rest as they are.
             Scene(_) => crate::lang::tr(LIST[i - FIRST].1).into(),
-            SpotGo(k) => format!("{}: {}", crate::lang::tr("Go to scene spot"), crate::lang::tr(crate::scenespot::spots()[k].label)),
+            SpotGo(k) => format!("{}: {}", tr("Go to scene spot"), tr(crate::scenespot::spots()[k].label)),
             _ => LIST[i - FIRST].1.into(),
         },
         _ => String::new(),
@@ -740,16 +741,16 @@ pub fn label(id: usize) -> String {
 
 pub fn help(id: usize) -> &'static str {
     match id {
-        STOP => "Ends the action on you and on the people you made act",
-        TARGET => "Enter / Left / Right: you, or up to 10 people within 15 m",
+        STOP => tr("Ends the action on you and on the people you made act"),
+        TARGET => tr("Enter / Left / Right: you, or up to 10 people within 15 m"),
         i if (FIRST..END).contains(&i) => match LIST[i - FIRST].3 {
-            SceneCast => "Enter: you + nearest, nearest people, or the two nearest",
-            Scene(k) => crate::scenespot::hint(crate::scene::LIST[k].name).unwrap_or("Plays the game's own multi-person scene; Stop actions ends it"),
-            SpotGo(_) => "Teleports the player you control now to this spot (ground probe, else the script's z); the scenes listed for it only play there",
-            Group(_) => "You and the 1 to 3 nearest people, placed around you, each playing a game animation; Stop actions ends it",
-            _ => "Plays this game animation; loops or holds where it can",
+            SceneCast => tr("Enter: you + nearest, nearest people, or the two nearest"),
+            Scene(k) => crate::scenespot::hint(crate::scene::LIST[k].name).unwrap_or_else(|| tr("Plays the game's own multi-person scene; Stop actions ends it")),
+            SpotGo(_) => tr("Teleports the player you control now to this spot (ground probe, else the script's z); the scenes listed for it only play there"),
+            Group(_) => tr("You and the 1 to 3 nearest people, placed around you, each playing a game animation; Stop actions ends it"),
+            _ => tr("Plays this game animation; loops or holds where it can"),
         },
-        _ => "Plays this game animation; loops or holds where it can",
+        _ => tr("Plays this game animation; loops or holds where it can"),
     }
 }
 
@@ -764,7 +765,7 @@ pub fn activate(g: &Game, id: usize) -> String {
             SceneCast => {
                 let mut c = crate::scene::CAST.lock().unwrap();
                 *c = c.next();
-                format!("Scenes played by: {}", c.label())
+                format!("{}: {}", tr("Scenes played by"), c.label())
             }
             Scene(k) => crate::scene::play(g, k, *crate::scene::CAST.lock().unwrap()),
             SpotGo(k) => crate::scenespot::go(g, crate::scenespot::spots()[k].name),
@@ -781,6 +782,7 @@ pub fn run_by_name(g: &Game, name: &str, all: bool) -> String {
         "stop" => stop(g),
         "list" => LIST.iter().map(|e| e.0).collect::<Vec<_>>().join(" "),
         "clear_near" => clear_near(g),
+        n if let Some(r) = crate::dances::run_name(g, n, all) => r,
         n => match LIST.iter().position(|e| e.0 == n) {
             Some(i) => match LIST[i].3 {
                 Scene(k) => crate::scene::play(g, k, *crate::scene::CAST.lock().unwrap()),
@@ -896,17 +898,31 @@ pub fn stop_on(g: &Game, ped: u64, unfreeze: bool) -> String {
         ok
     });
     hold(Owner::Ped(ped), &[]);
-    if r == Some(true) { "stopped".into() } else { "the script thread did not answer".into() }
+    if r == Some(true) { "stopped".into() } else { tr("the script thread did not answer").into() }
 }
 
 fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool, owner: Owner) -> String {
     let (_, name, _, kind) = LIST[i];
+    play_kind(g, name, kind, others, all, owner)
+}
+
+/// dances.rs: plays one numbered variant (a scenario, or a looped clip whose dict is loaded first)
+/// on you, or on the nearby people when `all`.
+pub(crate) fn play_variant(g: &Game, name: &str, v: crate::dances::V, all: bool) -> String {
+    let kind = match v {
+        crate::dances::V::S(n) => Scenario(joaat(n)),
+        crate::dances::V::C(d, c) => Anim(joaat(d), joaat(c), LOOP),
+    };
+    play_kind(g, name, kind, targets(g, all), all, Owner::Last)
+}
+
+fn play_kind(g: &Game, name: &str, kind: Kind, others: Vec<u64>, all: bool, owner: Owner) -> String {
     let dicts: Vec<u32> = if let Anim(d, _, _) = kind { vec![d] } else { Vec::new() };
     hold(owner, &dicts);
     if let Anim(dict, _, _) = kind
         && !load_dict(dict)
     {
-        return format!("{name}: the animation did not load");
+        return format!("{name}: {}", tr("the animation did not load"));
     }
     let base = g.base;
     // ground clips: each ped's ground position, probed before the script-thread call
@@ -984,16 +1000,16 @@ fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool, owner: Owner) -> S
             if replaces_last(owner) {
                 *LAST.lock().unwrap() = peds;
             }
-            if all { format!("{name}: {n} people") } else { name.to_string() }
+            if all { format!("{name}: {}", tr("{n} people").replacen("{n}", &n.to_string(), 1)) } else { name.to_string() }
         }
-        None => "the script thread did not answer".into(),
+        None => tr("the script thread did not answer").into(),
     }
 }
 
 /// Plays group activity `gi` of GROUPS: you are role 0 and stay where you are; the nearest
 /// people take the other roles, moved to their offset and turned to their heading relative to you.
 fn play_group(g: &Game, gi: usize) -> String {
-    let Some(&(_, roles)) = GROUPS.get(gi) else { return "no such group".into() };
+    let Some(&(_, roles)) = GROUPS.get(gi) else { return tr("no such group").into() };
     let label = LIST.iter().find(|e| matches!(e.3, Group(k) if k == gi)).map_or("group", |e| e.1);
     let dicts: Vec<u32> = roles.iter().filter_map(|r| if let Anim(d, _, _) = r.1 { Some(d) } else { None }).collect();
     hold(Owner::Last, &dicts);
@@ -1001,11 +1017,11 @@ fn play_group(g: &Game, gi: usize) -> String {
         if let Anim(d, _, _) = *k
             && !load_dict(d)
         {
-            return format!("{label}: the animation did not load");
+            return format!("{label}: {}", tr("the animation did not load"));
         }
     }
-    let Ok(me) = crate::game::current_player_ped(g) else { return "no player".into() };
-    let Some(p0) = crate::game::world_position(me) else { return "no position".into() };
+    let Ok(me) = crate::game::current_player_ped(g) else { return tr("no player").into() };
+    let Some(p0) = crate::game::world_position(me) else { return tr("no position").into() };
     let mut peds = vec![me];
     peds.extend(group_candidates(g, me, p0).into_iter().take(roles.len() - 1));
     let h0 = st::entity_cmd(g.base, me, GET_ENTITY_HEADING, &[]).map(|r| f32::from_bits(r[0] as u32)).filter(|h| h.is_finite()).unwrap_or(0.0);
@@ -1052,9 +1068,9 @@ fn play_group(g: &Game, gi: usize) -> String {
         Some(h) => {
             let n = h.len();
             *LAST.lock().unwrap() = h;
-            if n < 2 { format!("{label}: nobody near to join") } else { format!("{label}: {n} people") }
+            if n < 2 { format!("{label}: {}", tr("nobody near to join")) } else { format!("{label}: {}", tr("{n} people").replacen("{n}", &n.to_string(), 1)) }
         }
-        None => "the script thread did not answer".into(),
+        None => tr("the script thread did not answer").into(),
     }
 }
 
@@ -1082,8 +1098,8 @@ fn group_candidates(g: &Game, me: u64, p: [f32; 3]) -> Vec<u64> {
 
 /// Deletes every ped within CLEAR_RADIUS of you (not you, not the people you play as).
 fn clear_near(g: &Game) -> String {
-    let Ok(me) = crate::game::current_player_ped(g) else { return "no player".into() };
-    let Some(p) = crate::game::world_position(me) else { return "no position".into() };
+    let Ok(me) = crate::game::current_player_ped(g) else { return tr("no player").into() };
+    let Some(p) = crate::game::world_position(me) else { return tr("no position").into() };
     let near: Vec<u64> = crate::people::peds_near(g, me, p, CLEAR_RADIUS).into_iter().filter(|&e| e != me).collect();
     let base = g.base;
     // your own ped stays alive while you play as someone else: Back to yourself needs it
@@ -1103,8 +1119,8 @@ fn clear_near(g: &Game) -> String {
         n
     });
     match n {
-        Some(n) => format!("{n} people cleared within {CLEAR_RADIUS} m"),
-        None => "the script thread did not answer".into(),
+        Some(n) => tr("{n} people cleared within {r} m").replacen("{n}", &n.to_string(), 1).replacen("{r}", &CLEAR_RADIUS.to_string(), 1),
+        None => tr("the script thread did not answer").into(),
     }
 }
 
@@ -1132,7 +1148,7 @@ fn stop(_g: &Game) -> String {
     })
     .flatten();
     match r {
-        Some(n) => format!("actions stopped ({n})"),
-        None => "the script thread did not answer".into(),
+        Some(n) => format!("{} ({n})", tr("actions stopped")),
+        None => tr("the script thread did not answer").into(),
     }
 }

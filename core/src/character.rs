@@ -1,5 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::scriptthread::{PLAYER_PED_ID, native};
 use std::sync::Mutex;
@@ -88,12 +89,12 @@ pub fn pick_bond(k: usize) -> String {
                 }
                 release_bond();
             }
-            return format!("relationship: the game decides ({})", bond_label());
+            return format!("{} ({})", tr("relationship: the game decides"), bond_label());
         }
         force_bond(k - 1);
-        format!("relationship held at {} (reads {})", STATES[k - 1], bond_label())
+        format!("{} {} ({} {})", tr("relationship held at"), STATES[k - 1], tr("reads"), bond_label())
     })
-    .unwrap_or_else(|| "script thread not ready".into())
+    .unwrap_or_else(|| tr("script thread not ready").into())
 }
 
 const GET_TEMPER_VALUE: u64 = 0xDBC5_FD94_E329_B1B7;
@@ -164,7 +165,7 @@ fn force_temper(c: usize, k: usize) -> i32 {
 pub fn pick_temper(k: usize) -> String {
     match crate::scriptthread::call(lead).flatten() {
         Some(c) => pick_temper_for(c, k),
-        None => "not playing Jason or Lucia".into(),
+        None => tr("not playing Jason or Lucia").into(),
     }
 }
 
@@ -186,12 +187,12 @@ pub fn pick_temper_for(c: usize, k: usize) -> String {
         let lv = force_temper(c, k - 1);
         format!("{who}: {} held (level {lv}, value {:.0})", TEMPERS[k - 1], value(ch))
     })
-    .unwrap_or_else(|| "script thread not ready".into())
+    .unwrap_or_else(|| tr("script thread not ready").into())
 }
 
 pub fn temper_scan() -> String {
     crate::scriptthread::call(|| {
-        let Some(c) = lead() else { return "not playing Jason or Lucia".to_string() };
+        let Some(c) = lead() else { return tr("not playing Jason or Lucia").to_string() };
         let ch = u64::from(LEADS[c]);
         let (v0, c0) = (value(ch), condition(ch));
         let mut edges = Vec::new();
@@ -214,7 +215,7 @@ pub fn temper_scan() -> String {
         }
         format!("value {v0}: bands (from, level) {edges:?}; targets now {:?}", *t)
     })
-    .unwrap_or_else(|| "script thread not ready".into())
+    .unwrap_or_else(|| tr("script thread not ready").into())
 }
 
 pub(crate) fn tick() {
@@ -273,7 +274,7 @@ pub fn armour(g: &Game) -> String {
         Some((p, native(IS_PED_MALE, &p).is_some_and(|r| r[0] & 0xff != 0)))
     })
     .flatten() else {
-        return "no player".into();
+        return tr("no player").into();
     };
     let vest = if male { VEST_MALE } else { VEST_FEMALE };
     let worn = crate::scriptthread::call(move || zone_max(p, 1) > 0.0).unwrap_or(false);
@@ -299,7 +300,7 @@ pub fn armour(g: &Game) -> String {
         native(GET_PED_TOTAL_ARMOUR, &p).map_or(0.0, |r| f32::from_bits(r[0] as u32))
     })
     .unwrap_or(0.0);
-    if total > 0.0 { format!("armour {total:.0}") } else { "no armour (the vest did not go on)".into() }
+    if total > 0.0 { format!("{} {total:.0}", tr("armour")) } else { tr("no armour (the vest did not go on)").into() }
 }
 
 #[cfg(test)]

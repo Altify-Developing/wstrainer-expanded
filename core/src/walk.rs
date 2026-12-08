@@ -38,7 +38,7 @@ pub const MOOD: usize = BASE + 2;
 pub const END: usize = BASE + 3;
 pub const IDS: [usize; 3] = [YOU, THEM, MOOD];
 
-const N: usize = 22;
+const N: usize = 39;
 const GAME: usize = 0;
 const STROLL: usize = 1;
 const BRISK: usize = 2;
@@ -47,10 +47,30 @@ const WALK_ONLY: usize = 4;
 const DRUNK: usize = 5;
 const INJURED: usize = 6;
 /// Loco motion types the game's scripts set (hashes matched at the call sites).
-const LOCO: [(usize, &str); 10] = [(7, "normal"), (8, "relaxed"), (9, "slow"), (10, "sad"), (11, "nervous"), (12, "scared"), (13, "angry"), (19, "drugged"), (20, "anxious"), (21, "low_stamina")];
+const LOCO: [(usize, &str); 12] = [(7, "normal"), (8, "relaxed"), (9, "slow"), (10, "sad"), (11, "nervous"), (12, "scared"), (13, "angry"), (19, "drugged"), (20, "anxious"), (21, "low_stamina"), (22, "injured_left_leg"), (23, "injured_right_leg")];
 const DAZED: usize = 14;
-/// Emotional loco presets the scripts play (`default_*`).
-const PRESET: [(usize, &str); 4] = [(15, "default_tired"), (16, "default_exhausted"), (17, "default_brave"), (18, "default_cautious")];
+/// Emotional loco presets the scripts play (`default_*`, `drunk_*`, angry_injured).
+const PRESET: [(usize, &str); 19] = [
+    (15, "default_tired"),
+    (16, "default_exhausted"),
+    (17, "default_brave"),
+    (18, "default_cautious"),
+    (24, "default_sad"),
+    (25, "default_angry"),
+    (26, "default_scared"),
+    (27, "default_nervous"),
+    (28, "default_anxious"),
+    (29, "default_furious"),
+    (30, "default_excited"),
+    (31, "default_shocked"),
+    (32, "default_agitated"),
+    (33, "default_curious"),
+    (34, "default_panic"),
+    (35, "drunk_tipsy"),
+    (36, "drunk_medium"),
+    (37, "drunk_extreme"),
+    (38, "angry_injured"),
+];
 
 fn loco_hash(k: usize) -> Option<u32> {
     match k {
@@ -88,6 +108,8 @@ static DIRECTED: Mutex<Vec<(u64, [u64; 2], usize)>> = Mutex::new(Vec::new());
 /// Stable words for each style (Director scene files store these, not the index).
 const KEYS: [&str; N] = [
     "game", "stroll", "brisk", "hurried", "walk_only", "drunk", "injured", "normal", "relaxed", "slow", "sad", "nervous", "scared", "angry", "dazed", "tired", "exhausted", "brave", "cautious", "drugged", "anxious", "low_stamina",
+    "injured_left_leg", "injured_right_leg", "default_sad", "default_angry", "default_scared", "default_nervous", "default_anxious", "default_furious", "default_excited", "default_shocked",
+    "default_agitated", "default_curious", "default_panic", "drunk_tipsy", "drunk_medium", "drunk_extreme", "angry_injured",
 ];
 
 /// Number of styles (0 = the game's own walk).
@@ -166,6 +188,23 @@ fn name(k: usize) -> &'static str {
         19 => tr("Drugged"),
         20 => tr("Anxious"),
         21 => tr("Low stamina"),
+        22 => tr("Left leg injured"),
+        23 => tr("Right leg injured"),
+        24 => tr("Mood: sad"),
+        25 => tr("Mood: angry"),
+        26 => tr("Mood: scared"),
+        27 => tr("Mood: nervous"),
+        28 => tr("Mood: anxious"),
+        29 => tr("Furious"),
+        30 => tr("Excited"),
+        31 => tr("Shocked"),
+        32 => tr("Agitated"),
+        33 => tr("Curious"),
+        34 => tr("Panicked"),
+        35 => tr("Tipsy"),
+        36 => tr("Drunk (medium)"),
+        37 => tr("Very drunk"),
+        38 => tr("Angry and hurt"),
         _ => tr("game"),
     }
 }
@@ -206,7 +245,7 @@ pub fn help(i: usize) -> &'static str {
         return tr("Left / Right: the game's facial moods (happy, angry, scared, tired, sleeping...) or game (experimental)");
     }
     if i == YOU {
-        tr("Left / Right: game, pace styles, drunk, then the game's own walks: injured, normal, relaxed, slow, sad, nervous, scared, angry, dazed, tired, exhausted, brave, cautious, drugged, anxious, low stamina (experimental)")
+        tr("Left / Right: game, pace styles, drunk, then the game's own walks: injured, normal, relaxed, slow, sad, nervous, scared, angry, dazed, tired, exhausted, brave, cautious, drugged, anxious, low stamina, injured leg, moods (sad, angry, scared, nervous, anxious, furious, excited, shocked, agitated, curious, panicked), tipsy to very drunk, angry and hurt (experimental)")
     } else {
         tr("Same styles for the Director's selected person, else the nearest person within 15 m")
     }
@@ -300,6 +339,29 @@ fn step_mood(fwd: bool) -> String {
         });
     }
     label(MOOD)
+}
+
+/// Chat `/walk <name>`: every walk style's name, index = the slider step.
+pub(crate) fn walk_names() -> Vec<&'static str> {
+    (0..N).map(name).collect()
+}
+
+/// Chat `/walk`: style k on you, as Right onto it would.
+pub(crate) fn set_walk(g: &Game, k: usize) -> String {
+    MINE.store((k % N + N - 1) % N, Ordering::Relaxed);
+    step(g, YOU, true)
+}
+
+/// Chat `/mood <name>`: every facial mood's name (0 = game), index = the slider step.
+pub(crate) fn mood_names() -> Vec<&'static str> {
+    (0..=MOODS.len()).map(mood_name).collect()
+}
+
+/// Chat `/mood`: facial mood k on you, as Right onto it would.
+pub(crate) fn set_mood(k: usize) -> String {
+    let n = MOODS.len() + 1;
+    FACE.store((k % n + n - 1) % n, Ordering::Relaxed);
+    step_mood(true)
 }
 
 pub fn step(g: &Game, i: usize, fwd: bool) -> String {
@@ -432,6 +494,10 @@ mod tests {
         assert_eq!(loco_hash(DAZED), Some(0x40F8_9D7F));
         assert_eq!(preset_hash(15), Some(0xAEFD_1EE5));
         assert_eq!(preset_hash(18), Some(0xAC96_F5CC));
+        assert_eq!(loco_hash(22), Some(0x314A_826D));
+        assert_eq!(loco_hash(23), Some(0xAF5E_53F3));
+        assert_eq!(preset_hash(26), Some(0x8ABF_53AE));
+        assert_eq!(preset_hash(37), Some(0xE1F7_C699));
         assert!((1..N).all(|k| name(k) != "game"));
     }
 
@@ -452,7 +518,8 @@ mod tests {
             assert_eq!(key(k), n);
         }
         for (k, n) in PRESET {
-            assert_eq!(format!("default_{}", key(k)), n);
+            // director6 keys (15..=18) drop the default_ prefix; later presets keep the full name
+            assert!(n == key(k) || n == format!("default_{}", key(k)), "{k}: {n}");
         }
     }
 }

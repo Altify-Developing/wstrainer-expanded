@@ -17,6 +17,7 @@ use crate::locate::Game;
 use crate::log;
 use crate::mem::{ptr_ok, read, read_bytes};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -245,6 +246,262 @@ const BONES: [Part; N] = [
 /// helpers and the hand helpers resolve).
 pub const HIDDEN: [usize; 0] = [];
 
+// ---- face (Body sizes > Face) ------------------------------------------------------------
+// See BONES-FACE.md (research notes). The game's face is mostly blend shapes; the skeleton has only a few
+// face bones (bm_chin, bm_l/r_cheek, fb_jaw, the teeth, tongue and mouth-bag bones on Lucia, and
+// about 50 more not yet named). Each face bone below is used if the ped's skeleton has it: with
+// its scale lane when it has one, with its position lane (a shift on top of the animation) when it
+// has one. Names that are not on the skeleton are skipped; the log lists what resolved.
+pub const NF: usize = 11;
+pub const FACE: [&str; NF] = ["Lip fullness", "Upper lip", "Lower lip", "Lip width", "Cheekbones", "Jaw width", "Chin", "Nose width", "Nose length", "Eye size", "Brow height"];
+/// Command names: `size face_<key> <k>`, `/face <key> <k>`.
+pub const FACE_KEYS: [&str; NF] = ["lips", "lips_upper", "lips_lower", "lips_width", "cheekbones", "jaw", "chin", "nose_width", "nose_length", "eyes", "brows"];
+pub const FACE_STEPS: [f32; 13] = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0, 2.5];
+const FONE: u8 = 5;
+/// Limits per face part (step indices into FACE_STEPS): lips 0.5x to 2.5x, lip width and the
+/// bony parts 0.7x to 1.5x, eyes 0.8x to 1.35x, brows 0.5x to 2x.
+const FACE_LO: [usize; NF] = [0, 0, 0, 2, 2, 2, 2, 2, 2, 3, 0];
+const FACE_HI: [usize; NF] = [12, 12, 12, 9, 9, 9, 9, 9, 9, 8, 11];
+/// Menu rows: FACE_BASE + who * NF + part, then the face reset row.
+pub const FACE_BASE: usize = 4500;
+pub const FACE_RESET: usize = FACE_BASE + 2 * NF;
+pub const FACE_END: usize = FACE_RESET + 1;
+const FDEF: [u8; NF] = [FONE; NF];
+
+/// One face bone in one face part. Root space: x away from the midline (mirrored per side),
+/// -y forward, z up. `scale`: exponents of the factor along root x / y / z (mapped onto the
+/// bone's own axes from its rest pose). `shift`: metres per 1.0 of factor change (factor 1.5 =
+/// half of it, 0.5 = minus half), applied in the parent's frame on top of the animated position.
+struct FaceSpec {
+    part: usize,
+    name: &'static str,
+    scale: [f32; 3],
+    shift: [f32; 3],
+}
+
+const fn fs(part: usize, name: &'static str, scale: [f32; 3], shift: [f32; 3]) -> FaceSpec {
+    FaceSpec { part, name, scale, shift }
+}
+
+const LIP_UP: [f32; 3] = [0.0, -0.006, 0.004];
+const LIP_DOWN: [f32; 3] = [0.0, -0.006, -0.004];
+const LIP_FULL: [f32; 3] = [0.4, 1.0, 1.0];
+const NO_SCALE: [f32; 3] = [0.0; 3];
+const NO_SHIFT: [f32; 3] = [0.0; 3];
+
+/// Names from SparkIV research, the strings list and the previous game's FB_* rig (unconfirmed ones are
+/// skipped when the skeleton lacks them).
+const FACE_BONES: [FaceSpec; 50] = [
+    // 0 lip fullness: upper and lower lip forward and apart, thicker
+    fs(0, "fb_retargeting_c_lipupper", LIP_FULL, LIP_UP),
+    fs(0, "fb_retargeting_c_liplower", LIP_FULL, LIP_DOWN),
+    fs(0, "fb_upperlip_000", LIP_FULL, LIP_UP),
+    fs(0, "fb_lowerlip_000", LIP_FULL, LIP_DOWN),
+    fs(0, "fb_upperliproot_000", LIP_FULL, [0.0, -0.004, 0.002]),
+    fs(0, "fb_lowerliproot_000", LIP_FULL, [0.0, -0.004, -0.002]),
+    // 1 upper lip only
+    fs(1, "fb_retargeting_c_lipupper", LIP_FULL, LIP_UP),
+    fs(1, "fb_upperlip_000", LIP_FULL, LIP_UP),
+    fs(1, "fb_upperliproot_000", LIP_FULL, [0.0, -0.004, 0.002]),
+    // 2 lower lip only
+    fs(2, "fb_retargeting_c_liplower", LIP_FULL, LIP_DOWN),
+    fs(2, "fb_lowerlip_000", LIP_FULL, LIP_DOWN),
+    fs(2, "fb_lowerliproot_000", LIP_FULL, [0.0, -0.004, -0.002]),
+    // 3 lip width: the corners (and the mouth-bag bones behind them) sideways
+    fs(3, "fb_l_lip_corner_000", NO_SCALE, [0.012, 0.0, 0.0]),
+    fs(3, "fb_r_lip_corner_000", NO_SCALE, [0.012, 0.0, 0.0]),
+    fs(3, "fb_l_mouthbag", NO_SCALE, [0.008, 0.0, 0.0]),
+    fs(3, "fb_r_mouthbag", NO_SCALE, [0.008, 0.0, 0.0]),
+    fs(3, "fb_retargeting_c_lipupper", [1.0, 0.0, 0.0], NO_SHIFT),
+    fs(3, "fb_retargeting_c_liplower", [1.0, 0.0, 0.0], NO_SHIFT),
+    // 4 cheekbones: fuller, a little out and up
+    fs(4, "bm_l_cheek", [0.8, 1.0, 0.6], [0.004, -0.003, 0.002]),
+    fs(4, "bm_r_cheek", [0.8, 1.0, 0.6], [0.004, -0.003, 0.002]),
+    fs(4, "fb_retargeting_l_cheek", [0.8, 1.0, 0.6], [0.004, -0.003, 0.002]),
+    fs(4, "fb_retargeting_r_cheek", [0.8, 1.0, 0.6], [0.004, -0.003, 0.002]),
+    fs(4, "fb_l_cheekbone_000", [0.8, 1.0, 0.6], [0.004, -0.003, 0.002]),
+    fs(4, "fb_r_cheekbone_000", [0.8, 1.0, 0.6], [0.004, -0.003, 0.002]),
+    // 5 jaw width: the lower cheeks out, the jaw a little wider
+    fs(5, "fb_retargeting_l_cheeklower", [0.6, 0.0, 0.0], [0.012, 0.0, 0.0]),
+    fs(5, "fb_retargeting_r_cheeklower", [0.6, 0.0, 0.0], [0.012, 0.0, 0.0]),
+    fs(5, "fb_jaw", [0.6, 0.0, 0.0], NO_SHIFT),
+    fs(5, "facial_c_jaw", [0.6, 0.0, 0.0], NO_SHIFT),
+    // 6 chin: bigger, forward and down
+    fs(6, "bm_chin", [1.0, 1.0, 1.0], [0.0, -0.008, -0.004]),
+    fs(6, "fb_retargeting_c_chin", [1.0, 1.0, 1.0], [0.0, -0.008, -0.004]),
+    // 7 nose width
+    fs(7, "fb_retargeting_nose", [1.0, 0.0, 0.0], NO_SHIFT),
+    fs(7, "fb_nose_000", [1.0, 0.0, 0.0], NO_SHIFT),
+    // 8 nose length: longer and further out
+    fs(8, "fb_retargeting_nose", [0.0, 1.0, 0.4], [0.0, -0.008, 0.0]),
+    fs(8, "fb_nose_000", [0.0, 1.0, 0.4], [0.0, -0.008, 0.0]),
+    // 9 eye size: the eyeballs, the lids apart
+    fs(9, "facial_l_eyeball", [1.0, 1.0, 1.0], NO_SHIFT),
+    fs(9, "facial_r_eyeball", [1.0, 1.0, 1.0], NO_SHIFT),
+    fs(9, "fb_l_eyeball", [1.0, 1.0, 1.0], NO_SHIFT),
+    fs(9, "fb_r_eyeball", [1.0, 1.0, 1.0], NO_SHIFT),
+    fs(9, "facial_l_eyelidupper", NO_SCALE, [0.0, 0.0, 0.012]),
+    fs(9, "facial_r_eyelidupper", NO_SCALE, [0.0, 0.0, 0.012]),
+    fs(9, "facial_l_eyelidlower", NO_SCALE, [0.0, 0.0, -0.01]),
+    fs(9, "facial_r_eyelidlower", NO_SCALE, [0.0, 0.0, -0.01]),
+    fs(9, "fb_retargeting_l_eyelid", NO_SCALE, [0.0, 0.0, 0.012]),
+    fs(9, "fb_retargeting_r_eyelid", NO_SCALE, [0.0, 0.0, 0.012]),
+    // 10 brow height
+    fs(10, "fb_retargeting_l_eyebrowinner", NO_SCALE, [0.0, 0.0, 0.012]),
+    fs(10, "fb_retargeting_r_eyebrowinner", NO_SCALE, [0.0, 0.0, 0.012]),
+    fs(10, "fb_retargeting_l_eyebrowouter", NO_SCALE, [0.0, 0.0, 0.012]),
+    fs(10, "fb_retargeting_r_eyebrowouter", NO_SCALE, [0.0, 0.0, 0.012]),
+    fs(10, "fb_l_brow_out_000", NO_SCALE, [0.0, 0.0, 0.012]),
+    fs(10, "fb_r_brow_out_000", NO_SCALE, [0.0, 0.0, 0.012]),
+];
+
+static FFACTOR: [[AtomicU32; NF]; 2] = [const { [const { AtomicU32::new(0x3f80_0000) }; NF] }; 2];
+static FSTORE: Mutex<Option<HashMap<u32, [u8; NF]>>> = Mutex::new(None);
+
+/// A resolved face bone: its lanes and, per face part, the exponents on its own axes and the
+/// shift in its parent's frame.
+struct FaceBone {
+    hash: u32,
+    name: &'static str,
+    uses: Vec<(usize, [f32; 3], [f32; 3])>,
+    scale: Option<(u64, [f32; 3])>,
+    pos: Option<(u64, [f32; 3])>,
+    chain: Vec<(Option<u64>, [f32; 4])>,
+    own: [f32; 4],
+    rest: [f32; 3],
+}
+
+fn face_step_of(who: usize, part: usize) -> usize {
+    let m = MODEL[who].load(Ordering::Relaxed);
+    let k = FSTORE.lock().unwrap().as_ref().and_then(|s| s.get(&m)).map_or(FDEF[part], |v| v[part]) as usize;
+    k.clamp(FACE_LO[part], FACE_HI[part])
+}
+
+pub fn face_label(i: usize) -> String {
+    let (who, part) = ((i - FACE_BASE) / NF, (i - FACE_BASE) % NF);
+    let v = if MODEL[who].load(Ordering::Relaxed) == 0 { "-".to_string() } else { fmt(FACE_STEPS[face_step_of(who, part)]) };
+    format!("{} ({}): {v}", tr(FACE[part]), tr(WHO[who]))
+}
+
+pub fn face_slider(i: usize) -> (Option<usize>, usize) {
+    let (who, part) = ((i - FACE_BASE) / NF, (i - FACE_BASE) % NF);
+    (Some(face_step_of(who, part) - FACE_LO[part]), FACE_HI[part] - FACE_LO[part] + 1)
+}
+
+fn face_set(g: &Game, who: usize, part: usize, k: impl FnOnce(usize) -> usize) -> bool {
+    let m = MODEL[who].load(Ordering::Relaxed);
+    if m == 0 {
+        return false;
+    }
+    {
+        let mut s = FSTORE.lock().unwrap();
+        let e = s.get_or_insert_with(HashMap::new).entry(m).or_insert(FDEF);
+        let cur = usize::from(e[part]).clamp(FACE_LO[part], FACE_HI[part]);
+        e[part] = k(cur).clamp(FACE_LO[part], FACE_HI[part]) as u8;
+        if *e == FDEF {
+            s.as_mut().unwrap().remove(&m);
+        }
+    }
+    publish();
+    ensure_hook(g);
+    true
+}
+
+pub fn face_step(g: &Game, i: usize, up: bool) -> String {
+    let (who, part) = ((i - FACE_BASE) / NF, (i - FACE_BASE) % NF);
+    if !face_set(g, who, part, |k| if up { k + 1 } else { k.saturating_sub(1) }) {
+        return if who == 0 { "no player".into() } else { "no partner nearby".into() };
+    }
+    face_label(i)
+}
+
+pub fn face_reset(g: &Game) -> String {
+    let mut s = FSTORE.lock().unwrap();
+    if let Some(s) = s.as_mut() {
+        for m in &MODEL {
+            s.remove(&m.load(Ordering::Relaxed));
+        }
+    }
+    drop(s);
+    publish();
+    let _ = g;
+    "face back to the game's".into()
+}
+
+/// The step nearest a factor, inside the part's limits.
+fn face_step_for(part: usize, f: f32) -> usize {
+    (FACE_LO[part]..=FACE_HI[part]).min_by(|&a, &b| (FACE_STEPS[a] - f).abs().total_cmp(&(FACE_STEPS[b] - f).abs())).unwrap_or(usize::from(FONE))
+}
+
+/// `size face_<key> <factor>` and `/face <key> <factor>` (the player).
+pub fn face_cmd(g: &Game, key: &str, k: &str) -> String {
+    let key = key.trim_start_matches("face_");
+    let Some(part) = FACE_KEYS.iter().position(|&x| x == key).or_else(|| crate::chat::best_match(&FACE_KEYS, key)) else {
+        return format!("no face part like {key}: {}", FACE_KEYS.join(", "));
+    };
+    let Ok(f) = k.trim_end_matches('x').parse::<f32>() else { return "bad factor (e.g. 1.5)".into() };
+    let step = face_step_for(part, f);
+    if !face_set(g, 0, part, |_| step) {
+        return "no player".into();
+    }
+    format!("{:08x} face {} = {}", MODEL[0].load(Ordering::Relaxed), FACE_KEYS[part], fmt(FACE_STEPS[step]))
+}
+
+fn face_to_settings() -> String {
+    let s = FSTORE.lock().unwrap();
+    let mut v: Vec<String> = s.iter().flatten().map(|(m, k)| format!("{m:08x}:{}", k.iter().map(|x| format!("{x:x}")).collect::<String>())).collect();
+    v.sort();
+    format!("face_sizes={}\n", v.join(","))
+}
+
+fn face_parse(text: &str) -> HashMap<u32, [u8; NF]> {
+    text.split(',')
+        .filter_map(|e| {
+            let (m, k) = e.trim().split_once(':')?;
+            let m = u32::from_str_radix(m, 16).ok()?;
+            let mut a = FDEF;
+            for (p, c) in k.chars().take(NF).enumerate() {
+                a[p] = (c.to_digit(16)? as usize).clamp(FACE_LO[p], FACE_HI[p]) as u8;
+            }
+            (m != 0 && a != FDEF).then_some((m, a))
+        })
+        .collect()
+}
+
+/// Root-space exponents onto the bone's own axes: each local axis takes the exponents of the
+/// root axes it lies along (by the rest pose). Without a rest chain (a bone outside skeleton
+/// data 0) the exponents are used as they are.
+fn face_local_exp(e: [f32; 3], chain: &[(Option<u64>, [f32; 4])], own: [f32; 4]) -> [f32; 3] {
+    if chain.is_empty() {
+        return e;
+    }
+    let q = qmul(chain.iter().fold(QI, |acc, c| qmul(acc, c.1)), own);
+    std::array::from_fn(|i| {
+        let mut ax = [0.0; 3];
+        ax[i] = 1.0;
+        let l = qrot(q, ax);
+        let w: f32 = l.iter().map(|x| x.abs()).sum::<f32>().max(1e-3);
+        (0..3).map(|j| l[j].abs() * e[j]).sum::<f32>() / w
+    })
+}
+
+/// The per-bone scale and parent-frame shift for this frame's face factors.
+fn face_amount(b: &FaceBone, f: &[f32; NF]) -> ([f32; 3], [f32; 3]) {
+    let mut s = [1.0f32; 3];
+    let mut d = [0.0f32; 3];
+    for &(p, e, sh) in &b.uses {
+        let v = f[p];
+        if v == 1.0 {
+            continue;
+        }
+        for i in 0..3 {
+            s[i] *= v.powf(e[i]);
+            d[i] += sh[i] * (v - 1.0);
+        }
+    }
+    (s.map(|x| x.clamp(0.4, 3.0)), d.map(|x| x.clamp(-0.03, 0.03)))
+}
+
 
 static AT: AtomicU64 = AtomicU64::new(0);
 /// The site last hooked (kept after unhook): remove retires its stub page.
@@ -317,6 +574,7 @@ struct Cache {
     tracks: u64,
     age: u32,
     parts: Vec<Vec<Bone>>,
+    face: Vec<FaceBone>,
 }
 
 #[derive(Default)]
@@ -324,6 +582,10 @@ struct Hook {
     cache: HashMap<u64, Cache>,
     wrote: HashMap<u64, ([u32; 3], [u32; 3])>,
     springs: HashMap<(usize, u64), Spring>,
+    /// Last (original, written) scale and shift per (ped, bone hash, lane kind), whatever the pool
+    /// address: a lane that holds exactly what was last written for that bone was copied from a
+    /// scaled pose (a new or rebuilt pose pool, as after a clothes change) and is not natural.
+    last: HashMap<(usize, u32, u8), ([u32; 3], [u32; 3])>,
 }
 
 struct Spring {
@@ -425,6 +687,7 @@ pub fn reset(g: &Game) -> String {
 
 pub fn reset_all() {
     *STORE.lock().unwrap() = None;
+    *FSTORE.lock().unwrap() = None;
     publish();
 }
 
@@ -437,17 +700,27 @@ fn publish() {
             FACTOR[who][p].store(value(p, usize::from(*k)).to_bits(), Ordering::SeqCst);
         }
     }
+    drop(s);
+    let s = FSTORE.lock().unwrap();
+    for who in 0..2 {
+        let m = MODEL[who].load(Ordering::Relaxed);
+        let v = s.as_ref().and_then(|s| s.get(&m)).copied().unwrap_or(FDEF);
+        for (p, k) in v.iter().enumerate() {
+            FFACTOR[who][p].store(FACE_STEPS[usize::from(*k).clamp(FACE_LO[p], FACE_HI[p])].to_bits(), Ordering::SeqCst);
+        }
+    }
 }
 
 fn any_scaled() -> bool {
-    FACTOR.iter().flatten().any(|f| f.load(Ordering::Relaxed) != 1.0f32.to_bits())
+    FACTOR.iter().flatten().chain(FFACTOR.iter().flatten()).any(|f| f.load(Ordering::Relaxed) != 1.0f32.to_bits())
 }
 
 pub fn to_settings() -> String {
     let s = STORE.lock().unwrap();
     let mut v: Vec<String> = s.iter().flatten().map(|(m, k)| format!("{m:08x}:{}{:02x}{}", k.iter().take(LIFT).map(|x| format!("{x:x}")).collect::<String>(), k[LIFT], k[LIFT + 1..].iter().map(|x| format!("{x:x}")).collect::<String>())).collect();
     v.sort();
-    format!("body_sizes={}\n", v.join(","))
+    drop(s);
+    format!("body_sizes={}\n{}", v.join(","), face_to_settings())
 }
 
 fn parse(text: &str) -> HashMap<u32, [u8; N]> {
@@ -480,8 +753,10 @@ fn parse(text: &str) -> HashMap<u32, [u8; N]> {
 
 pub fn from_settings(g: &Game, get: &dyn Fn(&str) -> Option<String>) {
     let m = parse(&get("body_sizes").unwrap_or_default());
-    let any = !m.is_empty();
+    let fm = face_parse(&get("face_sizes").unwrap_or_default());
+    let any = !m.is_empty() || !fm.is_empty();
     *STORE.lock().unwrap() = Some(m);
+    *FSTORE.lock().unwrap() = Some(fm);
     publish();
     if any {
         tick_now(g);
@@ -503,7 +778,7 @@ pub fn tick(g: &Game) {
 
 fn tick_now(g: &Game) {
     flush_pending();
-    let has_store = STORE.lock().unwrap().as_ref().is_some_and(|s| !s.is_empty());
+    let has_store = STORE.lock().unwrap().as_ref().is_some_and(|s| !s.is_empty()) || FSTORE.lock().unwrap().as_ref().is_some_and(|s| !s.is_empty());
     let Ok(me) = crate::game::player_ped(g) else {
         clear_targets();
         return;
@@ -582,7 +857,7 @@ fn tick_now(g: &Game) {
     for who in 0..2 {
         let (ped, ctx) = peds[who];
         let visible = ped == 0 || crate::outfit::worn_count(g, ped) > 0;
-        let want = visible && ped != 0 && FACTOR[who].iter().any(|f| f.load(Ordering::Relaxed) != 1.0f32.to_bits());
+        let want = visible && ped != 0 && FACTOR[who].iter().chain(&FFACTOR[who]).any(|f| f.load(Ordering::Relaxed) != 1.0f32.to_bits());
         if !want {
             TARGET[who].store(if ped != 0 { ped + 0x40 } else { 0 }, Ordering::SeqCst);
             continue;
@@ -612,108 +887,118 @@ pub fn devcmd(g: &Game) {
     let text = std::fs::read_to_string(&work).unwrap_or_default();
     let _ = std::fs::remove_file(&work);
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let w: Vec<&str> = line.split_whitespace().collect();
-        let out = match w.as_slice() {
-            ["size", p, k] => match (p.parse::<usize>(), k.parse::<u8>()) {
-                (Ok(p), Ok(k)) if p < N => {
-                    let m = MODEL[0].load(Ordering::Relaxed);
-                    let mut st = STORE.lock().unwrap();
-                    let e = st.get_or_insert_with(HashMap::new).entry(m).or_insert(DEF);
-                    let (lo, hi, _) = range(p);
-                    e[p] = k.clamp(lo as u8, hi as u8);
-                    drop(st);
-                    publish();
-                    ensure_hook(g);
-                    format!("{m:08x} part {p} = {}", value(p, usize::from(k)))
-                }
-                _ => "bad size".into(),
-            },
-            ["undress"] => crate::outfit::toggle(g),
-            ["restore"] => crate::outfit::restore_all(g),
-            ["heading", d] => {
-                let d: f32 = d.parse().unwrap_or(0.0);
-                match crate::game::current_player_ped(g) {
-                    Ok(me) => format!("{:?}", crate::scriptthread::entity_cmd(g.base, me, 0xBA3B_9AE4_30D4_63F9, &[u64::from(d.to_bits())])),
-                    Err(e) => e,
-                }
-            }
-            ["playas", k, name] => match u64::from_str_radix(k, 16) {
-                Ok(k) => crate::swap::play_as(g, k, name),
-                Err(_) => "bad key".into(),
-            },
-            ["press", b, ms] => {
-                let mask = match *b {
-                    "a" => 0x4,
-                    "b" => 0x8,
-                    "x" => 0x10,
-                    "y" => 0x20,
-                    "menu" => 0x1,
-                    "view" => 0x2,
-                    "up" => 0x40,
-                    "down" => 0x80,
-                    "left" => 0x100,
-                    "right" => 0x200,
-                    _ => 0,
-                };
-                format!("{}", crate::larp::press(mask, ms.parse().unwrap_or(150)))
-            }
-            ["cam", "off"] => dev_cam(g, None),
-            ["cam", a, d, z, pitch] => dev_cam(g, Some([a.parse().unwrap_or(0.0), d.parse().unwrap_or(2.0), z.parse().unwrap_or(0.3), pitch.parse().unwrap_or(0.0)])),
-            ["camrot"] => {
-                let r = crate::scriptthread::call(|| crate::scriptthread::native(0xA7D6_A859_FDAD_2D4A, &[2]).map(|r| crate::scriptthread::to_v3(&r))).flatten();
-                let c = crate::scriptthread::call(|| crate::scriptthread::native(0xF467_A691_A6AC_DFDF, &[]).map(|r| crate::scriptthread::to_v3(&r))).flatten();
-                let me = crate::game::current_player_ped(g).ok();
-                format!("rot {r:?} coord {c:?} ped {:?} heading {:?}", me.and_then(crate::game::world_position), me.and_then(|m| crate::scriptthread::entity_cmd(g.base, m, 0x91D0_AAF8_3DCF_226A, &[])))
-            }
-            ["toggle", i] => i.parse::<usize>().map_or("bad".into(), |i| format!("{} {}", crate::toggles::NAMES.get(i).unwrap_or(&"?"), crate::toggles::toggle(i))),
-            ["level", k, n] => match (k.parse::<usize>(), n.parse::<u32>()) {
-                (Ok(k), Ok(n)) if k < 2 => {
-                    crate::toggles::set_level(k, n);
-                    crate::toggles::level_label(k)
-                }
-                _ => "bad".into(),
-            },
-            ["tp", x, y, z] => match (crate::game::current_player_ped(g), x.parse::<f32>(), y.parse::<f32>(), z.parse::<f32>()) {
-                (Ok(me), Ok(x), Ok(y), Ok(z)) => format!("{}", crate::spawn::teleport(g, me, [x, y, z])),
-                _ => "bad".into(),
-            },
-            ["hour", h] => {
-                crate::player::set_time(g, h.parse().unwrap_or(12));
-                "set".into()
-            }
-            ["back"] => crate::swap::back_to_me(),
-            ["lead"] => crate::swap::switch_lead(),
-            ["skin", rest @ ..] => skin(g, rest),
-            // raw: nat <hash hex> [f1.0 | i3 | hname]...: a native on the player ped, for probing
-            ["nat", h, rest @ ..] => match (crate::game::current_player_ped(g), u64::from_str_radix(h.trim_start_matches("0x"), 16)) {
-                (Ok(me), Ok(h)) => {
-                    let a: Vec<u64> = rest.iter().map(|x| arg(x)).collect();
-                    format!("{:x?}", crate::scriptthread::entity_cmd(g.base, me, h, &a))
-                }
-                _ => "bad".into(),
-            },
-            ["bones", which] => dump_bones(which),
-            ["probe"] => {
-                PROBE_ONCE.store(true, Ordering::Relaxed);
-                "next update logs every bone".into()
-            }
-            ["act", n] => crate::actions::run_by_name(g, n, false),
-            ["act", n, "all"] => crate::actions::run_by_name(g, n, true),
-            ["scene", rest @ ..] => crate::scene::run_by_name(g, rest),
-            ["scenespot", rest @ ..] => crate::scenespot::devcmd(g, rest),
-            ["move", rest @ ..] => crate::moves::devcmd(g, rest),
-            ["pose", rest @ ..] => crate::moves::pose_cmd(g, rest),
-            ["group", rest @ ..] => crate::moves::group_cmd(g, rest),
-            ["height", rest @ ..] => crate::height::devcmd(g, rest),
-            ["handling", rest @ ..] => crate::handling_vi::devcmd(g, rest),
-            ["vehicle", "mods", rest @ ..] => crate::vehmods::devcmd(g, rest),
-            ["pedtest", rest @ ..] => crate::pedtest::devcmd(g, rest),
-            ["stress", rest @ ..] => crate::stress::devcmd(g, rest),
-            ["menu", rest @ ..] => crate::menu::devcmd(rest),
-            ["mark", ..] => String::new(),
-            _ => "unknown".into(),
-        };
+        let out = run_line(g, line);
         log!("devcmd: {line} -> {out}");
+    }
+}
+
+/// One command line, as the file channel and the chat box run it.
+pub(crate) fn run_line(g: &Game, line: &str) -> String {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    match w.as_slice() {
+        ["size", p, k] | ["face", p, k] if w[0] == "face" || p.starts_with("face_") => face_cmd(g, p, k),
+        ["face", ..] => format!("usage: face <part> <factor>; parts: {}", FACE_KEYS.join(", ")),
+        ["size", p, k] => match (p.parse::<usize>(), k.parse::<u8>()) {
+            (Ok(p), Ok(k)) if p < N => {
+                let m = MODEL[0].load(Ordering::Relaxed);
+                let mut st = STORE.lock().unwrap();
+                let e = st.get_or_insert_with(HashMap::new).entry(m).or_insert(DEF);
+                let (lo, hi, _) = range(p);
+                e[p] = k.clamp(lo as u8, hi as u8);
+                drop(st);
+                publish();
+                ensure_hook(g);
+                format!("{m:08x} part {p} = {}", value(p, usize::from(k)))
+            }
+            _ => "bad size".into(),
+        },
+        ["undress"] => crate::outfit::toggle(g),
+        ["restore"] => crate::outfit::restore_all(g),
+        ["heading", d] => {
+            let d: f32 = d.parse().unwrap_or(0.0);
+            match crate::game::current_player_ped(g) {
+                Ok(me) => format!("{:?}", crate::scriptthread::entity_cmd(g.base, me, 0xBA3B_9AE4_30D4_63F9, &[u64::from(d.to_bits())])),
+                Err(e) => e,
+            }
+        }
+        ["playas", k, name] => match u64::from_str_radix(k, 16) {
+            Ok(k) => crate::swap::play_as(g, k, name),
+            Err(_) => "bad key".into(),
+        },
+        ["press", b, ms] => {
+            let mask = match *b {
+                "a" => 0x4,
+                "b" => 0x8,
+                "x" => 0x10,
+                "y" => 0x20,
+                "menu" => 0x1,
+                "view" => 0x2,
+                "up" => 0x40,
+                "down" => 0x80,
+                "left" => 0x100,
+                "right" => 0x200,
+                _ => 0,
+            };
+            format!("{}", crate::larp::press(mask, ms.parse().unwrap_or(150)))
+        }
+        ["cam", "off"] => dev_cam(g, None),
+        ["cam", a, d, z, pitch] => dev_cam(g, Some([a.parse().unwrap_or(0.0), d.parse().unwrap_or(2.0), z.parse().unwrap_or(0.3), pitch.parse().unwrap_or(0.0)])),
+        ["camrot"] => {
+            let r = crate::scriptthread::call(|| crate::scriptthread::native(0xA7D6_A859_FDAD_2D4A, &[2]).map(|r| crate::scriptthread::to_v3(&r))).flatten();
+            let c = crate::scriptthread::call(|| crate::scriptthread::native(0xF467_A691_A6AC_DFDF, &[]).map(|r| crate::scriptthread::to_v3(&r))).flatten();
+            let me = crate::game::current_player_ped(g).ok();
+            format!("rot {r:?} coord {c:?} ped {:?} heading {:?}", me.and_then(crate::game::world_position), me.and_then(|m| crate::scriptthread::entity_cmd(g.base, m, 0x91D0_AAF8_3DCF_226A, &[])))
+        }
+        ["toggle", i] => i.parse::<usize>().map_or("bad".into(), |i| format!("{} {}", crate::toggles::NAMES.get(i).unwrap_or(&"?"), crate::toggles::toggle(i))),
+        ["level", k, n] => match (k.parse::<usize>(), n.parse::<u32>()) {
+            (Ok(k), Ok(n)) if k < 2 => {
+                crate::toggles::set_level(k, n);
+                crate::toggles::level_label(k)
+            }
+            _ => "bad".into(),
+        },
+        ["tp", x, y, z] => match (crate::game::current_player_ped(g), x.parse::<f32>(), y.parse::<f32>(), z.parse::<f32>()) {
+            (Ok(me), Ok(x), Ok(y), Ok(z)) => format!("{}", crate::spawn::teleport(g, me, [x, y, z])),
+            _ => "bad".into(),
+        },
+        ["hour", h] => {
+            crate::player::set_time(g, h.parse().unwrap_or(12));
+            "set".into()
+        }
+        ["back"] => crate::swap::back_to_me(),
+        ["lead"] => crate::swap::switch_lead(),
+        ["skin", rest @ ..] => skin(g, rest),
+        // raw: nat <hash hex> [f1.0 | i3 | hname]...: a native on the player ped, for probing
+        ["nat", h, rest @ ..] => match (crate::game::current_player_ped(g), u64::from_str_radix(h.trim_start_matches("0x"), 16)) {
+            (Ok(me), Ok(h)) => {
+                let a: Vec<u64> = rest.iter().map(|x| arg(x)).collect();
+                format!("{:x?}", crate::scriptthread::entity_cmd(g.base, me, h, &a))
+            }
+            _ => "bad".into(),
+        },
+        ["bones", which] => dump_bones(which),
+        ["probe"] => {
+            PROBE_ONCE.store(true, Ordering::Relaxed);
+            "next update logs every bone".into()
+        }
+        ["act", f, rest @ ..] if crate::dances::is_family(f) => crate::dances::cmd(g, f, rest, rest.last() == Some(&"all")).unwrap_or_default(),
+        ["act", n] => crate::actions::run_by_name(g, n, false),
+        ["act", n, "all"] => crate::actions::run_by_name(g, n, true),
+        ["scene", rest @ ..] => crate::scene::run_by_name(g, rest),
+        ["scenespot", rest @ ..] => crate::scenespot::devcmd(g, rest),
+        ["move", rest @ ..] => crate::moves::devcmd(g, rest),
+        ["pose", rest @ ..] => crate::moves::pose_cmd(g, rest),
+        ["group", rest @ ..] => crate::moves::group_cmd(g, rest),
+        ["height", rest @ ..] => crate::height::devcmd(g, rest),
+        ["handling", rest @ ..] => crate::handling_vi::devcmd(g, rest),
+        ["vehicle", "mods", rest @ ..] => crate::vehmods::devcmd(g, rest),
+        ["weapon", rest @ ..] => crate::weaponmods::devcmd(rest),
+        ["pedtest", rest @ ..] => crate::pedtest::devcmd(g, rest),
+        ["stress", rest @ ..] => crate::stress::devcmd(g, rest),
+        ["menu", rest @ ..] => crate::menu::devcmd(rest),
+        ["tpv" | "tpwpv" | "sky" | "skyv" | "tpnear" | "map", ..] => crate::tpx::run_line(g, &w),
+        ["mark", ..] => String::new(),
+        _ => "unknown".into(),
     }
 }
 
@@ -1113,11 +1398,27 @@ fn before(ctx: u64, args: [u64; 3]) {
         let v = f32::from_bits(FACTOR[who][p].load(Ordering::Relaxed));
         if p >= LIFT { v } else { natural_cap(who, p, knee(1.0 + (v - 1.0) * natural_share(who, p), BONES[p].cap)) }
     });
+    let ff: [f32; NF] = std::array::from_fn(|p| f32::from_bits(FFACTOR[who][p].load(Ordering::Relaxed)));
     let Ok(mut h) = HOOK.try_lock() else { return };
     let h = h.get_or_insert_with(Hook::default);
-    if f.iter().all(|&x| x == 1.0) {
+    if outfit_due() {
+        // clothes changed: the kit set (and with it the pose pool and the natural sizes read from
+        // it) may be new. Undo every write, forget the bone maps and measured sizes, start over.
+        restore_all(&mut h.wrote);
+        h.cache.clear();
+        h.springs.clear();
+        h.last.clear();
+        for w in &NATURAL {
+            for n in w {
+                n.store(f32::NAN.to_bits(), Ordering::Relaxed);
+            }
+        }
+        later("body sizes: clothes changed, bone cache and natural sizes reset".into());
+    }
+    if f.iter().all(|&x| x == 1.0) && ff.iter().all(|&x| x == 1.0) {
         // back to the game's sizes (Reset): undo shifts and turns too, which lift() skips at 1x
         restore_all(&mut h.wrote);
+        h.last.clear();
         return;
     }
     let Some(key) = read::<[u64; 4]>(ctx + 0xc0) else { return };
@@ -1138,6 +1439,9 @@ fn before(ctx: u64, args: [u64; 3]) {
                 let found: Vec<usize> = c.parts.iter().map(Vec::len).collect();
                 if h.cache.get(&slot_key).is_none_or(|o| o.tracks != tracks) {
                     later(format!("body sizes: {} bones per part {found:?} skeleton {:#x} tracks {:#x}", WHO[who], key[1], key[0]));
+                    let fl: Vec<String> = c.face.iter().map(|b| format!("{} {:08x} {}{}", b.name, b.hash, if b.scale.is_some() { "scale" } else { "-" }, if b.pos.is_some() { "+pos" } else { "" })).collect();
+                    let per: Vec<usize> = (0..NF).map(|p| c.face.iter().filter(|b| b.uses.iter().any(|u| u.0 == p)).count()).collect();
+                    later(format!("body sizes: {} face bones per part {per:?}: {}", WHO[who], if fl.is_empty() { "none".into() } else { fl.join(", ") }));
                 }
                 h.cache.insert(slot_key, Cache { tracks, ..c });
             }
@@ -1151,7 +1455,7 @@ fn before(ctx: u64, args: [u64; 3]) {
         }
     }
     let mat = read::<[f32; 16]>(read::<u64>(ctx + 0xd0).unwrap_or(0)).filter(|m| m.iter().all(|x| x.is_finite()));
-    let Hook { cache, wrote, springs } = h;
+    let Hook { cache, wrote, springs, last } = h;
     if springs.len() > 64 {
         springs.clear();
     }
@@ -1163,12 +1467,13 @@ fn before(ctx: u64, args: [u64; 3]) {
     for p in [0usize, 2] {
         // chest: the main breast bones; butt: the outer hip helpers (the cheek lanes stay at the
         // default on every body, the hip helpers carry the body's heaviness)
-        let v: Vec<f32> = c.parts[p].iter().filter(|b| if p == 0 { !b.soft } else { BUTT_GAUGE.contains(&b.hash) }).filter_map(|b| natural_scale(pool + b.slot, b.def, wrote)).collect();
+        let v: Vec<f32> = c.parts[p].iter().filter(|b| if p == 0 { !b.soft } else { BUTT_GAUGE.contains(&b.hash) }).filter_map(|b| natural_scale(pool + b.slot, b.def, wrote, last.get(&(who, b.hash, 0)).copied())).collect();
         if !v.is_empty() {
             let m = v.iter().sum::<f32>() / v.len() as f32;
             let old = f32::from_bits(NATURAL[who][p].load(Ordering::Relaxed));
-            // smoothed (the pose breathes); a new body settles within about a second
-            let n = if (old - m).abs() > 0.3 { m } else { old + (m - old) * 0.05 };
+            // smoothed (the pose breathes); a new body settles within about a second; NaN after a
+            // clothes change takes the first reading as is
+            let n = if !old.is_finite() || (old - m).abs() > 0.3 { m } else { old + (m - old) * 0.05 };
             NATURAL[who][p].store(n.to_bits(), Ordering::Relaxed);
         }
     }
@@ -1204,15 +1509,26 @@ fn before(ctx: u64, args: [u64; 3]) {
                     a = a.map(|x| x * l);
                 }
                 if probing {
-                    later(format!("body sizes: probe part {p} bone {:08x} lane {:#x} want {a:?} natural {:?} rest {:?} soft {}", bone.hash, bone.slot, natural_scale(slot, bone.def, wrote), bone.rest, bone.soft));
+                    later(format!("body sizes: probe part {p} bone {:08x} lane {:#x} want {a:?} natural {:?} rest {:?} soft {}", bone.hash, bone.slot, natural_scale(slot, bone.def, wrote, last.get(&(who, bone.hash, 0)).copied()), bone.rest, bone.soft));
                 }
-                apply(slot, bone.def, a, wrote);
+                apply(slot, bone.def, a, wrote, last.entry((who, bone.hash, 0)));
             }
             if OFFSETS && (fem || p != 0) && (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
                 let steps = if p == 0 && !bone.soft { f[LIFT] - 1.0 } else { 0.0 };
                 let (d, r) = if bone.soft { ([0.0; 3], QI) } else { mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, f[CSHAPE], chest_damp(who), heavy_motion(MODEL[who].load(Ordering::Relaxed)), &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() }))) };
-                lift(pool, bone, p, f[p], steps, d, r, wrote);
+                lift(pool, bone, p, f[p], steps, d, r, wrote, last.entry((who, bone.hash, 1)));
             }
+        }
+    }
+    // face: scale where the bone has a scale lane, a shift on top of the animated position
+    // where it has a position lane (the face animation drives these every frame)
+    for b in &c.face {
+        let (s, d) = face_amount(b, &ff);
+        if let Some((lane, def)) = b.scale {
+            apply(pool + lane, def, s, wrote, last.entry((who, b.hash, 0)));
+        }
+        if let Some(pos) = b.pos {
+            shift_pos(pool, pos, d, wrote, last.entry((who, b.hash, 1)));
         }
     }
     if probing {
@@ -1284,7 +1600,7 @@ fn probe_ped(ctx: u64) {
                 p.bones = c.parts.iter().map(|v| (v.iter().filter(|b| !b.soft).count(), v.iter().filter(|b| b.soft).count())).collect();
                 let none = HashMap::new();
                 for (i, part) in [0usize, 2].into_iter().enumerate() {
-                    let v: Vec<f32> = c.parts[part].iter().filter(|b| if part == 0 { !b.soft } else { BUTT_GAUGE.contains(&b.hash) }).filter_map(|b| natural_scale(pool + b.slot, b.def, &none)).collect();
+                    let v: Vec<f32> = c.parts[part].iter().filter(|b| if part == 0 { !b.soft } else { BUTT_GAUGE.contains(&b.hash) }).filter_map(|b| natural_scale(pool + b.slot, b.def, &none, None)).collect();
                     if !v.is_empty() {
                         p.natural[i] = v.iter().sum::<f32>() / v.len() as f32;
                     }
@@ -1329,7 +1645,7 @@ fn probe_after(ctx: u64) {
 
 /// Bone shift for directional growth (part `push`), and for the chest the lift: pitch the breast bone up about its local z
 /// (local +y points out of the chest, +x up) and shift it slightly up and forward.
-fn lift(pool: u64, bone: &Bone, part: usize, size: f32, steps: f32, extra: [f32; 3], turn: [f32; 4], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
+fn lift(pool: u64, bone: &Bone, part: usize, size: f32, steps: f32, extra: [f32; 3], turn: [f32; 4], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>, seen: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>) {
     let grow = (size.clamp(STEPS[0], STEPS[STEPS.len() - 1]) - 1.0).max(0.0);
     let side = if part == 0 && !bone.soft {
         // inward (sign of push z) capped near the midline, minus the medial flattening's move out
@@ -1340,27 +1656,8 @@ fn lift(pool: u64, bone: &Bone, part: usize, size: f32, steps: f32, extra: [f32;
         bone.push[2] * grow
     };
     let d = [bone.push[0] * grow + LIFT_UP_M * steps + extra[0], bone.push[1] * grow + LIFT_OUT_M * steps.max(0.0) + extra[1], side + extra[2]];
-    if let Some((lane, def)) = bone.pos {
-        let slot = pool + lane;
-        if let Some(cur) = read::<[u32; 3]>(slot) {
-            let orig = match wrote.get(&slot) {
-                Some(&(o, w)) if w == cur => o,
-                _ => cur,
-            };
-            let base: [f32; 3] = std::array::from_fn(|i| if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) });
-            if d == [0.0; 3] {
-                if wrote.get(&slot).is_some_and(|&(_, w)| w == cur) {
-                    let _ = put(slot, cur, orig);
-                }
-                wrote.remove(&slot);
-            } else if base.iter().all(|x| x.is_finite() && x.abs() < 2.0) {
-                let new: [u32; 3] = std::array::from_fn(|i| (base[i] + d[i]).to_bits());
-                if put(slot, cur, new) {
-                    note(slot, new, 1);
-                    wrote.insert(slot, (orig, new));
-                }
-            }
-        }
+    if let Some(pos) = bone.pos {
+        shift_pos(pool, pos, d, wrote, seen);
     }
     if let Some((lane, def)) = bone.rot {
         let slot = pool + lane;
@@ -1400,6 +1697,27 @@ fn lift(pool: u64, bone: &Bone, part: usize, size: f32, steps: f32, extra: [f32;
             let at = unsafe { &*((slot + 12) as *const AtomicU32) };
             let _ = at.compare_exchange(cur[3], new4[3], Ordering::SeqCst, Ordering::SeqCst);
             wrote.insert(key, (orig3, new3));
+        }
+    }
+}
+
+/// Position lane = its natural (animated) value + `d`; `d` zero puts the natural value back.
+fn shift_pos(pool: u64, (lane, def): (u64, [f32; 3]), d: [f32; 3], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>, mut seen: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>) {
+    let slot = pool + lane;
+    let Some(cur) = read::<[u32; 3]>(slot) else { return };
+    let orig = orig_of(cur, wrote.get(&slot).copied(), seen_now(&mut seen));
+    let base: [f32; 3] = std::array::from_fn(|i| if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) });
+    if d == [0.0; 3] {
+        if wrote.get(&slot).is_some_and(|&(_, w)| w == cur) {
+            let _ = put(slot, cur, orig);
+        }
+        wrote.remove(&slot);
+    } else if base.iter().all(|x| x.is_finite() && x.abs() < 2.0) {
+        let new: [u32; 3] = std::array::from_fn(|i| (base[i] + d[i]).to_bits());
+        if put(slot, cur, new) {
+            note(slot, new, 1);
+            wrote.insert(slot, (orig, new));
+            remember(seen, orig, new);
         }
     }
 }
@@ -1846,12 +2164,9 @@ const UP_SIDE_MAX_M: f32 = 0.022;
 
 /// The natural (game-posed) scale of a bone before this file's write, as a volume mean: the
 /// recorded original while the lane still holds what was written, else the lane itself.
-fn natural_scale(slot: u64, def: [f32; 3], wrote: &HashMap<u64, ([u32; 3], [u32; 3])>) -> Option<f32> {
+fn natural_scale(slot: u64, def: [f32; 3], wrote: &HashMap<u64, ([u32; 3], [u32; 3])>, seen: Option<([u32; 3], [u32; 3])>) -> Option<f32> {
     let cur = read::<[u32; 3]>(slot)?;
-    let o = match wrote.get(&slot) {
-        Some(&(o, w)) if w == cur => o,
-        _ => cur,
-    };
+    let o = orig_of(cur, wrote.get(&slot).copied(), seen);
     let v: [f32; 3] = std::array::from_fn(|i| if o[i] == MARK { def[i] } else { f32::from_bits(o[i]) });
     v.iter().all(|&x| sane(x)).then(|| (v[0] * v[1] * v[2]).cbrt())
 }
@@ -1953,13 +2268,58 @@ fn axes(f: f32, b: &Bone) -> [f32; 3] {
     b.shape.map(|e| g.powf(e))
 }
 
-fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
+/// The lane's natural value: the recorded original while the lane still holds what was written
+/// there, or what was last written for the same bone anywhere (a pose copied from a scaled one),
+/// else the lane itself.
+fn orig_of(cur: [u32; 3], at_slot: Option<([u32; 3], [u32; 3])>, seen: Option<([u32; 3], [u32; 3])>) -> [u32; 3] {
+    match (at_slot, seen) {
+        (Some((o, w)), _) if w == cur => o,
+        (_, Some((o, w))) if w == cur && o != w => o,
+        _ => cur,
+    }
+}
+
+fn seen_now(e: &mut Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>) -> Option<([u32; 3], [u32; 3])> {
+    match e {
+        Entry::Occupied(o) => Some(*o.get()),
+        Entry::Vacant(_) => None,
+    }
+}
+
+fn remember(e: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>, orig: [u32; 3], new: [u32; 3]) {
+    match e {
+        Entry::Occupied(mut o) => {
+            o.insert((orig, new));
+        }
+        Entry::Vacant(v) => {
+            v.insert((orig, new));
+        }
+    }
+}
+
+/// Clothes changed on someone (outfit.rs): the next pose update resets the bone maps and the
+/// measured natural sizes, once soon and once after the new kits have streamed in.
+pub fn outfit_changed() {
+    let now = std::time::Instant::now();
+    if let Ok(mut p) = OUTFIT_AT.lock() {
+        p.extend([now + std::time::Duration::from_millis(300), now + std::time::Duration::from_millis(1500)]);
+    }
+}
+
+static OUTFIT_AT: Mutex<Vec<std::time::Instant>> = Mutex::new(Vec::new());
+
+fn outfit_due() -> bool {
+    let Ok(mut p) = OUTFIT_AT.try_lock() else { return false };
+    let now = std::time::Instant::now();
+    let n = p.len();
+    p.retain(|&t| t > now);
+    p.len() != n
+}
+
+fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>, mut seen: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>) {
     let Some(cur) = read::<[u32; 3]>(slot) else { return };
     let prev = wrote.get(&slot).copied();
-    let orig = match prev {
-        Some((o, w)) if w == cur => o,
-        _ => cur,
-    };
+    let orig = orig_of(cur, prev, seen_now(&mut seen));
     if f == [1.0; 3] {
         if let Some((o, w)) = prev {
             if w == cur {
@@ -1976,6 +2336,7 @@ fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 
         APPLIED.fetch_add(1, Ordering::Relaxed);
         SAMPLE.store(u64::from(orig[0]) | (u64::from(new[0]) << 32), Ordering::Relaxed);
         wrote.insert(slot, (orig, new));
+        remember(seen, orig, new);
     } else {
         wrote.remove(&slot);
     }
@@ -2169,7 +2530,45 @@ fn build(ctx: u64) -> Option<Cache> {
             v
         })
         .collect();
-    Some(Cache { tracks, age: 0, parts })
+    // face bones: a scale lane is not required (most face bones only move); keep the scale and
+    // position lanes the bone has, if they are its own (one bone per lane)
+    let mut face: Vec<FaceBone> = Vec::new();
+    for spec in &FACE_BONES {
+        let hash = joaat(spec.name);
+        let known = face.iter().position(|b| b.hash == hash);
+        let i = match known {
+            Some(i) => i,
+            None => {
+                let Some(Some((b, k, v))) = bone_lookup(s, hash) else { continue };
+                if b >= total {
+                    continue;
+                }
+                let Some(w) = read::<[u16; 6]>(tracks + 0x20 + 12 * u64::from(track(b))) else { continue };
+                if u32::from(w[4] & 0x3f) != k || u32::from(w[5] & 0x7ff) != v {
+                    continue;
+                }
+                let Some(defs) = read::<u64>(s + 0x18 + 8 * u64::from(k)).filter(|&p| ptr_ok(p)).and_then(|sd| read::<u64>(sd + 0x28)).filter(|&p| ptr_ok(p)) else { continue };
+                let sc = (w[2] & 0x8000 == 0 && uses.get(&(w[2] & 0x7fff)) == Some(&1)).then(|| 4 * u64::from(w[2] & 0x7fff)).filter(|l| (pool + l) % 16 == 0 && !taken.borrow().contains(l));
+                let d = read::<[f32; 4]>(defs + 0x50 * u64::from(v) + 0x20).unwrap_or([f32::NAN; 4]);
+                let scale = sc.filter(|_| d[..3].iter().all(|&x| sane(x)) && read::<[u32; 3]>(pool + sc.unwrap_or(0)).is_some()).map(|l| (l, [d[0], d[1], d[2]]));
+                let t = read::<[f32; 4]>(defs + 0x50 * u64::from(v) + 0x10).unwrap_or([f32::NAN; 4]);
+                let pl = (w[0] & 0x8000 == 0 && uses_any.get(&(w[0] & 0x7fff)) == Some(&1)).then(|| 4 * u64::from(w[0] & 0x7fff)).filter(|l| l % 16 == 0);
+                let pos = pl.filter(|_| t[..3].iter().all(|x| x.is_finite() && x.abs() < 2.0)).map(|l| (l, [t[0], t[1], t[2]]));
+                if scale.is_none() && pos.is_none() {
+                    continue;
+                }
+                let (chain, own, rest) = chain_of(k, v, w[1], tracks, defs, total);
+                face.push(FaceBone { hash, name: spec.name, uses: Vec::new(), scale, pos, chain, own: own.1, rest });
+                face.len() - 1
+            }
+        };
+        let b = &mut face[i];
+        let e = face_local_exp(spec.scale, &b.chain, b.own);
+        let probe = Bone { soft: false, hash, lower: false, counter: false, zout: 1.0, chain: b.chain.clone(), own: (None, b.own), rest: b.rest, spring: false, gain: 1.0, share: 0.6, push: [0.0; 3], rot: None, pos: None, shape: EVEN, slot: 0, def: [1.0; 3] };
+        let sh = tuck(spec.shift, &probe);
+        b.uses.push((spec.part, e, sh));
+    }
+    Some(Cache { tracks, age: 0, parts, face })
 }
 
 fn bone_count(s: u64) -> Option<u32> {
@@ -2225,6 +2624,34 @@ mod tests {
         assert_eq!(joaat("MH_L_Butt"), 0x3082_960E);
         assert_eq!(joaat("jason"), crate::garage::joaat("jason"));
         assert_eq!(joaat("SKEL_L_Thigh"), crate::garage::joaat("skel_l_thigh"));
+    }
+
+    #[test]
+    fn copied_scaled_lane_is_not_natural() {
+        let n = [1.0f32, 1.1, 0.9].map(f32::to_bits);
+        let w = [1.5f32, 1.65, 1.35].map(f32::to_bits);
+        let other = [1.2f32, 1.0, 1.0].map(f32::to_bits);
+        // same slot still holding our write: the recorded original (unchanged behaviour)
+        assert_eq!(orig_of(w, Some((n, w)), None), n);
+        // a fresh natural value: itself, whatever was written before
+        assert_eq!(orig_of(other, Some((n, w)), Some((n, w))), other);
+        assert_eq!(orig_of(other, None, None), other);
+        // a new pool holding exactly the last value written for this bone: the original, not a second 1.5x
+        assert_eq!(orig_of(w, None, Some((n, w))), n);
+        // nothing written (orig == written) is no evidence of a copy
+        assert_eq!(orig_of(n, None, Some((n, n))), n);
+    }
+
+    #[test]
+    fn outfit_change_is_due_twice() {
+        outfit_changed();
+        assert!(!outfit_due());
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        assert!(outfit_due());
+        assert!(!outfit_due());
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        assert!(outfit_due());
+        assert!(!outfit_due());
     }
 
     #[test]
@@ -2413,9 +2840,49 @@ mod tests {
         assert_eq!(m[&0x257e_5bac][3], 3);
         *STORE.lock().unwrap() = Some(m.clone());
         let line = to_settings();
-        let back = parse(line.trim().strip_prefix("body_sizes=").unwrap());
+        let back = parse(line.lines().next().unwrap().strip_prefix("body_sizes=").unwrap());
         assert_eq!(back, m);
         *STORE.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn face_settings_and_limits() {
+        let m = face_parse("2fe5af54:95555555555,257e5bac:55555555555,00000000:9,deadbeef:c5f50000000");
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[&0x2fe5_af54][0], 9);
+        // lip width tops out at 1.5x, eyes at 1.35x, the bony parts at least 0.7x
+        assert_eq!(m[&0xdead_beef][0], 12);
+        assert_eq!(m[&0xdead_beef][2], FACE_HI[2] as u8);
+        assert_eq!(m[&0xdead_beef][4], FACE_LO[4] as u8);
+        *FSTORE.lock().unwrap() = Some(m.clone());
+        let line = face_to_settings();
+        assert_eq!(face_parse(line.trim().strip_prefix("face_sizes=").unwrap()), m);
+        *FSTORE.lock().unwrap() = None;
+        assert_eq!(FACE_STEPS[usize::from(FONE)], 1.0);
+        assert_eq!(FACE_STEPS[face_step_for(0, 1.5)], 1.5);
+        assert_eq!(FACE_STEPS[face_step_for(9, 3.0)], 1.35);
+        assert_eq!(FACE_STEPS[face_step_for(5, 0.1)], 0.7);
+        assert!(FACE_BONES.iter().all(|b| b.part < NF) && (0..NF).all(|p| FACE_BONES.iter().any(|b| b.part == p)));
+        assert!((0..NF).all(|p| FACE_LO[p] <= usize::from(FONE) && usize::from(FONE) <= FACE_HI[p] && FACE_HI[p] < FACE_STEPS.len()));
+    }
+
+    #[test]
+    fn face_amount_composes_parts() {
+        let b = FaceBone { hash: 1, name: "t", uses: vec![(0, [0.4, 1.0, 1.0], [0.0, -0.006, 0.004]), (1, [0.4, 1.0, 1.0], [0.0, -0.006, 0.004])], scale: None, pos: None, chain: Vec::new(), own: QI, rest: [0.0; 3] };
+        let mut f = [1.0; NF];
+        assert_eq!(face_amount(&b, &f), ([1.0; 3], [0.0; 3]));
+        f[0] = 1.5;
+        let (s, d) = face_amount(&b, &f);
+        assert!((s[1] - 1.5).abs() < 1e-6 && (d[1] + 0.003).abs() < 1e-6 && (d[2] - 0.002).abs() < 1e-6);
+        f[1] = 2.0;
+        let (s, _) = face_amount(&b, &f);
+        assert!((s[1] - 3.0).abs() < 1e-6);
+        // no rest chain: exponents stay on the bone's own axes
+        assert_eq!(face_local_exp([1.0, 0.0, 0.5], &[], QI), [1.0, 0.0, 0.5]);
+        // a 90 degree turn about z swaps x and y
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let e = face_local_exp([1.0, 0.0, 0.0], &[(None, [0.0, 0.0, h, h])], QI);
+        assert!(e[0].abs() < 1e-5 && (e[1] - 1.0).abs() < 1e-5 && e[2].abs() < 1e-5);
     }
 
     #[test]

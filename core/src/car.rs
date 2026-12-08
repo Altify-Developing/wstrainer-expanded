@@ -26,15 +26,17 @@ fn with_car<R: Send + 'static>(f: impl FnOnce([u64; 2]) -> R + Send + 'static) -
     .flatten()
 }
 
-const NO_CAR: &str = "get in a car first";
+fn no_car() -> &'static str {
+    tr("get in a car first")
+}
 
 pub fn engine() -> String {
     with_car(|v| {
         let on = native(IS_VEHICLE_ENGINE_ON, &v).is_some_and(|r| r[0] & 0xff != 0);
         native(SET_VEHICLE_ENGINE_ON, &[v[0], v[1], u64::from(!on), 1, u64::from(on)]);
-        if on { "engine off" } else { "engine on" }
+        if on { tr("engine off") } else { tr("engine on") }
     })
-    .unwrap_or(NO_CAR)
+    .unwrap_or(no_car())
     .into()
 }
 
@@ -49,7 +51,7 @@ pub fn lights() -> String {
             LIGHT.store(k, Ordering::Relaxed);
             lights_label()
         }
-        None => NO_CAR.into(),
+        None => no_car().into(),
     }
 }
 
@@ -58,15 +60,15 @@ pub fn doors() -> String {
         let open = (0..6).any(|d| native(GET_VEHICLE_DOOR_ANGLE_RATIO, &[v[0], v[1], d]).is_some_and(|r| f32::from_bits(r[0] as u32) > 0.1));
         if open {
             native(SET_VEHICLE_DOORS_SHUT, &[v[0], v[1], 0]);
-            "doors shut"
+            tr("doors shut")
         } else {
             for d in 0..6 {
                 native(SET_VEHICLE_DOOR_OPEN, &[v[0], v[1], d, 0, 0]);
             }
-            "doors open"
+            tr("doors open")
         }
     })
-    .unwrap_or(NO_CAR)
+    .unwrap_or(no_car())
     .into()
 }
 
@@ -79,29 +81,29 @@ pub fn hazards() -> String {
     }) {
         Some(()) => {
             HAZARDS.store(on, Ordering::Relaxed);
-            format!("hazard lights {}", if on { "on" } else { "off" })
+            format!("{} {}", tr("hazard lights"), if on { tr("on") } else { tr("off") })
         }
-        None => NO_CAR.into(),
+        None => no_car().into(),
     }
 }
 
 const SET_VEHICLE_ON_GROUND_PROPERLY: u64 = 0xFE1F_80AD_8D9C_CCDA;
 
 pub fn bring_mine(g: &crate::locate::Game) -> String {
-    let Ok(ped) = crate::game::player_ped(g) else { return "no player".into() };
-    let (Some(p), Some(rot)) = (crate::game::world_position(ped), crate::mem::read::<[f32; 2]>(ped + 0x50)) else { return "no player".into() };
+    let Ok(ped) = crate::game::player_ped(g) else { return tr("no player").into() };
+    let (Some(p), Some(rot)) = (crate::game::world_position(ped), crate::mem::read::<[f32; 2]>(ped + 0x50)) else { return tr("no player").into() };
     let v = match crate::garage::my_car(g, ped) {
         Ok(v) => v,
         Err(e) => return e,
     };
     if crate::game::world_position(v).is_some_and(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < 8.0) {
-        return "your car is right here".into();
+        return tr("your car is right here").into();
     }
     if !crate::spawn::teleport(g, v, [p[0] + rot[0] * 5.0, p[1] + rot[1] * 5.0, p[2] + 0.5]) {
-        return "could not move your car".into();
+        return tr("could not move your car").into();
     }
     crate::scriptthread::entity_cmd(g.base, v, SET_VEHICLE_ON_GROUND_PROPERLY, &[0, 0, 0]);
-    "your car is here".into()
+    tr("your car is here").into()
 }
 
 const TASK_VEHICLE_DRIVE_TO_DESTINATION: u64 = 0xEBCA_BA7C_80DB_E5F2;
@@ -113,9 +115,9 @@ pub static AUTOPILOT: AtomicBool = AtomicBool::new(false);
 pub fn autopilot(g: &crate::locate::Game) -> String {
     if AUTOPILOT.swap(false, Ordering::Relaxed) {
         crate::scriptthread::call(|| native(PLAYER_PED_ID, &[]).map(|p| native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0])));
-        return "autopilot off".into();
+        return tr("autopilot off").into();
     }
-    let Some([x, y]) = crate::spawn::waypoint(g) else { return "no waypoint set on the map".into() };
+    let Some([x, y]) = crate::spawn::waypoint(g) else { return tr("no waypoint set on the map").into() };
     let z = crate::spawn::ground_z(g, x, y, 1000.0).unwrap_or(0.0);
     let at = crate::scriptthread::v3([x, y, z]);
     let f = |x: f32| u64::from(x.to_bits());
@@ -128,8 +130,8 @@ pub fn autopilot(g: &crate::locate::Game) -> String {
     match ok {
         Some(_) => {
             AUTOPILOT.store(true, Ordering::Relaxed);
-            format!("driving you to the waypoint {x:.0}, {y:.0}")
+            tr("driving you to the waypoint {x}, {y}").replacen("{x}", &format!("{x:.0}"), 1).replacen("{y}", &format!("{y:.0}"), 1)
         }
-        None => NO_CAR.into(),
+        None => no_car().into(),
     }
 }

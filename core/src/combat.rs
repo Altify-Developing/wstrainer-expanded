@@ -110,19 +110,8 @@ pub const BAD_AIM: usize = BASE + 16;
 pub const END: usize = BASE + 17;
 pub const IDS: [usize; 16] = [AIMBOT, BONE, TARGET, COPS, FOV, SMOOTH, TRIGGER, ONE_SHOT, RAPID, NO_RECOIL, GRAVITY, DELETE, FORCE, TELEPORT, AI_DAMAGE, BAD_AIM];
 
-const SWITCHES: [(usize, &str); 10] = [
-    (AIMBOT, "Aimbot"),
-    (COPS, "Aimbot / triggerbot: include police"),
-    (TRIGGER, "Triggerbot"),
-    (ONE_SHOT, "One-shot kill"),
-    (RAPID, "Rapid fire"),
-    (NO_RECOIL, "No recoil (camera shake)"),
-    (GRAVITY, "Gravity gun"),
-    (DELETE, "Delete gun"),
-    (FORCE, "Force gun"),
-    (TELEPORT, "Teleport gun"),
-];
-const TARGETS: [&str; 2] = ["hostiles only", "all people"];
+/// Aimbot target choices: hostiles only, all people.
+const TARGETS: usize = 2;
 const FOVS: [f32; 5] = [5.0, 10.0, 20.0, 45.0, 90.0];
 const SMOOTHS: [f32; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
 /// Weapon damage multiplier steps; index 0 is the game's (1.0). One-shot kill (100x) overrides it.
@@ -212,14 +201,14 @@ fn dir_of(heading: f32, pitch: f32) -> [f32; 3] {
 // ---------- menu ----------
 
 pub fn label(t: usize) -> String {
-    let st = |v: bool| if v { "on" } else { "off" };
+    let st = |v: bool| if v { tr("on") } else { tr("off") };
     match t {
-        BONE => format!("Aim at: {}", BONES[BONE_I.load(Ordering::Relaxed) % 2].0),
-        TARGET => format!("Aimbot targets: {}", TARGETS[TARGET_I.load(Ordering::Relaxed) % 2]),
-        FOV => format!("Aimbot field of view: {:.0} deg", FOVS[FOV_I.load(Ordering::Relaxed) % FOVS.len()]),
+        BONE => format!("{}: {}", tr("Aim at"), if BONE_I.load(Ordering::Relaxed) % 2 == 0 { tr("head") } else { tr("chest") }),
+        TARGET => format!("{}: {}", tr("Aimbot targets"), if TARGET_I.load(Ordering::Relaxed) % 2 == 0 { tr("hostiles only") } else { tr("all people") }),
+        FOV => tr("Aimbot field of view: {n} deg").replacen("{n}", &format!("{:.0}", FOVS[FOV_I.load(Ordering::Relaxed) % FOVS.len()]), 1),
         SMOOTH => match SMOOTH_I.load(Ordering::Relaxed) % SMOOTHS.len() {
-            0 => "Aimbot smoothing: off (snap)".into(),
-            i => format!("Aimbot smoothing: {}", ["", "light", "medium", "strong", "very strong"][i]),
+            0 => format!("{}: {}", tr("Aimbot smoothing"), tr("off (snap)")),
+            i => format!("{}: {}", tr("Aimbot smoothing"), [tr("light"), tr("medium"), tr("strong"), tr("very strong")][i - 1]),
         },
         DAMAGE => match DAMAGE_I.load(Ordering::Relaxed) % DAMAGES.len() {
             0 => format!("{}: {}", tr("Weapon damage"), tr("game")),
@@ -229,9 +218,25 @@ pub fn label(t: usize) -> String {
             0 => format!("{}: {}", tr("Damage enemies do"), tr("game")),
             i => format!("{}: {}", tr("Damage enemies do"), AI_DAMAGES[i].1),
         },
-        BAD_AIM => format!("{}: {}", tr("Enemies miss (accuracy 0)"), if on(BAD_AIM) { "on" } else { "off" }),
-        t => SWITCHES.iter().find(|s| s.0 == t).map_or_else(String::new, |s| format!("{}: {}", s.1, st(on(t)))),
+        BAD_AIM => format!("{}: {}", tr("Enemies miss (accuracy 0)"), st(on(BAD_AIM))),
+        t => switch_name(t).map_or_else(String::new, |n| format!("{n}: {}", st(on(t)))),
     }
+}
+
+fn switch_name(t: usize) -> Option<&'static str> {
+    Some(match t {
+        AIMBOT => tr("Aimbot"),
+        COPS => tr("Aimbot / triggerbot: include police"),
+        TRIGGER => tr("Triggerbot"),
+        ONE_SHOT => tr("One-shot kill"),
+        RAPID => tr("Rapid fire"),
+        NO_RECOIL => tr("No recoil (camera shake)"),
+        GRAVITY => tr("Gravity gun"),
+        DELETE => tr("Delete gun"),
+        FORCE => tr("Force gun"),
+        TELEPORT => tr("Teleport gun"),
+        _ => return None,
+    })
 }
 
 pub fn help(t: usize) -> &'static str {
@@ -261,7 +266,7 @@ pub fn slider(t: usize) -> Option<(Option<usize>, usize)> {
     let at = |a: &AtomicUsize, n: usize| Some((Some(a.load(Ordering::Relaxed) % n), n));
     match t {
         BONE => at(&BONE_I, BONES.len()),
-        TARGET => at(&TARGET_I, TARGETS.len()),
+        TARGET => at(&TARGET_I, TARGETS),
         FOV => at(&FOV_I, FOVS.len()),
         SMOOTH => at(&SMOOTH_I, SMOOTHS.len()),
         DAMAGE => at(&DAMAGE_I, DAMAGES.len()),
@@ -273,7 +278,7 @@ pub fn slider(t: usize) -> Option<(Option<usize>, usize)> {
 pub fn step(t: usize, up: bool) -> String {
     let (a, n) = match t {
         BONE => (&BONE_I, BONES.len()),
-        TARGET => (&TARGET_I, TARGETS.len()),
+        TARGET => (&TARGET_I, TARGETS),
         FOV => (&FOV_I, FOVS.len()),
         SMOOTH => (&SMOOTH_I, SMOOTHS.len()),
         DAMAGE => (&DAMAGE_I, DAMAGES.len()),
@@ -324,7 +329,7 @@ pub fn from_settings(v: Option<&str>) {
     if let Some(b) = p.first().and_then(|s| u32::from_str_radix(s, 16).ok()) {
         ON.store(b & ((1 << (END - BASE)) - 1), Ordering::Relaxed);
     }
-    for (i, (a, n)) in [(&BONE_I, BONES.len()), (&TARGET_I, TARGETS.len()), (&FOV_I, FOVS.len()), (&SMOOTH_I, SMOOTHS.len()), (&DAMAGE_I, DAMAGES.len()), (&AI_DAMAGE_I, AI_DAMAGES.len())].into_iter().enumerate() {
+    for (i, (a, n)) in [(&BONE_I, BONES.len()), (&TARGET_I, TARGETS), (&FOV_I, FOVS.len()), (&SMOOTH_I, SMOOTHS.len()), (&DAMAGE_I, DAMAGES.len()), (&AI_DAMAGE_I, AI_DAMAGES.len())].into_iter().enumerate() {
         if let Some(x) = p.get(i + 1).and_then(|s| s.parse::<usize>().ok()).filter(|&x| x < n) {
             a.store(x, Ordering::Relaxed);
         }
@@ -402,6 +407,8 @@ pub fn tick(g: &Game) {
     }
 }
 
+const NAMES: [(&str, usize); 10] = [("aimbot", AIMBOT), ("cops", COPS), ("trigger", TRIGGER), ("oneshot", ONE_SHOT), ("rapid", RAPID), ("norecoil", NO_RECOIL), ("gravity", GRAVITY), ("delete", DELETE), ("force", FORCE), ("teleport", TELEPORT)];
+
 /// Dev commands from mods\worldsmith\combatcmd.txt (one per line, file removed after):
 /// `combat status` | `combat on|off <name>` | `combat bone head|chest` | `combat targets hostile|all`
 /// | `combat fov <0-4>` | `combat smooth <0-4>` | `combat aim` (one-off: nearest target and bone now).
@@ -410,40 +417,44 @@ pub fn devcmd_file() {
     let Some(path) = crate::log::beside("combatcmd.txt") else { return };
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     let _ = std::fs::remove_file(&path);
-    const NAMES: [(&str, usize); 10] = [("aimbot", AIMBOT), ("cops", COPS), ("trigger", TRIGGER), ("oneshot", ONE_SHOT), ("rapid", RAPID), ("norecoil", NO_RECOIL), ("gravity", GRAVITY), ("delete", DELETE), ("force", FORCE), ("teleport", TELEPORT)];
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let w: Vec<&str> = line.split_whitespace().collect();
-        let row = |n: &str| NAMES.iter().find(|x| x.0 == n).map(|x| x.1);
-        let out = match w.as_slice() {
-            ["combat", "status"] => status(),
-            ["combat", v @ ("on" | "off"), n] => match row(n) {
-                Some(r) => {
-                    set(r, *v == "on");
-                    label(r)
-                }
-                None => format!("unknown switch {n}"),
-            },
-            ["combat", "bone", b] => {
-                BONE_I.store(usize::from(*b == "chest"), Ordering::Relaxed);
-                label(BONE)
-            }
-            ["combat", "targets", t] => {
-                TARGET_I.store(usize::from(*t == "all"), Ordering::Relaxed);
-                label(TARGET)
-            }
-            ["combat", "fov", n] => {
-                FOV_I.store(n.parse::<usize>().unwrap_or(2).min(FOVS.len() - 1), Ordering::Relaxed);
-                label(FOV)
-            }
-            ["combat", "smooth", n] => {
-                SMOOTH_I.store(n.parse::<usize>().unwrap_or(1).min(SMOOTHS.len() - 1), Ordering::Relaxed);
-                label(SMOOTH)
-            }
-            ["combat", "aim"] => crate::scriptthread::call(probe).unwrap_or_else(|| "script thread not ready".into()),
-            _ => "usage: combat status | on|off <aimbot|cops|trigger|oneshot|rapid|norecoil|gravity|delete|force|teleport> | bone head|chest | targets hostile|all | fov <0-4> | smooth <0-4> | aim".into(),
-        };
+        let out = run_line(line);
         crate::log!("combatcmd: {line} -> {out}");
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// One command line, as the file channel and the chat box run it.
+pub(crate) fn run_line(line: &str) -> String {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    let row = |n: &str| NAMES.iter().find(|x| x.0 == n).map(|x| x.1);
+    match w.as_slice() {
+        ["combat", "status"] => status(),
+        ["combat", v @ ("on" | "off"), n] => match row(n) {
+            Some(r) => {
+                set(r, *v == "on");
+                label(r)
+            }
+            None => format!("unknown switch {n}"),
+        },
+        ["combat", "bone", b] => {
+            BONE_I.store(usize::from(*b == "chest"), Ordering::Relaxed);
+            label(BONE)
+        }
+        ["combat", "targets", t] => {
+            TARGET_I.store(usize::from(*t == "all"), Ordering::Relaxed);
+            label(TARGET)
+        }
+        ["combat", "fov", n] => {
+            FOV_I.store(n.parse::<usize>().unwrap_or(2).min(FOVS.len() - 1), Ordering::Relaxed);
+            label(FOV)
+        }
+        ["combat", "smooth", n] => {
+            SMOOTH_I.store(n.parse::<usize>().unwrap_or(1).min(SMOOTHS.len() - 1), Ordering::Relaxed);
+            label(SMOOTH)
+        }
+        ["combat", "aim"] => crate::scriptthread::call(probe).unwrap_or_else(|| "script thread not ready".into()),
+        _ => "usage: combat status | on|off <aimbot|cops|trigger|oneshot|rapid|norecoil|gravity|delete|force|teleport> | bone head|chest | targets hostile|all | fov <0-4> | smooth <0-4> | aim".into(),
     }
 }
 

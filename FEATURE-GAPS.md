@@ -232,3 +232,45 @@ In-game check list:
 - [ ] Calm water flat: open-sea waves go flat within 2 s (check from a boat and the shore); low waves are visibly smaller; game brings normal waves back.
 - [ ] Calm water: if nothing changes, the scaler may only apply in "calmed" areas or need a different value range; note it here. If the row shows "off (see log)", the native did not run.
 - [ ] Reset everything and unload put normal gravity and waves back.
+
+## Walk style: more named loco types and presets (2026-12-08, experimental, not tested in game)
+
+Hashes from the walk-style call sites (F:\gta6-work\walk\h_*.txt) cracked offline by joaat of script string literals, game text tokens and emotion/gait prefix-suffix combinations (F:\gta6-work\walk\crack2.py..crack4.py). Walk style now has 39 values (was 22).
+
+- New loco motion types (_SET_PED_DESIRED_LOCO_MOTION_TYPE): injured_left_leg 0x314A826D, injured_right_leg 0xAF5E53F3.
+- New emotional loco presets (_PED_EMOTIONAL_PRESET_LOCO_MOTION): default_sad, default_angry 0x502D5CE1, default_scared 0x8ABF53AE (the most used), default_nervous, default_anxious, default_furious, default_excited, default_shocked, default_agitated, default_curious, default_panic, drunk_tipsy, drunk_medium, drunk_extreme 0xE1F7C699, angry_injured.
+- Also named, not in the menu: default_none 0x6FC7F387, default_wtf 0xDF53FB4D (preset list).
+- Still unnamed: the most common loco type 0x46390A9D and most of the 144 preset hashes. No female styles (sexy, confident, sassy, posh, MP_Style_*) matched any hash.
+- Translations: the 14 new strings and the changed walk help are English placeholders in ru, tr and zh-CN.
+
+## Weapon attachments (2026-12-08, branch attach; experimental, not tested in game)
+
+The add command exists: the shared script library (0x08D17348, func_08C21D / func_08C46B) puts mods on a weapon object with WEAPON::_ADD_WEAPON_OBJECT_COMPONENTS 0x7EB4D8252084C7E1 (object, int[] of mod item hashes) and takes one off with _REMOVE_WEAPON_OBJECT_COMPONENT 0x097C22FBD51D88D4; _IS_WEAPON_MOD_ON_WEAPON_OBJECT 0x0BBE7D0D80981DB3 is the HAS_..._COMPONENT check. The list a weapon item can take is WEAPON::_GET_MOD_ITEMS_FOR_WEAPON_ITEM 0xEA6BBD45D8A1E164 (weapon item hash, out int[]), used by the inventory / shop UI (0x17CA1D94). Script array layout read from the handlers (0x4ABDAB0, 0x4AAF690): +0x08 count, +0x0C capacity, +0x10 stride, elements from +0x28. The gun-shop tutorial (0xFD01A51A) only buys and equips weapons and ammo; it gives no attachment.
+
+- Weapons > Attachments: one row per mod of the weapon in hand (up to 18), toggled on / off; the list re-reads every second while that page is open. Rows show the mod item hash: no item names are known yet.
+- devcmd (devcmd.txt beside the log): `weapon attach list`, `weapon attach <n|hash|name>`, `weapon detach <n|hash|name>` (n from the list, an 8-digit hex hash, or a name hashed with joaat).
+- Only the weapon object in hand changes; the inventory item does not, so the stock look may come back after holstering or swapping. Persisting would need the inventory path (_INVENTORY_EQUIP_ITEM_WITH_GUID / _ADD_INVENTORY_ITEM_TO_PED, async), not done.
+- Translations: the 5 new strings are English placeholders in ru, tr and zh-CN.
+
+Test in game:
+1. Take out a pistol, open Weapons > Attachments: rows appear (none with no weapon or fists). Log `weapon attach list` too and compare counts.
+2. Toggle each row: watch the model (scope, suppressor, grip, mag, light) and the label going on / off. "the weapon did not take it" means the add ran but the mod check stays off.
+3. Fire with a suppressor on (sound), aim with a scope on (zoom), reload with an extended mag on (clip size).
+4. Holster and draw again, then swap weapons and back: note whether attachments stay.
+5. Try a rifle and a shotgun; try `weapon attach <hash>` with a hash of another weapon's list (should not take or should be harmless).
+6. If no rows ever appear, the item hash guess is wrong: log line from `weapon attach list` shows the weapon item hash used (object item hash first, then GET_CURRENT_PED_WEAPON).
+
+## Added 2026-12-08: street racers (racers.rs; experimental, not tested in game)
+
+World > Spawn street racers, Racer mode (cruise ahead / race me / chase me), Racer count (1-4), Racer distance (100-800 m, default 300), Remove street racers. devcmd `racers <n> [cruise|race|chase] [dist]` and `racers clear`; chat `/racers` and `/streetrace`.
+Cars are random Sports or Super models from the vehicle list, placed on the road node nearest the point ahead (GET_CLOSEST_VEHICLE_NODE_WITH_HEADING; if it fails or answers more than 150 m off, the heading offset snapped to the ground). Drivers are a nearby local's model with driver ability and aggressiveness 1.0. Racers are deleted past 1.5 km or after 5 minutes.
+No Freeway or Highway landmark was added: F:\gta6-work\map\locations.json has no freeway or highway coordinates.
+
+Test steps:
+1. On a straight city road, World > Spawn street racers with the defaults (2, cruise ahead, 300 m). Look ahead: two fast cars should appear on the road, facing your way, and drive off fast. Check the log for `racers: road node ... rejected` (the node command's output layout guess was wrong) and `tasked true`.
+2. If cars appear off-road or inside buildings, the node lookup failed and the ground fallback was used: note the log lines.
+3. `/racers 4 race 500` with a waypoint set: four cars should head to the waypoint at top speed. Without a waypoint they go 2 km ahead.
+4. `/streetrace 1 chase 100`: one car should come after you and follow; drive away and check it keeps up.
+5. Drive more than 1.5 km away (or wait 5 minutes): the racers and their cars should vanish (log `racers: N despawned`).
+6. Remove street racers / `/racers clear` deletes them at once. Unload worldsmith with racers alive: no crash.
+7. If drivers stand next to their cars instead of driving, SET_PED_INTO_VEHICLE did not take: note the log.

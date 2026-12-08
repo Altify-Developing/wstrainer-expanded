@@ -60,9 +60,11 @@ const fn f(page: usize, name: &'static str, off: i64, k: K, d: f32, lo: f32, hi:
     Field { page, name, off, k, d, lo, hi, ok }
 }
 
-const PAGES: [&str; 9] = ["Body", "Inertia & damage", "Engine & gearbox", "Brakes & steering", "Traction", "Suspension", "Anti-roll & misc", "Extras", "Presets"];
+const PAGES: [&str; 10] = ["Body", "Inertia & damage", "Engine & gearbox", "Brakes & steering", "Traction", "Suspension", "Anti-roll & misc", "Extras", "Presets", "Gearbox ratios"];
 const EXTRAS: usize = 7;
 const PRESET_PAGE: usize = 8;
+/// per-car gear ratios (handling_gears): rows 1..7 = reverse and gears, 8 = gear preset, 9 = stock
+const GEARS_PAGE: usize = 9;
 
 #[rustfmt::skip]
 const FIELDS: &[Field] = &[
@@ -433,7 +435,7 @@ fn plan(expect: &[u8], pair: usize, locked: &[i64], patches: &[Patch]) -> Result
 /// write and refuses (and disarms the guard) if any watched byte is not what was validated.
 fn commit(g: &mut Guard, patches: Vec<Patch>, why: &str) -> Result<usize, String> {
     if !g.armed {
-        return Err("editing stopped for this block".into());
+        return Err(tr("editing stopped for this block").into());
     }
     if patches.is_empty() {
         return Ok(0);
@@ -451,10 +453,10 @@ fn commit(g: &mut Guard, patches: Vec<Patch>, why: &str) -> Result<usize, String
         Ok(())
     });
     match r {
-        None => Err("game thread not available".into()),
+        None => Err(tr("game thread not available").into()),
         Some(Err(o)) => {
             g.armed = false;
-            let e = if o == usize::MAX { "block no longer readable".to_string() } else { format!("bytes at +{o:#x} changed since validation") };
+            let e = if o == usize::MAX { tr("block no longer readable").to_string() } else { tr("bytes at {at} changed since validation").replacen("{at}", &format!("+{o:#x}"), 1) };
             log!("handling: refused {why} at {:#x} and stopped editing this block: {e}", g.block);
             Err(e)
         }
@@ -552,7 +554,7 @@ fn refresh(s: &mut State, forced: Option<Option<u64>>) {
             gd.armed = false;
             log!("handling: block {:#x} changed at +{o:#x} outside the editor; editing stopped for it", f.block);
         }
-        s.status = if gd.armed { Status::Ready } else { Status::Stopped("block changed outside the editor".into()) };
+        s.status = if gd.armed { Status::Ready } else { Status::Stopped(tr("block changed outside the editor").into()) };
         return;
     }
     if !verdict.ok() {
@@ -634,6 +636,14 @@ pub fn label(i: usize) -> String {
 }
 
 fn label_locked(s: &mut State, k: usize) -> String {
+    if s.page == GEARS_PAGE {
+        return match k {
+            0 => format!("{}: {}  ({}/{})  [{}]", tr("Page"), tr(PAGES[s.page]), s.page + 1, PAGES.len(), crate::handling_gears::status()),
+            8 => crate::handling_gears::preset_label(),
+            9 => tr("Reset gears to stock").into(),
+            _ => crate::handling_gears::row_label(k - 1, ROWS - 3),
+        };
+    }
     refresh(s, None);
     match k {
         0 => return format!("{}: {}  ({}/{})  [{}]", tr("Page"), tr(PAGES[s.page]), s.page + 1, PAGES.len(), tr(status_text(&s.status))),
@@ -665,11 +675,11 @@ fn label_locked(s: &mut State, k: usize) -> String {
 fn extra_label(x: &Extra, r: usize) -> String {
     let Some(&n) = EXTRA_NAMES.get(r) else { return String::new() };
     let v = match r {
-        0 => (if x.gravity { "on" } else { "off" }).to_string(),
+        0 => (if x.gravity { tr("on") } else { tr("off") }).to_string(),
         1 => format!("{:.1}x", x.power),
         2 => if x.vmax <= 0.0 { tr("game").into() } else { format!("{:.0}", x.vmax) },
-        3 => (if x.grip { "on" } else { "off" }).to_string(),
-        4 => (if x.burst { "on" } else { "off" }).to_string(),
+        3 => (if x.grip { tr("on") } else { tr("off") }).to_string(),
+        4 => (if x.burst { tr("on") } else { tr("off") }).to_string(),
         5 => if x.livery < 0 { tr("game").into() } else { x.livery.to_string() },
         _ => COLOURS[x.colour].0.to_string(),
     };
@@ -778,6 +788,17 @@ fn apply_preset(g: &mut Guard, k: usize) -> String {
 
 pub fn step(g: &Game, i: usize, up: bool) -> String {
     let k = i - FIRST;
+    let gears = S.lock().unwrap().page == GEARS_PAGE;
+    if gears && k != 0 {
+        // per-car gear ratios: their own guarded path, never the V block's
+        let st = crate::handling_gears::attach(g, crate::vehx::my_vehicle(g));
+        return match k {
+            8 => crate::handling_gears::step_preset(up),
+            9 => crate::handling_gears::reset(),
+            _ if st.starts_with("gears: get") => st,
+            _ => crate::handling_gears::step_row(k - 1, up),
+        };
+    }
     let extra = {
         let s = S.lock().unwrap();
         (s.page == EXTRAS && (1..=7).contains(&k)).then_some(s.x)
@@ -795,7 +816,12 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
     s.game = Some(*g);
     if k == 0 {
         s.page = (s.page + if up { 1 } else { PAGES.len() - 1 }) % PAGES.len();
-        return format!("{}: {}", tr("Page"), tr(PAGES[s.page]));
+        let line = format!("{}: {}", tr("Page"), tr(PAGES[s.page]));
+        if s.page == GEARS_PAGE {
+            drop(s);
+            return format!("{line}: {}", crate::handling_gears::attach(g, crate::vehx::my_vehicle(g)));
+        }
+        return line;
     }
     refresh(&mut s, Some(mine));
     if s.status != Status::Ready {
@@ -847,6 +873,7 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
 /// On unload and "Reset everything": every block written to goes back to its stock bytes, through the
 /// same checks as any write. A block that changed outside the editor is left as it is (logged).
 pub fn restore_all() {
+    crate::handling_gears::restore_all();
     let mut s = S.lock().unwrap();
     for g in s.guards.iter_mut() {
         let p = diff_patches(&g.expect, &g.stock, g.pair, &g.locked);

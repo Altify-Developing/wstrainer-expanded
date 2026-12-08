@@ -2,7 +2,7 @@
 
 //! World > Random events: start one of the game's ambient / emergent event programs on demand,
 //! stop what we started. EXPERIMENTAL. The request returns an async task that must be pinned and
-//! polled (see ensure_loaded); dropping it was why no event program ever loaded. See mod-src\EVENTS.md.
+//! polled (see request_and_start); dropping it was why no event program ever loaded. See mod-src\EVENTS.md.
 //!
 //! The game launches every script program through one helper in the shared library
 //! (program 0x08D17348, func_74470A then func_4B6DD1 / Method_12 of type_CD10FB42B0891F79):
@@ -29,7 +29,7 @@ use crate::log;
 use crate::scriptthread::{self as st, native};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const REQUEST_SCRIPT_ASYNC: u64 = 0xC1D3_26E3_09B1_F532;
 const HAS_SCRIPT_WITH_NAME_HASH_LOADED: u64 = 0xBB37_C9E0_E033_A2A5;
@@ -40,8 +40,12 @@ const IS_THREAD_ACTIVE: u64 = 0x2705_9BE8_B916_51C9;
 const TERMINATE_THREAD: u64 = 0xBF15_E5AD_7812_AD51;
 /// The type handle the shared launcher passes to the request (type_4EA3FF3F5A0CAF96).
 const REQUEST_TYPE: u64 = 0x4EA3_FF3F_5A0C_AF96;
-/// GTA V's default; the VI launch descriptor's stack (Cells3 f_8) comes from data and is unknown.
-const DEFAULT_STACK: u64 = 3650;
+/// START's third argument is not a stack size: the thread init (rva 0x03DEBBD0) looks it up as the
+/// NAME HASH of an entry in the program's entry table (header 0x100, count 0xC8, rows {name, offset,
+/// takes-args}) and requires takes-args == (args given). Live, 356 of 377 resident programs have the
+/// entry {0, .., 0}: `main` with no args. So 0, with null args. 3650/4096/8192 matched no entry and
+/// every START returned 0. (Name kept: the menu/eventcmd value overrides the entry name.)
+const DEFAULT_STACK: u64 = 0;
 
 const fn joaat(s: &str) -> u32 {
     let b = s.as_bytes();
@@ -60,7 +64,9 @@ const fn joaat(s: &str) -> u32 {
 }
 
 /// (friendly name, program). Robberies live in robbery.rs (Story > Robberies) and are left out.
-pub const EVENTS: [(&str, &str); 60] = [
+/// Programs 0x60 on are from EVENTS-ALL.md: interactive events (ie_ dialogue), ambient characters, discoverables.
+/// Unnamed programs are given as "0x<hash>" (no name cracked).
+pub const EVENTS: [(&str, &str); 218] = [
     ("Street race challenger (green car, freeway)", "freewaychallenge"),
     ("Street racer meet", "streetracermeet"),
     ("Freeway chase", "freewaychase"),
@@ -121,10 +127,168 @@ pub const EVENTS: [(&str, &str); 60] = [
     ("Bulletproof demonstration", "bulletproofdemonstration"),
     ("UFO seeker", "ufoseeker"),
     ("Haunted freeway", "hauntedfreeway"),
+    ("ATV speeders stunt", "atvspeedersstunt4x4"),
+    ("Bangs on your window", "bangsonwindow"),
+    ("Bank robbery getaway", "bankrobberygetaway"),
+    ("Bank robbery getaway (amateur crew)", "bankrobberygetawayamateurcrew"),
+    ("Beach influencer", "beachinfluencer"),
+    ("Lifeguard livestreaming", "beachlifeguardlivestreaming"),
+    ("Lifeguard private rave", "beachlifeguardprivaterave"),
+    ("Lifeguard asleep on the job", "beachlifeguardsleepingonjob"),
+    ("Bikini robber (golf cart)", "bikinirobbergolfcart"),
+    ("Gang blocking the road", "blockingvehiclegang"),
+    ("Broken-down racer", "brokendowncarracer"),
+    ("Carjacking (advanced)", "carjackingadvancedai"),
+    ("Car thief fails", "carthieffail"),
+    ("Car thief in your trunk", "carthiefplayervehicletrunk"),
+    ("Cashier cooperates", "cashiercooperates"),
+    ("Store robbery (aggressive)", "conveniencestorerobbery_aggressive"),
+    ("Store robbery (banana)", "conveniencestorerobbery_banana"),
+    ("Store robbery (strung out)", "conveniencestorerobbery_strungout"),
+    ("Store robber fleeing", "conveniencestorerobberyfleeingrobber"),
+    ("Couch loader", "couchloader"),
+    ("Criminal fail", "criminalfail"),
+    ("Seaplane import", "criminalseaplaneimport"),
+    ("Crypto nut", "cryptonut"),
+    ("Crypto nut (authored)", "cryptonutauthored"),
+    ("Dirty cop shakedown (cash)", "dirtycopshakedownfoundcash"),
+    ("Dirty cop shakedown (drugs)", "dirtycopshakedownfounddrugs"),
+    ("Drunk thief beer grab", "drunkthiefbeergrab"),
+    ("DUI test (drag queen)", "duisobrietytestdragqueen"),
+    ("DUI test (rich girl)", "duisobrietytestrichgirl"),
+    ("DUI tractor", "duitractor"),
+    ("Emergency landing crash site", "emergencylandingcrashsite"),
+    ("Emergency landing crash site (Kolt)", "emergencylandingkoltcrashsite"),
+    ("Emergency vehicle drug lab", "emergencyvehicledruglab"),
+    ("Melee expert", "emergentmeleeexpert"),
+    ("Melee expert sparring", "emergentmeleeexpertsparring"),
+    ("Mobility scooter race", "emergentmobilityscooterrace"),
+    ("Slap-off", "emergentslapoff"),
+    ("Escape time", "escapetime"),
+    ("Farmhouse emergency", "farmhouseemergency"),
+    ("Farmhouse emergency (return)", "farmhouseemergencyreturn"),
+    ("Window toss", "finalchapterwindowtoss"),
+    ("Gas fill-up", "gasfillup"),
+    ("Gun nut", "gunnut"),
+    ("Haunted freeway (back seat)", "hauntedfreewaybackseathaunting"),
+    ("Haunted freeway (car fire)", "hauntedfreewaycarfire"),
+    ("Haunted freeway (trunk)", "hauntedfreewaytrunkhaunting"),
+    ("Haunted warehouse", "hauntedwarehouse"),
+    ("Haunted warehouse (return)", "hauntedwarehousereturn"),
+    ("High cashier", "highcashier"),
+    ("High-tech fishing", "hightechfishing"),
+    ("Hop-out ambush", "hopoutambush"),
+    ("Hop-out attack (Kingfishers)", "hopoutattack_kingfishers"),
+    ("Hop-out attack (San4San)", "hopoutattack_san4san"),
+    ("Hotel rager", "hotelrager"),
+    ("Car crash, trapped in fire", "iecarcrashtrappedinfire"),
+    ("Kingfishers stilt house", "kingfishersstilthouse"),
+    ("Lifeguard tower", "lifeguardtower"),
+    ("M7 torture warehouse", "m7torturewarehouse"),
+    ("Mistaken valet", "mistakenvalet"),
+    ("Mistaken valet (return)", "mistakenvaletreturnvisit"),
+    ("Drunk thief mugs you", "muggingplayerdrunkthief"),
+    ("Murder island", "murderisland"),
+    ("Murder island (tranquilizer)", "murderislandtranq"),
+    ("Non-interactive scenes (authored)", "nieauthored"),
+    ("Night-time unloading", "nighttimeunloading"),
+    ("No drunk passengers", "nodrunkpassengers"),
+    ("Overpass idiots", "overpassidiots"),
+    ("Panther chase workout", "pantherchaseworkout"),
+    ("Passed out hungover", "passedouthungover"),
+    ("Plane smuggling", "planesmuggling"),
+    ("Plane smuggling double-cross", "planesmugglingdoublecross"),
+    ("Police chopper hunt", "policechopperhunt"),
+    ("Prison acquaintance", "prisonacquaintance"),
+    ("Quick question: cigarette trick", "quickquestioncigarettetrick"),
+    ("Quick question: flirt (club)", "quickquestionflirtclub"),
+    ("Quick question: flirt (gym)", "quickquestionflirtgym"),
+    ("Quick question: flirt (Lucia)", "quickquestionflirtlucia"),
+    ("Quick question: gang warning", "quickquestiongangwarning"),
+    ("Quick question: money for advice", "quickquestionmoneyforadvice"),
+    ("Quick question: party girl", "quickquestionpartygirl"),
+    ("Quick question: street interview", "quickquestionstreetinterview"),
+    ("Sahara delivery", "saharadelivery"),
+    ("Sex robots", "sexrobots"),
+    ("Stalked hiker", "stalkedhiker"),
+    ("Stunt influencer", "stuntinfluencer"),
+    ("Swamp skunk road crossing", "swampskunkroadcrossings"),
+    ("SWAT raid (garage)", "swatraidgarage"),
+    ("Target practice (friendly fire)", "targetpracticefriendlyfire"),
+    ("Target practice (rednecks)", "targetpracticerednecks"),
+    ("Tied up in bed", "tiedupinbed"),
+    ("Python in the trunk", "trunkopenpython"),
+    ("UFO abduction (abandoned car)", "ufoabductionabandonedcar"),
+    ("UFO abduction (escape)", "ufoabductionescapeufo"),
+    ("UFO seeker (home)", "ufoseekerhome"),
+    ("Van load robbery (final chapter)", "vanloadrobberyfinalchapter"),
+    ("Van load robbery (mother and daughter)", "vanloadrobberymotherdaughter"),
+    ("Vehicle influencer", "vehicleinfluencer"),
+    ("VR sex session", "vrsexsession"),
+    ("Event 0x1E17F5A3", "0x1E17F5A3"),
+    ("Event 0x28497506", "0x28497506"),
+    ("Event 0x3460D0EC", "0x3460D0EC"),
+    ("Event 0x4558298E", "0x4558298E"),
+    ("Event 0x5A4D41DC", "0x5A4D41DC"),
+    ("Event 0x9433744A", "0x9433744A"),
+    ("Event 0x95A73DEB", "0x95A73DEB"),
+    ("Event 0x97B68A88", "0x97B68A88"),
+    ("Event 0xB90C3361", "0xB90C3361"),
+    ("Event 0xCB3C169B", "0xCB3C169B"),
+    ("Event 0xCEACCD56", "0xCEACCD56"),
+    ("Event 0xCF622C02", "0xCF622C02"),
+    ("Event 0xE236ABC5", "0xE236ABC5"),
+    ("Event 0xF6983B24", "0xF6983B24"),
+    ("Event 0xF826E688", "0xF826E688"),
+    ("Addict trailer", "addicttrailerinteractions"),
+    ("Busybody neighbour: rum", "busybodyneighbourcollectrum"),
+    ("Busybody neighbour: scooter", "busybodyneighbourcollectscooter"),
+    ("Busybody neighbour: shopping", "busybodyneighbourshoppingtask"),
+    ("Gangster holdout (coffee store)", "gangsterholdoutcoffeestore"),
+    ("Gangster holdout rant", "gangsterholdoutrant"),
+    ("Gangster holdout recruited", "gangsterholdoutrecruited"),
+    ("Hammer lady (balcony)", "hammerladybalconyconfront"),
+    ("Hammer lady (threat)", "hammerladyhammerthreat"),
+    ("Hammer lady (car attack)", "hammerladyvehicleattack"),
+    ("Hollow Earther sinkhole", "hollowearthersinkhole"),
+    ("Iguana lady drinking", "iguanaladydrinking"),
+    ("Motel creep", "motelcreepinteractions"),
+    ("Motel creep (animal)", "motelcreepinteractionsanimal"),
+    ("Motel creep (trash)", "motelcreepinteractionstrash"),
+    ("Pianist", "pianist"),
+    ("Spirit medium preacher", "spiritmediumpreacher"),
+    ("Swamp witch preacher", "swampwitchpreacher"),
+    ("Event 0x9C752A65", "0x9C752A65"),
+    ("Abandoned research outpost", "abandonedresearchoutpost"),
+    ("Backyard wrestling fight", "backyardwrestlingringfight"),
+    ("Big house storage unit", "bighousestorageunit"),
+    ("Black cat mystery", "blackcatmystery"),
+    ("Circles of Hell drug trip", "circlesofhelldrugtrip"),
+    ("Circles of Hell house", "circlesofhellhouse"),
+    ("Lobster shack mystery", "drugislandmysterylobstershack"),
+    ("Emerald Springs hut", "emeraldspringshut"),
+    ("Abandoned van", "foundabandonedvan"),
+    ("Hollow Earth convention", "hollowearthconvention"),
+    ("Logging site drug trip", "loggingsitedrugtrip"),
+    ("Merman on the beach", "mermanonthebeach"),
+    ("MK-Ultra drug trip", "mkultradrugtrip"),
+    ("Motel drug drop", "moteldrugsdrop"),
+    ("Motel Salton", "motelsalton"),
+    ("Non-interactive scenes (emergent)", "nieemergent"),
+    ("Old folks home beach lady", "oldfolkshomemysterybeachlady"),
+    ("Prison tunnel", "prisontunnel"),
+    ("Psychic", "psychic"),
+    ("Tower influencer", "towerinfluencer"),
+    ("Voice in the field", "voiceinfield"),
+    ("Voice in the storm drain", "voiceinstormdrain"),
+    ("Weed cannon", "weedcannon"),
+    ("Event 0x3696363D", "0x3696363D"),
+    ("Event 0xC4B4AF16", "0xC4B4AF16"),
+    ("Event 0xE15A8196", "0xE15A8196"),
 ];
 
 /// Where an event needs you, from its script (programs not listed start around you).
-pub const NEEDS: [(&str, &str); 9] = [
+pub const NEEDS: [(&str, &str); 17] = [
     ("freewaychallenge", "freeway"),
     ("freewaychase", "freeway"),
     ("freewayprotests", "freeway"),
@@ -134,13 +298,22 @@ pub const NEEDS: [(&str, &str); 9] = [
     ("stalledwatercraft", "water"),
     ("watercraftdog", "water"),
     ("playervehiclecarjacking", "in your car"),
+    ("carthiefplayervehicletrunk", "in your car"),
+    ("criminalseaplaneimport", "water"),
+    ("hauntedfreewaybackseathaunting", "freeway"),
+    ("hauntedfreewaycarfire", "freeway"),
+    ("hauntedfreewaytrunkhaunting", "freeway"),
+    ("hightechfishing", "water"),
+    ("overpassidiots", "freeway"),
+    ("0xF6983B24", "in your car"),
 ];
 
 pub fn need(i: usize) -> Option<&'static str> {
     NEEDS.iter().find(|n| n.0 == EVENTS[i].1).map(|n| n.1)
 }
 
-pub const BASE: usize = 3400;
+/// Moved from 3400 (room for 200 ids ended at combat) when the list grew past 195 events.
+pub const BASE: usize = 6000;
 pub const STOP: usize = BASE;
 pub const AUTO: usize = BASE + 1;
 pub const PRESS: usize = BASE + 2;
@@ -164,7 +337,24 @@ const AUTOS: [u64; 7] = [0, 2, 5, 10, 15, 30, 60];
 static AUTO_LAST: AtomicU64 = AtomicU64::new(0);
 /// What pressing an event row does: 0 start here, 1 teleport to its spot, 2 teleport then start.
 static PRESS_I: AtomicUsize = AtomicUsize::new(0);
-pub(crate) const PRESSES: [&str; 3] = ["start here", "teleport to event spot", "teleport, then start"];
+const PRESSES: usize = 3;
+
+fn press_name(i: usize) -> &'static str {
+    match i {
+        0 => tr("start here"),
+        1 => tr("teleport to event spot"),
+        _ => tr("teleport, then start"),
+    }
+}
+
+/// The place an event needs, for display.
+fn need_name(w: &str) -> &'static str {
+    match w {
+        "freeway" => tr("freeway"),
+        "water" => tr("water"),
+        _ => tr("in your car"),
+    }
+}
 /// Spots read from eventspots.txt: (program, points). None until first read.
 static SPOT_LIST: Mutex<Option<Vec<(String, Vec<[f32; 3]>)>>> = Mutex::new(None);
 /// (event, next spot) of the last spot press: each press on the same event goes to its next
@@ -238,15 +428,15 @@ pub fn to_spot(g: &Game, i: usize) -> Result<String, String> {
     let (name, prog) = EVENTS[i];
     let s = spots(prog);
     if s.is_empty() {
-        return Err(format!("{name}: no spot known (eventspots.txt){}", need(i).map(|n| format!("; needs: {n}")).unwrap_or_default()));
+        return Err(format!("{name}: {}{}", tr("no spot known (eventspots.txt)"), need(i).map(|n| format!("; {}: {}", tr("needs"), need_name(n))).unwrap_or_default()));
     }
     let k = next_spot(i, s.len());
-    Ok(crate::teleports::to_point(g, s[k], &format!("{name} spot {} of {}", k + 1, s.len())))
+    Ok(crate::teleports::to_point(g, s[k], &format!("{name} {}", tr("spot {n} of {total}").replacen("{n}", &(k + 1).to_string(), 1).replacen("{total}", &s.len().to_string(), 1))))
 }
 
 /// Starts event i off the calling thread; `wait` lets the world stream in after a teleport.
 fn start_bg(g: &Game, i: usize, wait: Duration) -> String {
-    let Some(c) = claim(hash(i)) else { return format!("{} is already starting", EVENTS[i].0) };
+    let Some(c) = claim(hash(i)) else { return tr("{name} is already starting").replacen("{name}", EVENTS[i].0, 1) };
     let g = *g;
     let queued = crate::background(move || {
         let _c = c;
@@ -256,7 +446,7 @@ fn start_bg(g: &Game, i: usize, wait: Duration) -> String {
         let out = start(&g, i, DEFAULT_STACK);
         log!("events: {out}");
     });
-    if queued { format!("starting {}...", EVENTS[i].0) } else { "unloading".into() }
+    if queued { tr("starting {name}...").replacen("{name}", EVENTS[i].0, 1) } else { tr("unloading").into() }
 }
 
 /// A random event that needs no special place (for Auto and the menu's random row).
@@ -274,7 +464,7 @@ pub fn set_auto(min: u64) -> String {
 pub fn slider(t: usize) -> Option<(Option<usize>, usize)> {
     match t {
         AUTO => Some((AUTOS.iter().position(|&x| x == AUTO_MIN.load(Ordering::Relaxed)), AUTOS.len())),
-        PRESS => Some((Some(PRESS_I.load(Ordering::Relaxed) % PRESSES.len()), PRESSES.len())),
+        PRESS => Some((Some(PRESS_I.load(Ordering::Relaxed) % PRESSES), PRESSES)),
         _ => None,
     }
 }
@@ -290,7 +480,7 @@ pub fn step(t: usize, up: bool) -> String {
         }
         PRESS => {
             let v = PRESS_I.load(Ordering::Relaxed);
-            PRESS_I.store(if up { (v + 1) % PRESSES.len() } else { (v + PRESSES.len() - 1) % PRESSES.len() }, Ordering::Relaxed);
+            PRESS_I.store(if up { (v + 1) % PRESSES } else { (v + PRESSES - 1) % PRESSES }, Ordering::Relaxed);
             label(PRESS)
         }
         _ => String::new(),
@@ -307,7 +497,7 @@ pub fn from_settings(v: Option<&str>) {
     if let Some(m) = p.first().and_then(|s| s.parse::<u64>().ok()).filter(|&m| m <= 1440) {
         set_auto(m);
     }
-    if let Some(k) = p.get(1).and_then(|s| s.parse::<usize>().ok()).filter(|&k| k < PRESSES.len()) {
+    if let Some(k) = p.get(1).and_then(|s| s.parse::<usize>().ok()).filter(|&k| k < PRESSES) {
         PRESS_I.store(k, Ordering::Relaxed);
     }
 }
@@ -336,18 +526,23 @@ pub fn tick(g: &Game) {
 pub fn info(i: usize) -> String {
     let n = spots(EVENTS[i].1).len();
     match (need(i), n) {
-        (Some(w), 0) => format!("needs {w}"),
-        (Some(w), n) => format!("needs {w}, {n} spot(s)"),
-        (None, 0) => "around you".into(),
-        (None, n) => format!("{n} spot(s)"),
+        (Some(w), 0) => format!("{} {}", tr("needs"), need_name(w)),
+        (Some(w), n) => format!("{} {}, {}", tr("needs"), need_name(w), tr("{n} spot(s)").replacen("{n}", &n.to_string(), 1)),
+        (None, 0) => tr("around you").into(),
+        (None, n) => tr("{n} spot(s)").replacen("{n}", &n.to_string(), 1),
     }
 }
 
 /// (event index, thread id) of what we started.
 static STARTED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 
+/// Program hash: joaat of the name, or the hash itself for unnamed programs ("0x1E17F5A3").
+fn program_hash(p: &str) -> u32 {
+    p.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| joaat(p))
+}
+
 fn hash(i: usize) -> u64 {
-    u64::from(joaat(EVENTS[i].1))
+    u64::from(program_hash(EVENTS[i].1))
 }
 
 fn has_request_type() -> bool {
@@ -373,14 +568,6 @@ fn loaded(h: u64) -> Option<bool> {
     st::call_for(WAIT, move || native(HAS_SCRIPT_WITH_NAME_HASH_LOADED, &[h]).map(|r| r[0] & 0xff != 0)).flatten()
 }
 
-/// Loads program `h` and waits until HAS_SCRIPT_WITH_NAME_HASH_LOADED is true.
-///
-/// The request (0xC1D326E309B1F532) does not load anything by itself: like the vehicle and outfit
-/// requests it creates an async task object (type 0x4EA3FF3F5A0CAF96) and returns it. A task
-/// nobody holds is dropped by the game before it is scheduled, so the old code (which called the
-/// request and threw the result away) never saw the program load. scriptspawn::run_task makes the
-/// same call on a thread that owns the type, pins the returned task the way the game's own
-/// `await` does, and polls it to completion on that same script thread.
 /// Program hashes with a menu start in flight (events and robberies). One press = one load: a
 /// second press while it loads is refused instead of starting another thread and request.
 static IN_FLIGHT: Mutex<Vec<u64>> = Mutex::new(Vec::new());
@@ -404,24 +591,58 @@ pub(crate) fn claim(h: u64) -> Option<Claim> {
     Some(Claim(h))
 }
 
-pub fn ensure_loaded(g: &Game, h: u64) -> Result<(), &'static str> {
-    if loaded(h) == Some(true) {
-        return Ok(());
-    }
-    let r = crate::scriptspawn::run_task(g, has_request_type, REQUEST_TYPE, REQUEST_SCRIPT_ASYNC, move |tok| vec![h, 0, u64::from(tok)]);
-    log!("events: request {h:#x} task -> {}", if r.is_some() { "done" } else { "failed or timed out" });
-    for _ in 0..50 {
+/// rva of the gate the game's launcher checks before starting at once (0x08D17348 func_74470A:
+/// `if (rva_03E86BE0() > 0) func_4B6DD1(..) else queue it`; the queue (Method_8) starts one per tick).
+const START_GATE_RVA: u64 = 0x03E8_6BE0;
+
+/// Requests program `h` and starts it the way the game's launcher does (0x08D17348 func_74470A ->
+/// func_4B6DD1): the START runs as the request's continuation, in the same job on the script
+/// thread that made the request, while the request task is still held, and only when the start
+/// gate is open (else retried next tick, like the game's queue). Then NO_LONGER_NEEDED.
+/// `on_start(thread)` runs on that script thread for a non-zero thread id.
+/// Ok(thread id; 0 = START refused) or Err(reason).
+pub(crate) fn request_and_start(g: &Game, h: u64, stack: u64, tag: &'static str, on_start: impl Fn(u64) + Send + Sync + 'static) -> Result<u64, &'static str> {
+    let gate = st::id_at_rva(START_GATE_RVA);
+    // Live reads (2026-12-08): START (rva 0x03DDF420 -> launcher rva 0x029DE990) looks the name
+    // hash up in the script store and returns 0 while the store slot has no resident program. The
+    // gate rva_03E86BE0 is a set of state flags; with it 0 the game does not start at completion
+    // but queues the descriptor and its owner's Method_8 tries func_4B6DD1 on later ticks. So START
+    // is retried once per poll (one frame) on the requesting thread, task still held, until it
+    // returns a thread or run_task_then gives up (~5 s); NO_LONGER_NEEDED only after that.
+    let tries = std::sync::Arc::new(AtomicU64::new(0));
+    let n = tries.clone();
+    let r = crate::scriptspawn::run_task_then(g, has_request_type, REQUEST_TYPE, REQUEST_SCRIPT_ASYNC, move |tok| vec![h, 0, u64::from(tok)], move |res| {
         if crate::stopping() {
-            return Err("unloading, not started");
+            native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
+            return Some(Err(tr("unloading, not started")));
         }
-        if loaded(h) == Some(true) {
-            return Ok(());
+        let k = n.fetch_add(1, Ordering::SeqCst) + 1;
+        let open = gate.and_then(|id| native(id, &[])).map(|r| r[0] as u32);
+        let ld = native(HAS_SCRIPT_WITH_NAME_HASH_LOADED, &[h]).map(|r| r[0] & 0xff);
+        // f_58 args null, f_8 stack, f_68 flags 0 (see the crash notes in EVENTS.md)
+        let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, 0, stack, 0]).map(|r| r[0] as u32 as u64);
+        if k == 1 || t != Some(0) || k % 60 == 0 {
+            log!("{tag}: {h:#x} try {k} (result {res:x?}), gate {gate:x?}={open:?}, 0xBB37={ld:?}, START entry {stack:#x} -> {t:?}");
         }
-        if !crate::nap(Duration::from_millis(100)) {
-            break;
+        match t {
+            Some(0) => None,
+            None => Some(Err(tr("start command not bound"))),
+            Some(t) => {
+                native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
+                on_start(t);
+                Some(Ok(t))
+            }
+        }
+    });
+    match r {
+        Some((r, _)) => r,
+        None => {
+            let k = tries.load(Ordering::SeqCst);
+            log!("{tag}: {h:#x} not started: {k} START tries after the request completed (0 = request never completed)");
+            st::call_for(WAIT, move || native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]));
+            Err(if k > 0 { tr("start refused") } else { tr("program did not load (see worldsmith.log scriptspawn lines)") })
         }
     }
-    Err("program did not load (see worldsmith.log scriptspawn lines)")
 }
 
 pub fn start(g: &Game, i: usize, stack: u64) -> String {
@@ -429,31 +650,22 @@ pub fn start(g: &Game, i: usize, stack: u64) -> String {
     let h = hash(i);
     match st::call_for(WAIT, move || native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0)).flatten() {
         Some(true) => {}
-        Some(false) => return format!("{name}: program {prog} not in the game files"),
-        None => return format!("{name}: script thread busy or command not bound"),
+        Some(false) => return format!("{name}: {}", tr("program {prog} not in the game files").replacen("{prog}", prog, 1)),
+        None => return format!("{name}: {}", tr("script thread busy or command not bound")),
     }
-    if let Err(e) = ensure_loaded(g, h) {
-        return format!("{name}: {e}");
+    if crate::stopping() {
+        return format!("{name}: {}", tr("unloading, not started"));
     }
-    let r = st::call_for(WAIT, move || {
-        // unload has begun (its stop_all may already have run): start nothing new
-        if crate::stopping() {
-            return None;
-        }
-        let args = [0u64; 8];
-        let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, args.as_ptr() as u64, stack, 0]).map(|r| r[0] as u32 as u64);
-        native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
-        if let Some(t) = t.filter(|&t| t != 0) {
-            started().push((i, t));
-        }
-        t
-    })
-    .flatten();
+    // Always the game's sequence: request, then START as its continuation (request_and_start).
+    let r = match request_and_start(g, h, stack, "events", move |t| started().push((i, t))) {
+        Ok(t) => Some(t),
+        Err(e) => return format!("{name}: {e}"),
+    };
     match r {
-        Some(0) | None => format!("{name}: start refused"),
+        Some(0) | None => format!("{name}: {}", tr("start refused")),
         Some(t) => {
             log!("events: started {prog} ({h:#x}) thread {t} stack {stack}");
-            format!("{name} started")
+            tr("{name} started").replacen("{name}", name, 1)
         }
     }
 }
@@ -473,8 +685,8 @@ pub fn stop_all() -> String {
         n
     });
     match r {
-        Some(n) => format!("stopped {n} event(s)"),
-        None => format!("events not stopped, script thread busy ({} kept)", started().len()),
+        Some(n) => tr("stopped {n} event(s)").replacen("{n}", &n.to_string(), 1),
+        None => tr("events not stopped, script thread busy ({n} kept)").replacen("{n}", &started().len().to_string(), 1),
     }
 }
 
@@ -488,9 +700,9 @@ pub fn label(t: usize) -> String {
         STOP => tr("Stop event").into(),
         AUTO => match AUTO_MIN.load(Ordering::Relaxed) {
             0 => format!("{}: {}", tr("Auto random event"), tr("off")),
-            m => format!("{}: {m} min", tr("Auto random event")),
+            m => format!("{}: {}", tr("Auto random event"), tr("{n} min").replacen("{n}", &m.to_string(), 1)),
         },
-        PRESS => format!("{}: {}", tr("Event row press"), tr(PRESSES[PRESS_I.load(Ordering::Relaxed) % PRESSES.len()])),
+        PRESS => format!("{}: {}", tr("Event row press"), press_name(PRESS_I.load(Ordering::Relaxed) % PRESSES)),
         RANDOM => tr("Start a random event now").into(),
         SPOTS => tr("Reload event spots").into(),
         t @ FIRST..END => format!("{} [{}]", EVENTS[t - FIRST].0, info(t - FIRST)),
@@ -514,14 +726,12 @@ pub fn activate(g: &Game, t: usize) -> String {
         STOP => stop_all(),
         AUTO | PRESS => step(t, true),
         RANDOM => start_bg(g, random_event(), Duration::ZERO),
-        SPOTS => format!("{} events and robberies with spots in eventspots.txt", load_spots()),
+        SPOTS => tr("{n} events and robberies with spots in eventspots.txt").replacen("{n}", &load_spots().to_string(), 1),
         // Loading can take seconds: starts run off the menu thread.
         t @ FIRST..END => match PRESS_I.load(Ordering::Relaxed) {
             1 => to_spot(g, t - FIRST).unwrap_or_else(|e| e),
-            2 => match to_spot(g, t - FIRST) {
-                Ok(s) => format!("{s}; {}", start_bg(g, t - FIRST, Duration::from_secs(3))),
-                Err(e) => e,
-            },
+            // teleport, then let the game start it (event go), watched in the background
+            2 => go_bg(g, t - FIRST),
             _ => start_bg(g, t - FIRST, Duration::ZERO),
         },
         _ => String::new(),
@@ -542,41 +752,175 @@ pub fn devcmd_file(g: &Game) {
     let text = std::fs::read_to_string(&work).unwrap_or_default();
     let _ = std::fs::remove_file(&work);
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let w: Vec<&str> = line.split_whitespace().collect();
-        let out = match w.as_slice() {
-            ["event", "list"] => EVENTS.iter().enumerate().map(|(i, e)| format!("{}={} [{}]", e.1, e.0, info(i))).collect::<Vec<_>>().join(", "),
-            ["event", "stop"] => stop_all(),
-            ["event", "spots"] => format!("{} programs with spots", load_spots()),
-            ["event", "random"] => start(g, random_event(), DEFAULT_STACK),
-            ["event", "auto", m] => match m.parse::<u64>() {
-                Ok(m) if m <= 1440 => set_auto(m),
-                _ => "minutes 0 (off) to 1440".into(),
-            },
-            ["event", "info", name] => match index(name) {
-                Some(i) => format!("{} ({}): {}; spots {:?}", EVENTS[i].0, EVENTS[i].1, info(i), spots(EVENTS[i].1)),
-                None => format!("no event {name}"),
-            },
-            ["event", "tp", name] => match index(name) {
-                Some(i) => to_spot(g, i).unwrap_or_else(|e| e),
-                None => format!("no event {name}"),
-            },
-            ["event", "tpstart", name] => match index(name) {
-                Some(i) => match to_spot(g, i) {
-                    Ok(s) => {
-                        crate::nap(Duration::from_secs(3));
-                        format!("{s}; {}", start(g, i, DEFAULT_STACK))
-                    }
-                    Err(e) => e,
-                },
-                None => format!("no event {name}"),
-            },
-            ["event", name, rest @ ..] => match index(name) {
-                Some(i) => start(g, i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
-                None => format!("no event {name}"),
-            },
-            _ => "usage: event list|stop|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|<name> [stack]".into(),
-        };
+        let out = run_line(g, line);
         log!("eventcmd: {line} -> {out}");
+    }
+}
+
+/// One command line, as the file channel and the chat box run it.
+fn parse_entry(s: &str) -> Option<u64> {
+    s.strip_prefix("0x").map_or_else(|| s.parse().ok(), |h| u64::from_str_radix(h, 16).ok())
+}
+
+/// Read-only: the entry table of program `h` if it is resident, from the game's script store.
+/// Offsets were read from the 2026-12-08 build (EVENTS.md); the store's name string is checked
+/// first, so another build answers "store not found" instead of reading garbage.
+const STORE: u64 = 0x09DD_7BC8;
+const THREAD_TABLE: u64 = 0x09DF_7858;
+
+fn store_ok(b: u64) -> bool {
+    crate::mem::read_bytes(b + STORE + 0x18, 11).as_deref() == Some(b"ScriptStore".as_slice())
+}
+
+/// Read-only: program `h`'s resident object in the script store (None: build not recognised).
+fn resident(g: &Game, h: u64) -> Option<u64> {
+    use crate::mem::{read, read_bytes};
+    let b = g.base;
+    if !store_ok(b) {
+        return None;
+    }
+    let (ents, cap) = (read::<u64>(b + 0x09DD_7C48)?, read::<u32>(b + 0x09DD_7C50)?);
+    let slot = (0..u64::from(cap.min(4096))).find_map(|i| {
+        let r = read_bytes(ents + i * 12, 12)?;
+        (u64::from(u32::from_le_bytes(r[0..4].try_into().ok()?)) == h).then(|| u32::from_le_bytes(r[4..8].try_into().unwrap()) & 0x3f_ffff)
+    })?;
+    let (bm, stride, items) = (read::<u64>(b + STORE + 0x60)?, read::<u32>(b + STORE + 0x40)?, read::<u64>(b + STORE + 0x38)?);
+    let used = read::<u8>(bm + u64::from(slot >> 3)).is_some_and(|x| x >> (slot & 7) & 1 != 0);
+    Some(if used { read::<u64>(items + u64::from(slot) * u64::from(stride)).unwrap_or(0) } else { 0 })
+}
+
+/// Read-only: ids of live script threads running program `h` (thread init stores the program
+/// hash at +0x2B8 and the id at +0x348; state at +0x344, 0 = free). None: build not recognised.
+fn threads_of(g: &Game, h: u64) -> Option<Vec<u32>> {
+    use crate::mem::read;
+    let b = g.base;
+    if !store_ok(b) {
+        return None;
+    }
+    let (arr, n) = (read::<u64>(b + THREAD_TABLE)?, read::<u16>(b + THREAD_TABLE + 8)?);
+    if n == 0 || n > 256 {
+        return None;
+    }
+    Some((0..u64::from(n)).filter_map(|i| {
+        let t = read::<u64>(arr + i * 8)?;
+        let id = read::<u32>(t + 0x348)?;
+        (id != 0 && u64::from(read::<u32>(t + 0x2B8)?) == h && read::<u8>(t + 0x344)? != 0).then_some(id)
+    }).collect())
+}
+
+/// `event go <name>`: the game starts these programs itself (from world-point data, with a context
+/// object we cannot build) when the player reaches the event's point. So: request the program,
+/// teleport to its spot (eventspots.txt, else a locations.json name match; repeats go to the
+/// next spot), then watch up to 20 s for a script thread running it. Read-only checks.
+pub fn go(g: &Game, i: usize) -> String {
+    let (name, prog) = EVENTS[i];
+    let h = hash(i);
+    let Some(_c) = claim(h) else { return tr("{name} is already starting").replacen("{name}", name, 1) };
+    if threads_of(g, h).is_some_and(|v| !v.is_empty()) {
+        return format!("{name}: already running");
+    }
+    let req = crate::scriptspawn::run_task(g, has_request_type, REQUEST_TYPE, REQUEST_SCRIPT_ASYNC, move |tok| vec![h, 0, u64::from(tok)]);
+    log!("events: go {prog} ({h:#x}) request -> {req:x?}, resident {:x?}", resident(g, h));
+    let tp = match to_spot(g, i) {
+        Ok(s) => s,
+        Err(e) => {
+            let alt = crate::altmap::named(&[name, prog]);
+            if alt.is_empty() {
+                return e;
+            }
+            let k = next_spot(i, alt.len());
+            crate::teleports::to_point(g, alt[k].1, &format!("{name} ({})", alt[k].0))
+        }
+    };
+    let t0 = Instant::now();
+    let mut seen = None;
+    while t0.elapsed() < Duration::from_secs(20) {
+        if let Some(v) = threads_of(g, h).filter(|v| !v.is_empty()) {
+            seen = Some(v);
+            break;
+        }
+        if !crate::nap(Duration::from_millis(250)) {
+            break;
+        }
+    }
+    let res = resident(g, h);
+    st::call_for(WAIT, move || native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]));
+    let out = match seen {
+        Some(v) => {
+            started().extend(v.iter().map(|&t| (i, u64::from(t))));
+            format!("{tp}; {name} running (thread {v:?}) after {:.1} s", t0.elapsed().as_secs_f32())
+        }
+        None if threads_of(g, h).is_none() => format!("{tp}; {name}: cannot watch threads in this game build"),
+        None => format!("{tp}; {name}: no thread within 20 s (program {}; the game may need a time of day, a cooldown or a closer point)", if res.is_some_and(|o| o != 0) { "loaded" } else { "not loaded" }),
+    };
+    log!("events: go: {out}");
+    out
+}
+
+fn go_bg(g: &Game, i: usize) -> String {
+    let g = *g;
+    if crate::background(move || { let out = go(&g, i); log!("events: {out}"); }) { tr("starting {name}...").replacen("{name}", EVENTS[i].0, 1) } else { tr("unloading").into() }
+}
+
+pub(crate) fn entries(g: &Game, h: u64) -> String {
+    use crate::mem::{read, read_bytes};
+    let prog = match resident(g, h) {
+        None => return "script store not found in this game build (or program not in it)".into(),
+        Some(0) => return format!("{h:#x}: not resident (request it first, e.g. `event <name>`)"),
+        Some(p) => p,
+    };
+    let (n, tab) = (read::<u32>(prog + 0xC8).unwrap_or(0), read::<u64>(prog + 0x100).unwrap_or(0));
+    let rows: Vec<String> = (0..u64::from(n.min(32)))
+        .filter_map(|j| read_bytes(tab + j * 12, 12))
+        .map(|r| format!("{:#x}{}", u32::from_le_bytes(r[0..4].try_into().unwrap()), if r[8] != 0 { " (takes args)" } else { "" }))
+        .collect();
+    let out = format!("{h:#x}: resident, {n} entries: {}", rows.join(", "));
+    log!("events: {out}");
+    out
+}
+
+pub(crate) fn run_line(g: &Game, line: &str) -> String {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    match w.as_slice() {
+        ["event", "list"] => EVENTS.iter().enumerate().map(|(i, e)| format!("{}={} [{}]", e.1, e.0, info(i))).collect::<Vec<_>>().join(", "),
+        ["event", "stop"] => stop_all(),
+        ["event", "spots"] => format!("{} programs with spots", load_spots()),
+        ["event", "random"] => start(g, random_event(), DEFAULT_STACK),
+        ["event", "auto", m] => match m.parse::<u64>() {
+            Ok(m) if m <= 1440 => set_auto(m),
+            _ => "minutes 0 (off) to 1440".into(),
+        },
+        ["event", "info", name] => match index(name) {
+            Some(i) => format!("{} ({}): {}; spots {:?}", EVENTS[i].0, EVENTS[i].1, info(i), spots(EVENTS[i].1)),
+            None => format!("no event {name}"),
+        },
+        ["event", "entries", name] => match index(name) {
+            Some(i) => entries(g, hash(i)),
+            None => format!("no event {name}"),
+        },
+        ["event", "go", name] => match index(name) {
+            Some(i) => go(g, i),
+            None => format!("no event {name}"),
+        },
+        ["event", "tp", name] => match index(name) {
+            Some(i) => to_spot(g, i).unwrap_or_else(|e| e),
+            None => format!("no event {name}"),
+        },
+        ["event", "tpstart", name] => match index(name) {
+            Some(i) => match to_spot(g, i) {
+                Ok(s) => {
+                    crate::nap(Duration::from_secs(3));
+                    format!("{s}; {}", start(g, i, DEFAULT_STACK))
+                }
+                Err(e) => e,
+            },
+            None => format!("no event {name}"),
+        },
+        ["event", name, rest @ ..] => match index(name) {
+            Some(i) => start(g, i, rest.first().and_then(|s| parse_entry(s)).unwrap_or(DEFAULT_STACK)),
+            None => format!("no event {name}"),
+        },
+        _ => "usage: event list|stop|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|go <name>|entries <name>|<name> [entry, decimal or 0x hex]".into(),
     }
 }
 
@@ -623,7 +967,7 @@ mod tests {
         for &i in &super::IDS {
             assert!(!super::label(i).is_empty(), "{i}");
         }
-        assert!(super::END <= crate::combat::BASE);
+        assert!(super::BASE >= crate::dances::END && super::END <= crate::resume::ACTION);
     }
 
     #[test]
@@ -631,6 +975,16 @@ mod tests {
         assert_eq!(super::joaat("freewaychallenge"), 0xE275_26D0);
         assert_eq!(super::joaat("streetracermeet"), 0xED91_2B03);
         assert_eq!(super::joaat("fightchallenge"), 0xD8EA_D8ED);
+        assert_eq!(super::program_hash("0x1E17F5A3"), 0x1E17_F5A3);
+        assert_eq!(super::program_hash("yardsale"), 0x6853_100B);
+    }
+
+    #[test]
+    fn programs_are_unique() {
+        let mut h: Vec<u32> = super::EVENTS.iter().map(|e| super::program_hash(e.1)).collect();
+        h.sort_unstable();
+        h.dedup();
+        assert_eq!(h.len(), super::EVENTS.len());
     }
 
     #[test]

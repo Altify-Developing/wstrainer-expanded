@@ -1,4 +1,5 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::log;
 use crate::scriptthread::{PLAYER_PED_ID, native};
@@ -33,13 +34,13 @@ fn yes(id: u64, args: &[u64]) -> bool {
 
 pub(crate) fn busy(me: [u64; 2]) -> Option<&'static str> {
     if yes(IS_PLAYER_SWITCH_IN_PROGRESS, &[]) || yes(CHARACTER_IS_SWITCHING, &[]) {
-        Some("a switch is already going on")
+        Some(tr("a switch is already going on"))
     } else if yes(IS_CUTSCENE_PLAYING, &[]) || yes(IS_SCREEN_FADED_OUT, &[]) {
-        Some("not during a cutscene")
+        Some(tr("not during a cutscene"))
     } else if crate::spawn::MISSION_GPS_SLOTS.iter().any(|&s| yes(HAS_ROUTE_IN_GPS_SLOT, &[s])) {
-        Some("not during a mission")
+        Some(tr("not during a mission"))
     } else if native(GET_VEHICLE_PED_IS_USING, &[me[0], me[1], 0]).is_some_and(|r| r[0] != 0) {
-        Some("get out of the car first")
+        Some(tr("get out of the car first"))
     } else {
         None
     }
@@ -78,10 +79,10 @@ pub fn switch_lead() -> String {
         let p = native(GET_PERSCHAR_PED_INDEX, &[e[0], e[1]]).map(|r| [r[0], r[1]]).filter(|p| p[0] != 0 && yes(DOES_ENTITY_EXIST, p))?;
         let ok = become_ped(me, p);
         log!("swap: lead switch to {partner:#x}: {ok}");
-        Some(if ok { "switched".to_string() } else { "the game did not switch".to_string() })
+        Some(if ok { tr("switched").to_string() } else { tr("the game did not switch").to_string() })
     })
     .flatten()
-    .unwrap_or_else(|| "your partner is not available here".into())
+    .unwrap_or_else(|| tr("your partner is not available here").into())
 }
 
 pub fn play_nearest(g: &Game) -> String {
@@ -98,17 +99,18 @@ pub fn play_nearest(g: &Game) -> String {
         let p = near.into_iter().map(|(_, e)| crate::scriptthread::handle_of(base, e)).find(|&p| {
             p[0] != 0 && yes(DOES_ENTITY_EXIST, &p) && !yes(IS_PED_DEAD_OR_DYING, &[p[0], p[1], 1]) && yes(IS_PED_HUMAN, &p) && !story_character(p)
         })?;
-        Some(if become_ped(me, p) { Ok(me) } else { Err("the game did not switch".to_string()) })
+        Some(if become_ped(me, p) { Ok(me) } else { Err(tr("the game did not switch").to_string()) })
     })
     .flatten();
     match r {
         Some(Ok(me)) => {
             ORIGINAL.lock().unwrap().get_or_insert(me);
+            save_playas();
             log!("swap: playing as a nearby person");
-            "you are them now (Back to yourself to return)".into()
+            tr("you are them now (Back to yourself to return)").into()
         }
         Some(Err(e)) => e,
-        None => "nobody within 10 m".into(),
+        None => tr("nobody within 10 m").into(),
     }
 }
 
@@ -117,8 +119,15 @@ pub fn play_as(g: &Game, key: u64, name: &str) -> String {
 }
 
 fn play_as_dressed(g: &Game, key: u64, name: &str, outfit: u32) -> String {
+    adopt_playas();
     if ORIGINAL.lock().unwrap().is_some() {
-        return "go back to yourself first".into();
+        // still someone else (a previous Play-as): go back first, else the new body would be
+        // refused and the player would stay the previous one
+        let back = back_to_me();
+        if ORIGINAL.lock().unwrap().is_some() {
+            return back;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
     let why = crate::scriptthread::call(|| native(PLAYER_PED_ID, &[]).and_then(|r| busy([r[0], r[1]]))).flatten();
     if let Some(why) = why {
@@ -136,15 +145,26 @@ fn play_as_dressed(g: &Game, key: u64, name: &str, outfit: u32) -> String {
         if let Some(why) = busy(me) {
             return Some(Err(why));
         }
-        Some(if become_ped(me, p) { Ok(me) } else { Err("the game did not switch") })
+        Some(if become_ped(me, p) { Ok(me) } else { Err(tr("the game did not switch")) })
     })
     .flatten();
     match r {
         Some(Ok(me)) => {
             *ORIGINAL.lock().unwrap() = Some(me);
             *BORROWED.lock().unwrap() = Some(p);
+            save_playas();
             log!("swap: playing as {name} {p:x?}");
-            format!("you are {name} now (Back to yourself to return)")
+            match confirm_model(g, key) {
+                Ok(got) => {
+                    log!("swap: playas {name} confirmed, player model {got:016x}");
+                    tr("you are {name} now (Back to yourself to return)").replacen("{name}", name, 1)
+                }
+                Err(got) => {
+                    log!("swap: playas {name} NOT confirmed: wanted {key:016x}, player model {got:016x?}; going back");
+                    back_to_me();
+                    format!("{name}: {}", tr("the game did not switch"))
+                }
+            }
         }
         other => {
             crate::people::delete(p);
@@ -202,18 +222,73 @@ fn hide_lead(own: [u64; 2], hide: bool) {
     native(FREEZE_ENTITY_POSITION_ID, &[own[0], own[1], u64::from(hide)]);
 }
 
+/// The model key of the ped the game now treats as the player (entity +0x20 model info, +0x60 key).
+fn player_model_key(g: &Game) -> Option<u64> {
+    let e = crate::game::current_player_ped(g).ok()?;
+    let mi = crate::mem::read::<u64>(e + 0x20).filter(|&v| crate::mem::ptr_ok(v))?;
+    crate::mem::read::<u64>(mi + 0x60)
+}
+
+/// Waits (up to 3 s) until the player ped is built from `key`. Ok(key) or Err(last key seen).
+fn confirm_model(g: &Game, key: u64) -> Result<u64, Option<u64>> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let got = player_model_key(g);
+        if got == Some(key) {
+            return Ok(key);
+        }
+        if std::time::Instant::now() >= until {
+            return Err(got);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// "pid own0 own1 borrowed0 borrowed1" of a Play-as in place, beside the log, so a reloaded core
+/// still knows it is someone else and Back to yourself works.
+fn playas_file() -> Option<std::path::PathBuf> {
+    crate::log::beside("playas.txt")
+}
+
+fn save_playas() {
+    let Some(f) = playas_file() else { return };
+    let o = *ORIGINAL.lock().unwrap();
+    let b = BORROWED.lock().unwrap().unwrap_or([0, 0]);
+    let _ = match o {
+        Some(o) => std::fs::write(f, format!("{:x} {:x} {:x} {:x} {:x}", std::process::id(), o[0], o[1], b[0], b[1])),
+        None => std::fs::remove_file(f),
+    };
+}
+
+fn parse_playas(text: &str, pid: u32) -> Option<([u64; 2], Option<[u64; 2]>)> {
+    let w: Vec<u64> = text.split_whitespace().filter_map(|x| u64::from_str_radix(x, 16).ok()).collect();
+    (w.len() == 5 && w[0] == u64::from(pid)).then(|| ([w[1], w[2]], (w[3] != 0).then_some([w[3], w[4]])))
+}
+
+/// After a core reload the statics are empty: take the recorded Play-as back from the file.
+fn adopt_playas() {
+    if ORIGINAL.lock().unwrap().is_some() {
+        return;
+    }
+    let Some((o, b)) = playas_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| parse_playas(&t, std::process::id())) else { return };
+    *ORIGINAL.lock().unwrap() = Some(o);
+    *BORROWED.lock().unwrap() = b;
+    log!("swap: adopted a Play-as from before the reload (own {o:x?})");
+}
+
 pub fn back_to_me() -> String {
-    let Some(own) = *ORIGINAL.lock().unwrap() else { return "you are yourself".into() };
+    adopt_playas();
+    let Some(own) = *ORIGINAL.lock().unwrap() else { return tr("you are yourself").into() };
     let r = crate::scriptthread::call(move || {
         let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;
         if !yes(DOES_ENTITY_EXIST, &own) {
-            return Some(Err("your own ped is gone"));
+            return Some(Err(tr("your own ped is gone")));
         }
         if let Some(why) = busy(me) {
             return Some(Err(why));
         }
         hide_lead(own, false);
-        Some(if become_ped(me, own) { Ok(()) } else { Err("the game did not switch") })
+        Some(if become_ped(me, own) { Ok(()) } else { Err(tr("the game did not switch")) })
     })
     .flatten();
     match r {
@@ -223,12 +298,15 @@ pub fn back_to_me() -> String {
             if let Some(b) = BORROWED.lock().unwrap().take() {
                 crate::people::delete(b);
             }
-            "back to yourself".into()
+            save_playas();
+            log!("swap: back to yourself {own:x?}");
+            tr("back to yourself").into()
         }
         Some(Err(e)) => {
-            if e == "your own ped is gone" {
+            if e == tr("your own ped is gone") {
                 *ORIGINAL.lock().unwrap() = None;
                 *BORROWED.lock().unwrap() = None;
+                save_playas();
             }
             e.into()
         }
@@ -675,6 +753,13 @@ pub fn tick(g: &Game) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn playas_record_parses() {
+        assert_eq!(super::parse_playas("10 557e 200e 1cc2 202e", 0x10), Some(([0x557e, 0x200e], Some([0x1cc2, 0x202e]))));
+        assert_eq!(super::parse_playas("10 557e 200e 0 0", 0x10), Some(([0x557e, 0x200e], None)));
+        assert_eq!(super::parse_playas("11 557e 200e 0 0", 0x10), None);
+    }
+
     #[test]
     fn partner_parses() {
         assert_eq!(super::parse_partner("95460bfdb3907738,1a2b"), Some((0x9546_0bfd_b390_7738, 0x1a2b)));

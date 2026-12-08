@@ -312,6 +312,13 @@ pub fn native(id: u64, args: &[u64]) -> Option<[u64; 4]> {
     Some([ret[0], ret[1], ret[2], ret[3]])
 }
 
+/// The command id whose bound handler sits at game rva `rva` (the decompiler's `rva_XXXXXXXX`
+/// names are handler addresses), or None if no bound command has that handler.
+pub fn id_at_rva(rva: u64) -> Option<u64> {
+    let at = game_base().checked_add(rva)?;
+    HANDLERS.get()?.iter().find(|&(_, &h)| h == at).map(|(&id, _)| id)
+}
+
 pub fn cmd(id: u64, args: &[u64]) -> Option<[u64; 4]> {
     let args = args.to_vec();
     call(move || native(id, &args)).flatten()

@@ -11,6 +11,7 @@
 //! of the object, so we keep only the id and hand the handlers a small fake object holding it
 //! (the managed object may be collected or moved; the id stays valid while the scene lives).
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::scriptthread::{self as st, PLAYER_PED_ID, native};
 use std::sync::Mutex;
@@ -297,9 +298,9 @@ pub enum Cast {
 impl Cast {
     pub fn label(self) -> &'static str {
         match self {
-            Cast::You => "you + nearest",
-            Cast::Nearest => "nearest people",
-            Cast::TwoNearest => "two nearest",
+            Cast::You => tr("you + nearest"),
+            Cast::Nearest => tr("nearest people"),
+            Cast::TwoNearest => tr("two nearest"),
         }
     }
     pub fn next(self) -> Cast {
@@ -439,10 +440,10 @@ pub fn spot(name: &str) -> Option<Spot> {
 
 /// Puts the player (and the spawned peds within 20 m of them, same offsets) at `at`.
 fn go_to(g: &Game, at: [f32; 3]) -> Result<(), String> {
-    let me = crate::game::current_player_ped(g).map_err(|_| "no player".to_string())?;
-    let p = crate::game::world_position(me).ok_or("no player")?;
+    let me = crate::game::current_player_ped(g).map_err(|_| tr("no player").to_string())?;
+    let p = crate::game::world_position(me).ok_or(tr("no player"))?;
     if !crate::spawn::teleport(g, me, [at[0], at[1], at[2] + 0.5]) {
-        return Err("teleport failed".into());
+        return Err(tr("teleport failed").into());
     }
     let list = crate::people::spawned();
     st::call(move || {
@@ -472,7 +473,7 @@ pub fn play_flags(g: &Game, i: usize, cast: Cast, over: Option<u64>) -> String {
     let d = &LIST[i];
     let flags = over.unwrap_or(d.flags);
     if !ok(g.base) {
-        return "scenes: game build differs (method handlers not where expected)".into();
+        return tr("scenes: game build differs (method handlers not where expected)").into();
     }
     let need = match cast {
         Cast::You => actors(d).saturating_sub(1),
@@ -501,7 +502,7 @@ pub fn play_flags(g: &Game, i: usize, cast: Cast, over: Option<u64>) -> String {
         let cands = order_cast(me, &mine, &ambient, valid);
         let groups = assign(d, cast, me, &cands);
         if groups.is_empty() || (cast != Cast::You && groups.iter().all(|g| g.is_empty())) {
-            return Some(Err("nobody near enough".to_string()));
+            return Some(Err(tr("nobody near enough").to_string()));
         }
         let from_spawned = groups.iter().flatten().filter(|x| mine.iter().any(|m| m.1 == x.1)).count();
         let cars: Vec<[u64; 2]> = cars.into_iter().map(|v| st::handle_of(base, v)).collect();
@@ -511,7 +512,7 @@ pub fn play_flags(g: &Game, i: usize, cast: Cast, over: Option<u64>) -> String {
             let car = match vehicle_role(d) {
                 Some(_) => match vehicle_for(grp[0].1, &cars) {
                     Some(v) => Some(v),
-                    None => return Some(Err(format!("{}: no vehicle within {VEHICLE_RANGE:.0} m", d.label))),
+                    None => return Some(Err(format!("{}: {}", tr(d.label), tr("no vehicle within {m} m").replacen("{m}", &format!("{VEHICLE_RANGE:.0}"), 1)))),
                 },
                 None => None,
             };
@@ -523,11 +524,11 @@ pub fn play_flags(g: &Game, i: usize, cast: Cast, over: Option<u64>) -> String {
             // role, SetString / SetBool, Load, poll IsLoaded, Start.
             let r = native(CREATE_ANIM_SCENE, &[u64::from(hash), flags, 0, 0, 1])?;
             if r[0] == 0 {
-                return Some(Err(format!("{}: the game made no scene {hash:#x}", d.label)));
+                return Some(Err(format!("{}: {}", tr(d.label), tr("the game made no scene {id}").replacen("{id}", &format!("{hash:#x}"), 1))));
             }
             let id = crate::mem::read::<u64>(r[0] + 0x10).unwrap_or(0);
             if id == 0 {
-                return Some(Err(format!("{}: scene object without an id", d.label)));
+                return Some(Err(format!("{}: {}", tr(d.label), tr("scene object without an id"))));
             }
             if !authored {
                 // Where the dancer / robot (or the scene's vehicle) stands, facing as they face
@@ -580,7 +581,7 @@ pub fn play_flags(g: &Game, i: usize, cast: Cast, over: Option<u64>) -> String {
     let (ids, from_spawned) = match started {
         Some(Ok(v)) => v,
         Some(Err(e)) => return e,
-        None => return "the script thread did not answer".into(),
+        None => return tr("the script thread did not answer").into(),
     };
     // Poll IsLoaded(0) like the script (up to 10 s); if it is neither loaded nor loading, Load again.
     let want: Vec<u64> = ids.iter().map(|x| x.0).collect();
@@ -624,9 +625,9 @@ pub fn play_flags(g: &Game, i: usize, cast: Cast, over: Option<u64>) -> String {
         running();
     }
     LIVE.lock().unwrap().extend(ids);
-    let who = format!("{n} people, {from_spawned} spawned");
+    let who = tr("{n} people, {s} spawned").replacen("{n}", &n.to_string(), 1).replacen("{s}", &from_spawned.to_string(), 1);
     let tag = if over.is_some() { format!(" (flags {flags:#x})") } else { String::new() };
-    if loaded { format!("{}{tag}: {who}", d.label) } else { format!("{}{tag}: started before it reported loaded ({who})", d.label) }
+    if loaded { format!("{}{tag}: {who}", tr(d.label)) } else { format!("{}{tag}: {} ({who})", tr(d.label), tr("started before it reported loaded")) }
 }
 
 pub fn stop() -> String {
@@ -647,8 +648,8 @@ pub fn stop() -> String {
         }
     });
     match r {
-        Some(()) => format!("scenes stopped ({n})"),
-        None => "the script thread did not answer".into(),
+        Some(()) => format!("{} ({n})", tr("scenes stopped")),
+        None => tr("the script thread did not answer").into(),
     }
 }
 
