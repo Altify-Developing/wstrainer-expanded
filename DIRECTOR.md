@@ -1,0 +1,124 @@
+# Director mode (worldsmith)
+
+Commit 030c32c on main. Code: `worldsmith/core/src/director.rs`; hooks in menu.rs (section "Director", ids 720..739),
+lib.rs (`director::tick` in the worker loop, `director::devcmd_file` before `bodyscale::devcmd`, release on unload),
+actions.rs (`run_on`, `stop_on`, `names`), people.rs (`spawn_at`, `key_of`).
+
+## Menu (F8 > Director)
+- Catalog rows (props, buildings, vehicles, people) + "Place catalog picks in the scene" toggle: when on, a catalog pick is placed in the scene.
+- Spawn person (People pick; Left/Right = outfit variant), Spawn prop (props.txt; Left/Right), Spawn the last spawned vehicle model.
+- Selected (Left/Right = prev/next), Select nearest to the camera.
+- Move mode: menu closed, arrows / D-pad = X/Y, PgUp/PgDn or RT/LT = height, Q/E or LB/RB = yaw; hold repeats. Step: 1 cm/1°, 10 cm/15°, 1 m/15°.
+- Snap to ground, Frozen, Collision, Delete selected.
+- Action / Scene / Pose (Left/Right picks, Enter plays on the selected person), Stop.
+- Free camera (toggles' free camera), Save / Load (director-quick.txt), Clear.
+
+## devcmd (dev builds; lines in devcmd.txt)
+```
+dir spawn ped <name|hexkey> [variant]   dir spawn prop <name|hash>   dir spawn veh <name|hash>
+dir list   dir select <n>|next|prev|near
+dir move dx dy dz   dir to x y z   dir rot deg [pitch|roll]   dir step 0|1|2
+dir ground   dir freeze [on|off]   dir collision on|off   dir delete
+dir act <name>   dir scene <name>   dir pose <name>   dir stop
+dir cam   dir moving on|off   dir save <name>   dir load <name>   dir clear
+```
+Results go to the log as `devcmd: dir ... -> ...`. Non-`dir` lines in the same file still run in order through bodyscale::devcmd.
+
+Suggested test: `dir spawn ped <a ped-models.tsv name>`, `dir spawn prop prop_chair_01a` (any names.txt name),
+`dir list`, `dir select 1`, `dir move 0.5 0 0`, `dir rot 45`, `dir ground`, `dir freeze on`, `dir act <act list name>`,
+`dir pose <moves POSES name>`, `dir save t1`, `dir clear`, `dir load t1`, `dir clear`.
+
+## Attach and group (branch director2, commit cf2d854, worktree worldsmith-director2; not run in game)
+Menu rows (after Delete selected; ids 740..745): Attach selected to (Left/Right: previous selection / nearest placed / you; Enter attaches),
+Attach bone (Left/Right: root, SKEL_Head, SKEL_R_Hand, SKEL_L_Hand, SKEL_Spine3, SKEL_Pelvis, SKEL_R_Foot, SKEL_L_Foot; Enter attaches),
+Detach selected, Mark selected for the group, Move mode moves the marked group (toggle), Unmark all.
+- Attached item: move mode / `dir move` / `dir rot` change the attach offset and rotation (parent or bone axes) and re-attach;
+  `dir to` and Snap to ground refuse until detached. Attaching unfreezes the item. Deleting a parent detaches its children first.
+  Chains are allowed, loops are refused.
+- Group: marked, not attached items. Group move shifts each; group rot turns each about the centre (mean position) of the group
+  and adds the angle to each yaw. Attached items ride along with their parent.
+- Natives (natives-gta6-merged.json, all "listing"): ATTACH_ENTITY_TO_ENTITY 0x54F86920946442C7 (14 cells: child 2, parent 2, bone index,
+  offset 2, rotation 2, p9=0, soft pinning=0, collision=0, isPed, vertex=2; VI has no rotation-order / fixed-rot cells),
+  DETACH_ENTITY 0x4071352C9B321629 (4: entity 2, dynamic=1, collision), GET_PED_BONE_INDEX 0x41A551CEC0BD72F7 (3: ped 2, bone id),
+  IS_ENTITY_ATTACHED 0x40A63F48119529C5 (2, as esp.rs).
+- Bones: a name is sent to GET_PED_BONE_INDEX as joaat(name) (VI skeletons key bones by joaat, see jiggle/bodyscale). `0x...` sends that
+  id, plain digits send a raw id (try V tags such as 57005 if names fail), `=N` skips the lookup and uses bone index N. Bones by
+  name/id only on people (you or a placed person); props and vehicles attach at the root (or `=N`).
+
+devcmd:
+```
+dir attach <n|prev|near|me> [bone]   dir detach   dir offset x y z [pitch roll yaw]
+dir mark [<n>|all|none]   dir unmark all   dir group   dir group move dx dy dz   dir group rot deg   dir group on|off
+```
+`prev` = item selected before the current one (select the target, then the item, then attach). `dir list` shows `marked` and `attached to #n bone X`.
+
+Check live (in this order):
+1. `dir spawn prop prop_chair_01a`, `dir spawn ped <name>`, `dir select 1`, `dir attach 2 SKEL_R_Hand`: does the chair stick to the hand,
+   and does the log say "IS_ENTITY_ATTACHED says no"? If the bone is not found try `dir attach 2 57005`, then `dir attach 2 =20`.
+2. `dir move 0 0 0.1`, `dir rot 90`: does the offset move in bone space? `dir offset 0 0 0 0 0 0`.
+3. `dir attach me SKEL_Head`, walk around; `dir detach`: does it drop where it was (dynamic) without crashing?
+4. Vehicle on vehicle: `dir attach <veh#>` with a prop; delete the parent (`dir select <veh#>`, `dir delete`): children must detach first.
+5. Group: `dir mark 1`, `dir mark 2`, `dir group rot 90`, `dir group move 1 0 0`; `dir group on`, `dir moving on`, Q/E.
+6. `dir save a1`, `dir clear`, `dir load a1`: attachments come back (log "N attachments"); an old director-*.txt still loads.
+Risks: the 14-cell attach layout is from the table, not yet seen working; GET_PED_BONE_INDEX's id form in VI (joaat vs 16-bit tag)
+is a guess; props from the engine spawner may ignore attach like they ignore rotation; detaching a ped attached to you.
+
+## File format
+`mods\worldsmith\director-<name>.txt`, one item per line:
+`kind hash variant x y z pitch roll yaw frozen collision task name` (task = `act:x`, `scene:x`, `pose:x` or `-`).
+director2 adds lines after the items: `attach <item#> <parent item#|me> <bone|-> ox oy oz pitch roll yaw` (item numbers count the
+item lines from 1). Files without attach lines load as before; older builds count attach lines as failed and load the items.
+
+## Limits / untested
+- Not run in game yet. Rotation uses SET_ENTITY_ROTATION; props from the engine spawner may ignore natives (move falls back to spawn::teleport's direct placement, rotation has no fallback).
+- Prop delete: spawn::release, then SET_ENTITY_AS_MISSION_ENTITY + DELETE_ENTITY. Watch for crashes here first.
+- Scenes cast the people nearest to you (scene.rs has no "this ped" cast): stand by the selected person.
+- Story characters respect people.rs' cap of 5; a scene holds at most 64 items.
+- The translation test fails on the moves.rs section strings (Workout, Poses (custom), Group (custom) and descriptions) in ru/tr/zh-CN; Director's strings are translated.
+
+## Menyoo XML (branch director3, worktree worldsmith-director3; not run in game)
+Code: `core/src/director_xml.rs` (XML reader / writer, schema, model resolution; no dependency, no game calls) and
+`director.rs` (`export_xml`, `import_xml`, `import_recs`, `catalog`; spawning shares `place_all` with `dir load`).
+Menu rows after Load scene (ids 746 Export, 747 Import; Director ids are now 720..747): "Export as Menyoo XML (director-quick.xml)",
+"Import Menyoo XML (director-quick.xml)". devcmd: `dir export <name>`, `dir import <name>`.
+
+Files: `mods\worldsmith\director-<name>.xml`. Import also takes a Menyoo file dropped in as `mods\worldsmith\<name>.xml`
+(name: letters, digits, `-`, `_`, up to 40; a trailing `.xml` in the command is ignored).
+
+Format written (Menyoo SpoonerPlacements, ISO-8859-1 header, non-ASCII as `&#N;`): `<ClearDatabase>false`, `<ReferenceCoords>` (centre of
+the items), then per item `<Placement>`: `ModelHash` (`0x` + the Director's model hash: GTA VI 64-bit, not a V joaat), `Type`
+(1 ped, 2 vehicle, 3 object), `Dynamic` / `FrozenPos`, `HashName` (the item name), `InitialHandle` (1..n), `PositionRotation`
+(world X Y Z, Pitch Roll Yaw degrees), `Attachment isAttached="true|false"` with `AttachedTo` (parent's InitialHandle or `PLAYER`),
+`BoneIndex` (bone index from GET_PED_BONE_INDEX at export, `=N` as is, 0 root/unknown), offset X Y Z / Pitch Roll Yaw, and the
+worldsmith extension `<BoneName>` (the Director's bone text, e.g. SKEL_R_Hand; Menyoo ignores it). Not written: collision, actions /
+scenes / poses, outfit variant (use `dir save` for those).
+
+Import mapping:
+- Type 1/2/3 -> person / vehicle / prop; other types, placements without model and without PositionRotation count as bad.
+- Model: HashName looked up (any case) in the kind's catalog (people: ped-models.tsv; props: names.txt, names2.txt, props.txt;
+  vehicles: vehicles.txt); else ModelHash (`0x` hex, decimal, signed decimal, or 8+ bare hex digits) as a game hash in the catalog;
+  else ModelHash as joaat (actions::joaat, lower-cased) of a catalog name, which is how GTA V Menyoo files name models; else a 64-bit
+  ModelHash is tried as is (the spawn says if the build has it); anything else is skipped and logged
+  (`director: import #n ... unknown model, skipped`). Unloadable models fail in the spawn path and are logged like `dir load`.
+- Position / rotation absolute (like dir load: spawn, then teleport + SET_ENTITY_ROTATION); FrozenPos -> freeze; Dynamic ignored.
+- Attachment: by InitialHandle (or PLAYER); bone = BoneName if present, else `=BoneIndex` (Menyoo's index), 0 = root. An attachment
+  to a skipped or missing parent is logged and the item stays free. Attaching unfreezes (as before).
+- `<ClearDatabase>true` clears the scene first; otherwise the import adds to the scene.
+Limits: files up to 16 MB, 200k elements, depth 64; first 500 placements read (rest counted, logged); the scene still holds at most
+64 items, so placements past that are counted as failed. Ignored: IPLs, interiors, weather, markers, task sequences, ped / vehicle
+properties, opacity, health, proofs.
+
+Tests (cargo test, static): hand-written Menyoo sample (ped, prop attached to the ped's bone index, vehicle by decimal joaat, a bad
+placement, comment, CDATA), tolerant parser (entities, stray / unclosed tags, depth cap, Latin-1), hash forms, catalog resolution by
+name / game hash / joaat, write -> read round trip, 500 cap, import mapping (handles, PLAYER, skipped parent, BoneName vs index).
+
+Check live:
+1. Build a scene with a prop, a person, a vehicle, one prop attached to the person (`dir attach 2 SKEL_R_Hand`), one frozen;
+   `dir export x1`; open `mods\worldsmith\director-x1.xml`: 3+ Placements, BoneIndex non-zero for the hand (0 = the bone lookup failed).
+2. `dir clear`, `dir import x1`: log `imported N items, 1 attachments`; positions, yaw / pitch / roll and frozen as before; the prop on the hand.
+3. Menu: Export / Import rows (director-quick.xml) do the same.
+4. A GTA V Menyoo map (copy to `mods\worldsmith\<name>.xml`, `dir import <name>`): expect most models skipped (V names / joaats rarely
+   exist in VI); check the log lists them and nothing crashes; models with VI names should place.
+5. A file with ClearDatabase true clears first; a broken / non-Menyoo XML gives an error and places nothing.
+Risks: a V Menyoo file's BoneIndex is a V skeleton index (likely wrong on VI people); export's BoneIndex lookup uses the same
+GET_PED_BONE_INDEX guess as attach; Menyoo itself (GTA V) cannot spawn VI 64-bit hashes, so exported files are for worldsmith / sharing.

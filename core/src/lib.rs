@@ -22,6 +22,7 @@ mod car;
 mod character;
 mod combat;
 mod director;
+mod director_xml;
 mod esp;
 mod game;
 mod garage;
