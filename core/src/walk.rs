@@ -158,6 +158,26 @@ pub fn step(g: &Game, i: usize, fwd: bool) -> String {
     label(i)
 }
 
+/// Reset everything / unload: you and the selected person walk the game's way again.
+pub fn reset() {
+    let mine = MINE.swap(GAME, Ordering::Relaxed);
+    THEIRS.store(GAME, Ordering::Relaxed);
+    let other = OTHER.lock().unwrap().take();
+    if mine == GAME && other.is_none() {
+        return;
+    }
+    crate::scriptthread::call(move || {
+        if mine != GAME
+            && let Some(r) = native(PLAYER_PED_ID, &[])
+        {
+            apply_once([r[0], r[1]], GAME);
+        }
+        if let Some((h, _)) = other.filter(|o| exists(o.0)) {
+            apply_once(h, GAME);
+        }
+    });
+}
+
 /// Script-thread frame.
 pub fn frame() {
     let mine = MINE.load(Ordering::Relaxed);

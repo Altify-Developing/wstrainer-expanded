@@ -107,6 +107,12 @@ pub fn frame() {
     native(SET_CAM_FOV, &[cam, u64::from(FOVS[k].to_bits())]);
 }
 
+/// Reset everything: game FOV (the next frame releases the camera), shake back on.
+pub fn reset() {
+    K.store(0, Ordering::Relaxed);
+    NO_SHAKE.store(false, Ordering::Relaxed);
+}
+
 /// Unload: give the game its camera back.
 pub fn shutdown() {
     K.store(0, Ordering::Relaxed);

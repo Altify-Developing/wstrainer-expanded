@@ -185,6 +185,7 @@ pub fn reset_all(g: &Game) -> String {
     crate::bodyscale::reset_all();
     crate::height::reset_all();
     crate::combat::reset_all();
+    crate::worldx::reset_all();
     esp::MODE.store(0, Ordering::Relaxed);
     esp::RANGE.store(1, Ordering::Relaxed);
     save();

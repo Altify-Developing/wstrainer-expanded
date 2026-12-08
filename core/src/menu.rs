@@ -367,7 +367,9 @@ fn chain(k: usize) -> Vec<usize> {
 }
 
 fn item_row(i: usize) -> Row {
-    if i >= SUB { Row::Section(i - SUB) } else { Row::Action(i) }
+    // Only SUB..SUB + SECTIONS.len() are sections; the module ids above (actions 2000, moves 2700,
+    // height 2900, robbery 3200, events 3400, combat 3600, extras 4000..4400) are actions.
+    if (SUB..SUB + SECTIONS.len()).contains(&i) { Row::Section(i - SUB) } else { Row::Action(i) }
 }
 
 const VAR_GROUPS: [&str; 4] = ["Designed looks", "Logos & decals", "Paint liveries", "Props & extras"];
@@ -2891,5 +2893,23 @@ mod tests {
             std::fs::write(&path, &out).unwrap();
             println!("{} written ({} strings): commit it", path.display(), keys.len());
         }
+    }
+}
+#[cfg(test)]
+mod item_rows {
+    /// Module ids at or above SUB must stay actions: only SUB..SUB + SECTIONS.len() open a section.
+    #[test]
+    fn every_listed_row_has_a_label() {
+        let m = super::MENU.lock().unwrap();
+        for s in super::SECTIONS.iter() {
+            for &i in s.2 {
+                let r = super::item_row(i);
+                if let super::Row::Section(k) = r {
+                    assert!(k < super::SECTIONS.len(), "{i}");
+                }
+                let _ = super::row_label(&m, &r);
+            }
+        }
+        assert!(matches!(super::item_row(crate::combat::AIMBOT), super::Row::Action(_)));
     }
 }

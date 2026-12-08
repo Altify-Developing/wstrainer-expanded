@@ -48,7 +48,7 @@ const SET_ENTITY_VELOCITY: u64 = 0x9169_2E90_E366_4484;
 const SET_ENTITY_HEALTH: u64 = 0x7420_54EA_53D8_9812;
 const APPLY_FORCE_TO_ENTITY: u64 = 0xCCC0_F63B_0EA1_70A2;
 const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xF7D1_A791_23E6_3D77;
-const DELETE_ENTITY: u64 = 0xAE3C_BE5B_F394_C9C9; // as director.rs
+const DELETE_ENTITY: u64 = 0x42E6_5B68_B32C_7387; // ENTITY::DELETE_ENTITY, 1 cell (natives-gta6-merged.json)
 const DELETE_PED: u64 = 0x066C_9A3A_33F1_0EBF; // as people.rs
 const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
 const IS_ENTITY_A_PED: u64 = 0xD225_B15A_307E_896E;
@@ -267,6 +267,17 @@ pub fn reset_all() {
     FOV_I.store(2, Ordering::Relaxed);
     SMOOTH_I.store(1, Ordering::Relaxed);
     STATE.lock().unwrap().held = None;
+}
+
+/// Unload: the frame no longer runs, so put the damage modifier back now.
+pub fn shutdown() {
+    if std::mem::take(&mut STATE.lock().unwrap().boosted) {
+        crate::scriptthread::call(|| {
+            if let Some(me) = native(PLAYER_PED_ID, &[]) {
+                native(SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER, &[me[0], me[1], f(1.0)]);
+            }
+        });
+    }
 }
 
 // ---------- worker tick ----------
@@ -493,7 +504,8 @@ pub fn frame() {
             let from = [cam[0] + dir[0] * 2.0, cam[1] + dir[1] * 2.0, cam[2] + dir[2] * 2.0];
             let to = [cam[0] + dir[0] * 500.0, cam[1] + dir[1] * 500.0, cam[2] + dir[2] * 500.0];
             let (a, b) = (v3(from), v3(to));
-            native(SHOOT_SINGLE_BULLET_BETWEEN_COORDS, &[a[0], a[1], b[0], b[1], 40, 1, w, me[0], me[1], 0, f(-1.0), 0]);
+            // from, to, damage, accuracy, weapon, owner ped, audible, invisible, speed (12 cells)
+            native(SHOOT_SINGLE_BULLET_BETWEEN_COORDS, &[a[0], a[1], b[0], b[1], 40, 1, w, me[0], me[1], 1, 0, f(-1.0)]);
         }
     }
 

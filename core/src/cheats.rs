@@ -147,6 +147,18 @@ pub fn help(i: usize) -> &'static str {
     }
 }
 
+/// Reset everything / unload: sober again.
+pub fn reset() {
+    if DRUNK.swap(false, Ordering::Relaxed) {
+        crate::scriptthread::call(|| {
+            if let Some(p) = native(PLAYER_PED_ID, &[]) {
+                native(RESET_PED_DRUNKNESS, &[p[0], p[1]]);
+                native(SET_PED_IS_DRUNK, &[p[0], p[1], 0]);
+            }
+        });
+    }
+}
+
 pub fn activate(g: &Game, i: usize) -> String {
     match get(i) {
         Cheat::Run(a) => crate::menu::run_action(g, a),

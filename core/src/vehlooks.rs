@@ -63,7 +63,7 @@ pub fn step(g: &Game, i: usize, fwd: bool) -> String {
     }
     let n = items.len();
     let cur = AT[k].load(Ordering::Relaxed).min(n);
-    let next = if fwd { cur % n + 1 } else { (cur + n - 2) % n + 1 };
+    let next = if fwd { cur % n + 1 } else if cur <= 1 { n } else { cur - 1 };
     AT[k].store(next, Ordering::Relaxed);
     let ok = crate::spawn::install_item(g, v, items[next - 1]);
     crate::log!("vehlooks: {} {next}/{n} item {:#x} on {v:#x}: {ok}", name(k), items[next - 1]);

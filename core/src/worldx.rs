@@ -151,6 +151,40 @@ pub fn tick(g: &Game) {
     });
 }
 
+/// Menu > Reset everything: wind and distant lights back to the game's (undone by the next tick),
+/// HUD box off, FOV and shake back, walk styles and the drunk cheat cleared.
+pub fn reset_all() {
+    WIND_K.store(0, Ordering::Relaxed);
+    if DIR_K.swap(0, Ordering::Relaxed) != 0 {
+        UNDO.fetch_or(1, Ordering::Relaxed);
+    }
+    if DARK.swap(false, Ordering::Relaxed) {
+        UNDO.fetch_or(2, Ordering::Relaxed);
+    }
+    NEXT.store(0, Ordering::Relaxed);
+    crate::hud::off();
+    crate::camerafov::reset();
+    crate::walk::reset();
+    crate::cheats::reset();
+}
+
+/// Unload (worker stopped, script thread still open): reset and undo now, not on a later tick.
+pub fn shutdown() {
+    reset_all();
+    let undo = UNDO.swap(0, Ordering::Relaxed);
+    if undo != 0 {
+        crate::scriptthread::call(move || {
+            if undo & 1 != 0 {
+                native(CLEAR_WIND_DIRECTION, &[]);
+            }
+            if undo & 2 != 0 {
+                native(DISABLE_LODLIGHTS, &[0]);
+                native(DISABLE_VEHICLE_DISTANTLIGHTS, &[0]);
+            }
+        });
+    }
+}
+
 /// Script-thread frame: the per-frame parts (camera FOV and shake, walk styles).
 pub fn frame() {
     crate::camerafov::frame();

@@ -46,6 +46,10 @@ pub fn activate(i: usize) -> String {
     label(i)
 }
 
+pub fn off() {
+    ON.store(false, Ordering::Relaxed);
+}
+
 /// Worker tick: sample position and the frame counter.
 pub fn tick(g: &Game) {
     if !on() {
