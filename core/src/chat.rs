@@ -49,11 +49,11 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 72] = [
+const COMMANDS: [&str; 73] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey",
     // dev verbs (bodyscale::run_line, director, moves, ...)
-    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears",
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate",
 ];
 
 const HELP: [&str; 7] = [
@@ -62,7 +62,7 @@ const HELP: [&str; 7] = [
     "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
     "/size <part> <k>, /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
     "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
-    "/flip auto, /loadout save|load <n>, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /gears [list|set <i> <r>|preset close|long|stock]",
+    "/flip auto, /loadout save|load <n>, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /gears [list|set <i> <r>|preset close|long|stock], /plate [text]",
     "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
 ];
 
@@ -592,6 +592,7 @@ fn run(g: &Game, line: &str) -> String {
         ("bring", _) => bring_or_goto(g, true),
         ("goto", _) => bring_or_goto(g, false),
         ("chatkey", _) => set_key(rest),
+        ("plate", _) => crate::vehlooks::plate_cmd(g, rest),
         ("gears", [] | ["list"]) => crate::bodyscale::run_line(g, "handling gears"),
         ("gears", _) => crate::bodyscale::run_line(g, &format!("handling gears {rest}")),
         ("loadout", ["save", n]) => n.parse::<usize>().map_or("usage: /loadout save|load <n>".into(), |n| crate::trainerx::save_loadout(n.saturating_sub(1))),
