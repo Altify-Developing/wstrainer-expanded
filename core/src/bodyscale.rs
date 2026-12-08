@@ -110,11 +110,11 @@ const NONE: Part = part(&[], &[], EVEN, 1.0, 0.6, [0.0; 3], 10.0, None);
 /// Bone numbers are Lucia's (other leads share the rig). Root space: x left, -y forward, z up.
 const BONES: [Part; N] = [
     // breast L (0xb9f605fe, bone 495) / R (0x9588b38e, 502); their sibling helpers 498 / 505
-    part(&[0xB9F6_05FE, 0x9588_B38E], &[0xD162_4A07, 0xEC1E_6328], BREAST, 1.0, 0.6, [GROW_UP_M, 0.0, 0.0], 2.5, None),
+    part(&[0xB9F6_05FE, 0x9588_B38E], &[0xD162_4A07, 0xEC1E_6328], BREAST, 1.0, 0.6, [GROW_UP_M, 0.0, 0.0], -1.5, None),
     NONE,
     // MH_L_Butt (77) and its mirror 83; soft: RB_L_Hip 36 / 72 and outer hip helpers 78 / 84.
     // Local x points down, y forward, z sideways: the centre moves down and back.
-    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB], BUTT, 0.7, 0.5, [0.014, -0.009, 0.0], 1.5, None),
+    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB], BUTT, 0.85, 0.5, [0.014, -0.009, 0.0], -0.8, None),
     // thigh twist helpers at mid thigh: L 33, 35 / R 69, 71 (the roll bones at the hip barely skin)
     part(&[0x15D3_296B, 0x84AF_C49B, 0x953F_F967, 0xA716_77D5], &[], EVEN, 1.0, 0.6, [0.0; 3], 1.5, Some([0.03, 0.013, -0.417])),
     // calf muscle helpers behind the shin: L 25, 26 / R 61, 62 (22 / 58 carry the foot: stumps)
@@ -802,7 +802,7 @@ fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, m: &[f32; 
             sp.v = [0.0; 3];
         } else if dt > 0.0005 {
             let k = 90.0 / size;
-            let c = 2.0 * 0.3 * k.sqrt();
+            let c = 2.0 * 0.5 * k.sqrt();
             for _ in 0..4 {
                 let h = dt.min(0.1) / 4.0;
                 for i in 0..3 {
@@ -812,7 +812,7 @@ fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, m: &[f32; 
                 }
             }
         }
-        let amp = 0.02 * size.sqrt();
+        let amp = (0.015 * size.sqrt()).min(0.03);
         let off: [f32; 3] = std::array::from_fn(|i| (sp.p[i] - w[i]).clamp(-amp, amp));
         let e = [0, 4, 8].map(|o| off[0] * m[o] + off[1] * m[o + 1] + off[2] * m[o + 2]);
         let o = to_parent(e);
@@ -895,7 +895,14 @@ fn later(l: String) {
 /// Per axis factors for a bone: soft neighbours take SOFT_SHARE of the change, then each local
 /// axis takes the factor to its shape exponent.
 /// Slider value to effective growth: as is up to the part's cap, then diminishing.
+/// Soft parts (cap below 0) taper smoothly from the start: 1 + a * ln(1 + (f - 1) / a), slope 1
+/// at 1x, so 1x to 10x is one continuous curve (chest a = 1.5: 3x -> 2.3, 5x -> 2.95; butt
+/// a = 0.8: 3x -> 1.9, 5x -> 2.43).
 fn knee(f: f32, cap: f32) -> f32 {
+    if cap < 0.0 {
+        let a = -cap;
+        return if f <= 1.0 { f } else { 1.0 + a * (1.0 + (f - 1.0) / a).ln() };
+    }
     if f <= cap { f } else { cap * (f / cap).powf(0.35) }
 }
 
