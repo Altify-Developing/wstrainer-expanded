@@ -25,6 +25,12 @@ const SET_BLOCKING_OF_NON_TEMPORARY_EVENTS: u64 = 0x9268_240B_6075_56B2;
 const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
 const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;
 const IS_PED_HUMAN: u64 = 0x566D_8862_467F_F9E2;
+/// The vehicle the scripts pass for a vehicle role (hauntedfreeway func_009D8E): the one the ped is
+/// using (rva 0x4BF5050), else the last one it used (rva 0x4BCB520).
+const GET_VEHICLE_PED_IS_USING: u64 = 0xE5D1_5782_9F6B_52FE;
+const GET_LAST_VEHICLE_PED_WAS_USING: u64 = 0x1BAF_6545_A8D3_4CFD;
+/// How far (m) from the first actor a vehicle may be to take a vehicle role.
+const VEHICLE_RANGE: f32 = 20.0;
 
 /// AnimScene method handlers (RVA in game_scarlett_master.exe 1.0.2.1, first 8 bytes for a check).
 /// Script slot -> method hash -> name (openrage names-methods.tsv).
@@ -58,7 +64,13 @@ enum Role {
     /// Customer: male or female role by IS_PED_MALE of whoever plays it.
     Customer,
     Fixed(u32),
+    /// A further role the first actor also takes (no extra person). Listed after the other roles.
+    Also(u32),
+    /// A vehicle, not a person: the one the first actor is using, else the last one it used, else the
+    /// nearest to it (within VEHICLE_RANGE). Listed after the people roles.
+    Vehicle(u32),
 }
+
 
 pub struct Def {
     pub name: &'static str,
@@ -70,14 +82,58 @@ pub struct Def {
     /// SetString key, then its value for a male and for a female customer (or first actor).
     strings: &'static [(u32, [u32; 2])],
     bools: &'static [(u32, u64)],
-    /// Role index whose actor gives the origin (position and heading), as the scripts do.
+    /// Role index whose actor (or vehicle) gives the origin (position and heading), as the scripts do.
     origin: usize,
 }
 
 const CF: u64 = 0x808_0000;
+
+/// The paired respawn scenes (the switch in 0x08D17348 func_37EB0A and story000 func_1679A3 /
+/// func_2BDC1D): ground, ground_lie_down, wall_lean_beer, bench, railing, wall_lean, car, stand,
+/// car_lean, stand_hug, stand_lean_shoulder. All set the player and the partner as Jason / Lucia by
+/// sex and SetString 0x4BAE1903 (func_37EDED) the same way.
+pub const PAIRED: [u32; 11] = [0x3616_ACCB, 0x61A3_3391, 0x6F83_6F5B, 0xEB51_FEA7, 0x2D30_548B, 0x3196_DB56, 0xC2CE_ECCE, 0xD448_6189, 0xDB7D_0728, 0xA03F_A52A, 0xB321_B165];
+/// Respawn point kinds (the record's +0xBC): rsp_sit_bench, rsp_lean_car.
+pub const RSP_SIT_BENCH: u32 = 0xD764_A948;
+pub const RSP_LEAN_CAR: u32 = 0xD467_6F9C;
+
+pub const fn is_paired(scene: u32) -> bool {
+    let mut i = 0;
+    while i < PAIRED.len() {
+        if PAIRED[i] == scene {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// CREATE_ANIM_SCENE flags a respawn scene gets (story000 0x0E8E47D1 func_0CEFE8): `scene` is the
+/// respawn record's +0xB8 (the scene), `kind` its +0xBC (the point kind; 0 = none of the two below).
+/// 32 always; 64 unless the point is a bench (kind rsp_sit_bench or one of the four rsp_sit_bench
+/// scenes) or a car lean; 1024 only for a car lean (kind rsp_lean_car, rsp_leancar 0x86D62180, the
+/// paired car 0xC2CEECCE or car_lean 0xDB7D0728).
+pub const fn respawn_flags(scene: u32, kind: u32) -> u64 {
+    let lean_car = kind == RSP_LEAN_CAR || matches!(scene, 0x86D6_2180 | 0xC2CE_ECCE | 0xDB7D_0728);
+    let bench = kind == RSP_SIT_BENCH || matches!(scene, 0xBAEE_DAB0 | 0xE76A_98C3 | 0x096D_9DAB | 0x4176_6395);
+    let mut f = 32;
+    if !bench && !lean_car {
+        f |= 64;
+    }
+    if lean_car {
+        f |= 1024;
+    }
+    f
+}
+/// A paired respawn played away from a respawn point: no point kind.
+const fn rsp(scene: u32) -> u64 {
+    respawn_flags(scene, 0)
+}
+/// SetString 0x4BAE1903 ("s_trigger") at create for the paired respawns on a plain vehicle (func_37EDED).
+const RSP_TRIGGER: (u32, [u32; 2]) = (0x4BAE_1903, [0xB853_4739, 0xB676_DE89]);
 use Role::*;
 /// Every role, SetString/SetBool and create flag below is what the scripts pass (see SCENES.md).
-pub const LIST: [Def; 53] = [
+pub const LIST: [Def; 70] = [
     // Strip club: private dance; customer = player, dancer 0xD5D73112 (set when the dancer arrives).
     Def { name: "private", label: "Scene: private dance", scene: [0x4369_A9E0; 2], flags: 0, roles: &[Customer, Fixed(PRIVATE_DANCER)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0)], origin: 1 },
     Def { name: "private2", label: "Scene: private dance (two customers)", scene: [0xB26A_9C1C; 2], flags: 0, roles: &[Customer, Customer, Fixed(PRIVATE_DANCER), Fixed(PRIVATE_DANCER2)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0), (0xEA3E_8444, 1)], origin: 2 },
@@ -154,7 +210,78 @@ pub const LIST: [Def; 53] = [
     // func_016FBE: "ped" + player whose role SetString 0xC3809C09 names; bed object not passed).
     Def { name: "bedped", label: "Scene: lying in bed", scene: [0x9879_E24F; 2], flags: 516, roles: &[Fixed(0x26F6_2A24)], strings: &[], bools: &[], origin: 0 },
     Def { name: "bedroom", label: "Scene: bedroom (two)", scene: [0xB425_74A3; 2], flags: 16, roles: &[Customer, Fixed(0x34D9_0761)], strings: &[(0xC380_9C09, [CUSTOMER_M, CUSTOMER_F])], bools: &[], origin: 0 },
+    // ho_par_dtowk breakfast kiss (0x7A1DF6CC func_01A82C case 5): 0x257E5BAC = player (set for every
+    // scene there after the switch), partner 0x2FE5AF54 (joins by a task on load); coffee_cup prop left out.
+    Def { name: "kiss", label: "Scene: breakfast kiss", scene: [0xB23C_F6D1; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(CUSTOMER_F)], strings: &[], bools: &[], origin: 0 },
+    // Paired respawns (story000 0x0E8E47D1 around line 499900): player and partner each Jason/Lucia
+    // role by sex, SetString 0x4BAE1903 by the player's sex, flags func_0CEFE8 (respawn_flags: 0x60
+    // here; scenes2 had 0x460, but 1024 is only for the car leans). The exit ("action") string the
+    // respawn sets on input is not set, so they hold until Stop.
+    Def { name: "standhug", label: "Scene: standing hug", scene: [0xA03F_A52A; 2], flags: rsp(0xA03F_A52A), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    Def { name: "liedown", label: "Scene: lying down together", scene: [0x61A3_3391; 2], flags: rsp(0x61A3_3391), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    Def { name: "wallbeer", label: "Scene: wall lean with a beer", scene: [0x6F83_6F5B; 2], flags: rsp(0x6F83_6F5B), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    // ie_haufw road crawl (0xCDC14107 func_009D8E case 1): "ghost" 0xA5030132 only.
+    Def { name: "roadcrawl", label: "Scene: crawling on the road", scene: [0x7722_8279; 2], flags: 0, roles: &[Fixed(0xA503_0132)], strings: &[], bools: &[], origin: 0 },
+    // css_misst ig16 crawl (0x68F2E830 func_00667E): the player in Jason, Lucia and 0x6F0783F5 roles,
+    // SetString 0xC3809C09 = the role by model.
+    Def { name: "misstcrawl", label: "Scene: crawling (strand)", scene: [0xD68F_71D6; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Also(CUSTOMER_F), Also(0x6F07_83F5)], strings: &[(0xC380_9C09, [CUSTOMER_M, CUSTOMER_F])], bools: &[], origin: 0 },
+    // ie_haufw car crawl (0xCDC14107 func_009D8E case 2, created by func_0144C2 with flags 0): "ghost"
+    // 0xA5030132, "Car" 0x69697274 = the player's vehicle (using, else last), the player as Jason or
+    // Lucia by model; Method_51(vehicle) puts the origin on the car. You first, then the ghost.
+    Def { name: "carcrawl", label: "Scene: crawling on a car", scene: [0x1E1C_BF24; 2], flags: 0, roles: &[Customer, Fixed(0xA503_0132), Vehicle(0x6969_7274)], strings: &[], bools: &[], origin: 2 },
+    // mny_party ig15 vent crawl 01/02 (moneypartyhard 0xCF4876EA func_055EFD(.., 1, 2, 0, 0): flags 0;
+    // roles func_047DFB: "player" 0x6F0783F5 = Lucia; SetString 0x5166BFFE before Start, no origin set).
+    Def { name: "ventcrawl", label: "Scene: crawling in a vent 1", scene: [0xB1E2_6739; 2], flags: 0, roles: &[Fixed(0x6F07_83F5)], strings: &[(0x5166_BFFE, [0xE6C6_CF47; 2])], bools: &[], origin: 0 },
+    Def { name: "ventcrawl2", label: "Scene: crawling in a vent 2", scene: [0x02E0_090F; 2], flags: 0, roles: &[Fixed(0x6F07_83F5)], strings: &[(0x5166_BFFE, [0x5621_5F16; 2])], bools: &[], origin: 0 },
+    // Paired respawn car lean (story000 func_2BDA40 / 0x08D17348 func_37ECB5): player and partner by
+    // sex, "vehicle" 0xDD245B9C = the respawn car, SetString 0x4BAE1903 by the player's sex, flags
+    // func_0CEFE8 = 32 | 1024 for this scene. The script places the car itself; origin = the car here.
+    Def { name: "carlean", label: "Scene: leaning on a car together", scene: [0xDB7D_0728; 2], flags: rsp(0xDB7D_0728), roles: &[Customer, Customer, Vehicle(0xDD24_5B9C)], strings: &[RSP_TRIGGER], bools: &[], origin: 2 },
+    // com_kbos_plndate ig22 trans to kneel (0x15AA1361 func_02EA94, flags 32): Jason, Lucia, "plane"
+    // 0x198530F1 (Method_51 on the plane puts the origin there); "coke" prop left out.
+    Def { name: "planekneel", label: "Scene: kneeling (plane)", scene: [0xC01F_ABA9; 2], flags: 32, roles: &[Fixed(CUSTOMER_M), Fixed(CUSTOMER_F), Vehicle(0x1985_30F1)], strings: &[], bools: &[], origin: 2 },
+    // The other paired respawns (scenes4; same code path as standhug: story000 func_2BDA40 makes the
+    // scene, func_0CEFE8 the flags, the role switch ~line 499924 sets player and partner by sex,
+    // func_37EDED the 0x4BAE1903 string). Origin = the respawn point at the first actor here.
+    Def { name: "rspground", label: "Scene: on the ground together", scene: [0x3616_ACCB; 2], flags: rsp(0x3616_ACCB), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    Def { name: "railing", label: "Scene: at a railing together", scene: [0x2D30_548B; 2], flags: rsp(0x2D30_548B), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    Def { name: "walllean", label: "Scene: leaning on a wall together", scene: [0x3196_DB56; 2], flags: rsp(0x3196_DB56), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    Def { name: "standtogether", label: "Scene: standing together", scene: [0xD448_6189; 2], flags: rsp(0xD448_6189), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    Def { name: "shoulderlean", label: "Scene: leaning on a shoulder", scene: [0xB321_B165; 2], flags: rsp(0xB321_B165), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    // Paired car respawn: "vehicle" 0xDD245B9C and the default 0x4BAE1903 string are what
+    // func_37ECB5 / func_37EDED give a vehicle without the SUV or sport class tags (func_04235A);
+    // for those the game uses "suv" 0xB9835CC6 / "sport" 0x18C3233D and other strings, not done here.
+    Def { name: "carrespawn", label: "Scene: by a car together", scene: [0xC2CE_ECCE; 2], flags: rsp(0xC2CE_ECCE), roles: &[Customer, Customer, Vehicle(0xDD24_5B9C)], strings: &[RSP_TRIGGER], bools: &[], origin: 2 },
 ];
+
+/// Scene labels that are menu strings in translations/ (the paired respawns; menu::tests::en_toml).
+pub fn tr_labels() -> impl Iterator<Item = &'static str> {
+    LIST.iter().filter(|d| is_paired(d.scene[0])).map(|d| d.label)
+}
+
+/// People a scene needs (roles other than the first actor's extra ones and vehicles).
+fn actors(d: &Def) -> usize {
+    d.roles.iter().filter(|r| !matches!(r, Also(_) | Vehicle(_))).count()
+}
+
+fn vehicle_role(d: &Def) -> Option<u32> {
+    d.roles.iter().find_map(|r| if let Vehicle(h) = *r { Some(h) } else { None })
+}
+
+/// Vehicle for a vehicle role, on the game thread: the one `p` is using, else the last one it used
+/// (both as hauntedfreeway does for the player), if within VEHICLE_RANGE of `p`; else the nearest of `near`.
+fn vehicle_for(p: [u64; 2], near: &[[u64; 2]]) -> Option<[u64; 2]> {
+    let at = native(GET_ENTITY_COORDS, &[p[0], p[1], 1]).map(|r| st::to_v3(&r))?;
+    let dist = |v: [u64; 2]| native(GET_ENTITY_COORDS, &[v[0], v[1], 1]).map(|r| st::to_v3(&r)).map_or(f32::MAX, |q| (q[0] - at[0]).hypot(q[1] - at[1]));
+    let usable = |v: [u64; 2]| v[0] != 0 && yes(DOES_ENTITY_EXIST, &v);
+    if let Some(v) = native(GET_VEHICLE_PED_IS_USING, &[p[0], p[1], 0]).map(|r| [r[0], r[1]]).filter(|&v| usable(v)) {
+        return Some(v);
+    }
+    if let Some(v) = native(GET_LAST_VEHICLE_PED_WAS_USING, &p).map(|r| [r[0], r[1]]).filter(|&v| usable(v) && dist(v) < VEHICLE_RANGE) {
+        return Some(v);
+    }
+    near.iter().copied().filter(|&v| usable(v)).map(|v| (dist(v), v)).filter(|x| x.0 < VEHICLE_RANGE).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
+}
 
 /// Who plays the roles.
 #[derive(Clone, Copy, PartialEq)]
@@ -262,9 +389,11 @@ fn order_cast(me: [u64; 2], spawned: &[(f32, [u64; 2])], ambient: &[[u64; 2]], v
 }
 
 /// Role index -> actor. `You`: the player takes `player_role`; every other role (and every role
-/// for the other modes) goes to the candidates in order. Roles nobody fills are left out.
+/// for the other modes) goes to the candidates in order. Roles nobody fills are left out. Only the
+/// people roles (the first `actors(d)`) are cast; Also roles go to the first actor and the vehicle
+/// role to a vehicle, in `play`.
 fn assign(d: &Def, cast: Cast, me: [u64; 2], cands: &[[u64; 2]]) -> Vec<Vec<(usize, [u64; 2])>> {
-    if d.roles.len() == 1 {
+    if actors(d) == 1 {
         // One-role scene: you, the nearest one, or one scene each for the two nearest.
         let n = if cast == Cast::TwoNearest { 2 } else { 1 };
         return match cast {
@@ -274,7 +403,7 @@ fn assign(d: &Def, cast: Cast, me: [u64; 2], cands: &[[u64; 2]]) -> Vec<Vec<(usi
     }
     let mine = (cast == Cast::You).then(|| player_role(d));
     let mut it = cands.iter().copied();
-    let grp: Vec<(usize, [u64; 2])> = (0..d.roles.len())
+    let grp: Vec<(usize, [u64; 2])> = (0..actors(d))
         .filter_map(|k| if Some(k) == mine { Some((k, me)) } else { it.next().map(|p| (k, p)) })
         .collect();
     if grp.is_empty() { Vec::new() } else { vec![grp] }
@@ -333,18 +462,30 @@ fn go_to(g: &Game, at: [f32; 3]) -> Result<(), String> {
 }
 
 pub fn play(g: &Game, i: usize, cast: Cast) -> String {
+    play_flags(g, i, cast, None)
+}
+
+/// `play` with the CREATE_ANIM_SCENE flags replaced (devcmd `flags=`), to try other flags live.
+pub fn play_flags(g: &Game, i: usize, cast: Cast, over: Option<u64>) -> String {
     let d = &LIST[i];
+    let flags = over.unwrap_or(d.flags);
     if !ok(g.base) {
         return "scenes: game build differs (method handlers not where expected)".into();
     }
     let need = match cast {
-        Cast::You => d.roles.len().saturating_sub(1),
-        Cast::Nearest => d.roles.len(),
-        Cast::TwoNearest => d.roles.len().max(2),
+        Cast::You => actors(d).saturating_sub(1),
+        Cast::Nearest => actors(d),
+        Cast::TwoNearest => actors(d).max(2),
     };
     let authored = spot(d.name).is_some_and(|s| s.authored);
     let (base, near) = (g.base, nearest(g, need));
     let spawned = crate::people::spawned();
+    // Vehicles around you for a vehicle role (the first actor is you or one of the people near you).
+    let pos = crate::game::player_ped(g).ok().and_then(crate::game::world_position);
+    let cars: Vec<u64> = match (vehicle_role(d), pos) {
+        (Some(_), Some(p)) => crate::spawn::vehicles_near(g, [p[0], p[1]], VEHICLE_RANGE + 15.0),
+        _ => Vec::new(),
+    };
     let started = st::call(move || {
         let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;
         let here = native(GET_ENTITY_COORDS, &[me[0], me[1], 1]).map(|r| st::to_v3(&r))?;
@@ -361,15 +502,24 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
             return Some(Err("nobody near enough".to_string()));
         }
         let from_spawned = groups.iter().flatten().filter(|x| mine.iter().any(|m| m.1 == x.1)).count();
+        let cars: Vec<[u64; 2]> = cars.into_iter().map(|v| st::handle_of(base, v)).collect();
         let mut ids = Vec::new();
         for grp in groups {
+            // The vehicle role (hauntedfreeway car crawl, the car respawns): found before anything is made.
+            let car = match vehicle_role(d) {
+                Some(_) => match vehicle_for(grp[0].1, &cars) {
+                    Some(v) => Some(v),
+                    None => return Some(Err(format!("{}: no vehicle within {VEHICLE_RANGE:.0} m", d.label))),
+                },
+                None => None,
+            };
             // Variant by the customer's sex, or by the first actor's when there is no customer role.
             let who = d.roles.iter().position(|r| *r == Customer).and_then(|k| grp.iter().find(|x| x.0 == k)).or(grp.first()).map(|x| x.1);
             let male = who.is_none_or(|p| yes(IS_PED_MALE, &p));
             let hash = d.scene[usize::from(!male)];
             // The club script's order (SCENES.md "Call order"): create, SetOrigin, SetEntity per
             // role, SetString / SetBool, Load, poll IsLoaded, Start.
-            let r = native(CREATE_ANIM_SCENE, &[u64::from(hash), d.flags, 0, 0, 1])?;
+            let r = native(CREATE_ANIM_SCENE, &[u64::from(hash), flags, 0, 0, 1])?;
             if r[0] == 0 {
                 return Some(Err(format!("{}: the game made no scene {hash:#x}", d.label)));
             }
@@ -378,8 +528,12 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
                 return Some(Err(format!("{}: scene object without an id", d.label)));
             }
             if !authored {
-                // Where the dancer / robot stands, facing as they face (rotation order 2).
-                let o = grp.iter().find(|x| x.0 == d.origin).unwrap_or(&grp[0]).1;
+                // Where the dancer / robot (or the scene's vehicle) stands, facing as they face
+                // (rotation order 2); the first actor if that role is not cast.
+                let o = match (d.roles.get(d.origin), car) {
+                    (Some(Vehicle(_)), Some(v)) => v,
+                    _ => grp.iter().find(|x| x.0 == d.origin).unwrap_or(&grp[0]).1,
+                };
                 let at = native(GET_ENTITY_COORDS, &[o[0], o[1], 1])?;
                 let rot = native(GET_ENTITY_ROTATION, &[o[0], o[1], 2])?;
                 method(&SET_ORIGIN, id, &[at[0], at[1], rot[0], rot[1], 2]);
@@ -387,13 +541,27 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
             for &(k, p) in &grp {
                 let role = match d.roles[k] {
                     Customer => if yes(IS_PED_MALE, &p) { CUSTOMER_M } else { CUSTOMER_F },
-                    Fixed(h) => h,
+                    Fixed(h) | Also(h) | Vehicle(h) => h,
                 };
                 if p != me {
                     native(SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &[p[0], p[1], 1]);
                 }
-                native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]);
+                // Someone sitting in the scene's car keeps their seat (clearing tasks would pull them out).
+                let seated = car.is_some_and(|v| native(GET_VEHICLE_PED_IS_USING, &[p[0], p[1], 0]).is_some_and(|r| [r[0], r[1]] == v));
+                if !seated {
+                    native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]);
+                }
                 method(&SET_ENTITY, id, &[u64::from(role), p[0], p[1], 0]);
+            }
+            // Extra roles of the first actor (strand crawl), then the vehicle.
+            let first = grp[0].1;
+            for r in d.roles {
+                if let Also(h) = *r {
+                    method(&SET_ENTITY, id, &[u64::from(h), first[0], first[1], 0]);
+                }
+            }
+            if let (Some(h), Some(v)) = (vehicle_role(d), car) {
+                method(&SET_ENTITY, id, &[u64::from(h), v[0], v[1], 0]);
             }
             for &(k, v) in d.strings {
                 method(&SET_STRING, id, &[u64::from(k), u64::from(v[usize::from(!male)]), 0]);
@@ -450,7 +618,8 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
     });
     LIVE.lock().unwrap().extend(ids);
     let who = format!("{n} people, {from_spawned} spawned");
-    if loaded { format!("{}: {who}", d.label) } else { format!("{}: started before it reported loaded ({who})", d.label) }
+    let tag = if over.is_some() { format!(" (flags {flags:#x})") } else { String::new() };
+    if loaded { format!("{}{tag}: {who}", d.label) } else { format!("{}{tag}: started before it reported loaded ({who})", d.label) }
 }
 
 pub fn stop() -> String {
@@ -485,7 +654,30 @@ pub fn running() -> usize {
     l.len()
 }
 
-/// devcmd: `scene <name> [you|near|two] [at club]`, `scene stop`, `scene list`, `scene where <name>`.
+/// devcmd `flags=<n>` (decimal or 0x hex): the CREATE_ANIM_SCENE flags to use instead of the table's.
+fn parse_flags(s: &str) -> Option<u64> {
+    let v = s.strip_prefix("flags=")?;
+    match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+        Some(h) => u64::from_str_radix(h, 16).ok(),
+        None => v.parse().ok(),
+    }
+}
+
+/// Splits the devcmd words after the scene name into who plays it and a flags override.
+fn parse_opts(rest: &[&str]) -> Result<(Option<Cast>, Option<u64>), String> {
+    let (mut cast, mut flags) = (None, None);
+    for w in rest {
+        if w.starts_with("flags=") {
+            flags = Some(parse_flags(w).ok_or_else(|| format!("flags=<number>, not {w}"))?);
+        } else {
+            cast = Some(Cast::parse(w).ok_or_else(|| format!("roles: you | near | two [flags=0x..] [at club], not {w}"))?);
+        }
+    }
+    Ok((cast, flags))
+}
+
+/// devcmd: `scene <name> [you|near|two] [flags=0x60] [at club]`, `scene stop`, `scene list`,
+/// `scene where <name>`, `scene flags <name>`.
 /// `at club` (or `club`) first moves you, and the peds you spawned within 20 m, to the scene's spot.
 pub fn run_by_name(g: &Game, args: &[&str]) -> String {
     let (args, club) = split_club(args);
@@ -493,18 +685,20 @@ pub fn run_by_name(g: &Game, args: &[&str]) -> String {
         ["stop"] => stop(),
         ["list"] | [] => LIST.iter().map(|d| d.name).collect::<Vec<_>>().join(" "),
         ["status"] => format!("{} scenes running", running()),
+        ["flags", n] => match LIST.iter().find(|d| d.name == *n) {
+            Some(d) => format!("{}: flags {:#x}", d.name, d.flags),
+            None => format!("no scene {n} (scene list)"),
+        },
         ["where", n] => match spot(n) {
             Some(s) => format!("{n}: {:.2}, {:.2}, {:.2}{}", s.at[0], s.at[1], s.at[2], if s.authored { " (placed by the game)" } else { "" }),
             None => format!("{n}: no known spot (plays where its first actor stands)"),
         },
         [n, rest @ ..] => {
-            let cast = match rest.first() {
-                Some(c) => match Cast::parse(c) {
-                    Some(c) => c,
-                    None => return format!("roles: you | near | two [at club], not {c}"),
-                },
-                None => *CAST.lock().unwrap(),
+            let (cast, over) = match parse_opts(rest) {
+                Ok(x) => x,
+                Err(e) => return e,
             };
+            let cast = cast.unwrap_or_else(|| *CAST.lock().unwrap());
             let Some(i) = LIST.iter().position(|d| d.name == *n) else { return format!("no scene {n} (scene list)") };
             if club {
                 let Some(s) = spot(n) else { return format!("{n}: not a club scene (scene where {n})") };
@@ -512,7 +706,7 @@ pub fn run_by_name(g: &Game, args: &[&str]) -> String {
                     return e;
                 }
             }
-            play(g, i, cast)
+            play_flags(g, i, cast, over)
         }
     }
 }
@@ -567,5 +761,94 @@ mod tests {
         for d in &LIST {
             assert!(d.origin < d.roles.len() && player_role(d) < d.roles.len(), "{}", d.name);
         }
+    }
+
+    #[test]
+    fn table_is_consistent() {
+        for d in &LIST {
+            assert!(LIST.iter().filter(|e| e.name == d.name).count() == 1, "{} twice", d.name);
+            // People roles first: play() pairs people with d.roles by index.
+            let people = actors(d);
+            assert!(people >= 1, "{}", d.name);
+            assert!(d.roles[..people].iter().all(|r| matches!(r, Customer | Fixed(_))), "{}: people roles must come first", d.name);
+            assert!(d.roles.iter().filter(|r| matches!(r, Vehicle(_))).count() <= 1, "{}", d.name);
+            assert!(d.origin < d.roles.len() && !matches!(d.roles[d.origin], Also(_)), "{}: origin", d.name);
+        }
+        let car = |n: &str| LIST.iter().find(|d| d.name == n).unwrap();
+        assert_eq!(vehicle_role(car("carcrawl")), Some(0x6969_7274));
+        assert_eq!(actors(car("carcrawl")), 2);
+        assert_eq!(vehicle_role(car("carlean")), Some(0xDD24_5B9C));
+        assert_eq!(car("carlean").flags, 0x420);
+        assert_eq!(vehicle_role(car("ventcrawl")), None);
+        assert_eq!(actors(car("misstcrawl")), 1);
+    }
+
+    /// func_0CEFE8 of story000, case by case.
+    #[test]
+    fn respawn_flags_follow_the_script() {
+        // stand_hug, ground_lie_down, wall_lean_beer and the other non-car paired scenes: 32 | 64.
+        for h in [0xA03F_A52A, 0x61A3_3391, 0x6F83_6F5B, 0x3616_ACCB, 0x2D30_548B, 0x3196_DB56, 0xD448_6189, 0xB321_B165, 0xEB51_FEA7] {
+            assert_eq!(respawn_flags(h, 0), 0x60, "{h:#x}");
+        }
+        // Car leans: 32 | 1024, by scene or by point kind.
+        for h in [0xDB7D_0728, 0xC2CE_ECCE, 0x86D6_2180] {
+            assert_eq!(respawn_flags(h, 0), 0x420, "{h:#x}");
+        }
+        assert_eq!(respawn_flags(0xA03F_A52A, RSP_LEAN_CAR), 0x420);
+        // Benches: 32 only.
+        for h in [0xBAEE_DAB0, 0xE76A_98C3, 0x096D_9DAB, 0x4176_6395] {
+            assert_eq!(respawn_flags(h, 0), 0x20, "{h:#x}");
+        }
+        assert_eq!(respawn_flags(0xEB51_FEA7, RSP_SIT_BENCH), 0x20);
+        // A bench kind with a car scene is still a car lean (1024, no 64).
+        assert_eq!(respawn_flags(0xDB7D_0728, RSP_SIT_BENCH), 0x420);
+        // Names: joaat("rsp_sit_bench") / ("rsp_lean_car").
+        assert_eq!(crate::actions::joaat("rsp_sit_bench"), RSP_SIT_BENCH);
+        assert_eq!(crate::actions::joaat("rsp_lean_car"), RSP_LEAN_CAR);
+    }
+
+    /// Every paired respawn in the table uses the script's flags, both roles by sex, and the s_trigger string.
+    #[test]
+    fn paired_respawns_are_set_up_like_the_script() {
+        let paired: Vec<&Def> = LIST.iter().filter(|d| is_paired(d.scene[0])).collect();
+        assert_eq!(paired.len(), 10, "every paired respawn but the bench (needs its seat locator)");
+        assert!(!LIST.iter().any(|d| d.scene[0] == 0xEB51_FEA7));
+        for d in paired {
+            assert_eq!(d.scene[0], d.scene[1], "{}", d.name);
+            assert_eq!(d.flags, respawn_flags(d.scene[0], 0), "{}", d.name);
+            assert!(d.roles[..2] == [Customer, Customer], "{}", d.name);
+            assert_eq!(d.strings, &[RSP_TRIGGER], "{}", d.name);
+        }
+        let f = |n: &str| LIST.iter().find(|d| d.name == n).unwrap().flags;
+        assert_eq!((f("standhug"), f("liedown"), f("wallbeer"), f("carlean"), f("carrespawn")), (0x60, 0x60, 0x60, 0x420, 0x420));
+        assert_eq!(vehicle_role(LIST.iter().find(|d| d.name == "carrespawn").unwrap()), Some(0xDD24_5B9C));
+        assert_eq!(crate::actions::joaat("vehicle"), 0xDD24_5B9C);
+        assert_eq!(crate::actions::joaat("s_trigger"), 0x4BAE_1903);
+    }
+
+    #[test]
+    fn devcmd_flags_override() {
+        assert_eq!(parse_flags("flags=0x460"), Some(0x460));
+        assert_eq!(parse_flags("flags=0X60"), Some(0x60));
+        assert_eq!(parse_flags("flags=96"), Some(96));
+        assert_eq!(parse_flags("flags="), None);
+        assert_eq!(parse_flags("flags=0xzz"), None);
+        assert_eq!(parse_flags("0x60"), None);
+        assert!(matches!(parse_opts(&["you", "flags=0x460"]), Ok((Some(Cast::You), Some(0x460)))));
+        assert!(matches!(parse_opts(&["flags=0x60", "two"]), Ok((Some(Cast::TwoNearest), Some(0x60)))));
+        assert!(matches!(parse_opts(&[]), Ok((None, None))));
+        assert!(parse_opts(&["flags=x"]).is_err());
+        assert!(parse_opts(&["everyone"]).is_err());
+    }
+
+    /// Vehicle and Also roles are not cast on people; the first actor takes the Also roles in play().
+    #[test]
+    fn people_roles_only_are_cast() {
+        let carcrawl = LIST.iter().find(|d| d.name == "carcrawl").unwrap();
+        assert_eq!(assign(carcrawl, Cast::You, ME, &[[20, 0], [21, 0]]), vec![vec![(0, ME), (1, [20, 0])]]);
+        let misst = LIST.iter().find(|d| d.name == "misstcrawl").unwrap();
+        assert_eq!(assign(misst, Cast::TwoNearest, ME, &[[20, 0], [21, 0]]), vec![vec![(0, [20, 0])], vec![(0, [21, 0])]]);
+        let hug = LIST.iter().find(|d| d.name == "standhug").unwrap();
+        assert_eq!(assign(hug, Cast::You, ME, &[[20, 0]]), vec![vec![(0, ME), (1, [20, 0])]]);
     }
 }

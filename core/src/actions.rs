@@ -299,6 +299,23 @@ const LIST: &[(&str, &str, usize, Kind)] = &[
     ("scene_crawl3", "Scene: crawling ped", 5, Scene(50)),
     ("scene_bedped", "Scene: lying in bed", 5, Scene(51)),
     ("scene_bedroom", "Scene: bedroom (two)", 5, Scene(52)),
+    ("scene_kiss", "Scene: breakfast kiss", 8, Scene(53)),
+    ("scene_standhug", "Scene: standing hug", 8, Scene(54)),
+    ("scene_liedown", "Scene: lying down together", 5, Scene(55)),
+    ("scene_wallbeer", "Scene: wall lean with a beer", 0, Scene(56)),
+    ("scene_roadcrawl", "Scene: crawling on the road", 5, Scene(57)),
+    ("scene_misstcrawl", "Scene: crawling (strand)", 5, Scene(58)),
+    ("scene_carcrawl", "Scene: crawling on a car", 5, Scene(59)),
+    ("scene_ventcrawl", "Scene: crawling in a vent 1", 5, Scene(60)),
+    ("scene_ventcrawl2", "Scene: crawling in a vent 2", 5, Scene(61)),
+    ("scene_carlean", "Scene: leaning on a car together", 0, Scene(62)),
+    ("scene_planekneel", "Scene: kneeling (plane)", 5, Scene(63)),
+    ("scene_rspground", "Scene: on the ground together", 5, Scene(64)),
+    ("scene_railing", "Scene: at a railing together", 4, Scene(65)),
+    ("scene_walllean", "Scene: leaning on a wall together", 4, Scene(66)),
+    ("scene_standtogether", "Scene: standing together", 0, Scene(67)),
+    ("scene_shoulderlean", "Scene: leaning on a shoulder", 4, Scene(68)),
+    ("scene_carrespawn", "Scene: by a car together", 0, Scene(69)),
     // Ground lying clips played directly. "sunbathe" above is a beach-chair scenario: started in place
     // without a chair it never begins, so the ped stays standing. These need no surface or prop.
     // GROUND: snapped to the floor (they floated 0.5-1 m at the capsule height before).
@@ -416,6 +433,22 @@ const GROUPS: [(&str, &[Role]); 26] = [
 mod tests {
     use super::*;
 
+    /// Each scene row plays the scene its devcmd name and label say, and every scene has a row.
+    #[test]
+    fn scene_rows_match_the_scene_table() {
+        let mut seen = vec![false; crate::scene::LIST.len()];
+        for &(name, label, cat, kind) in LIST {
+            assert!(cat < CATEGORIES.len(), "{name}");
+            if let Scene(k) = kind {
+                let d = &crate::scene::LIST[k];
+                assert_eq!(name, format!("scene_{}", d.name));
+                assert_eq!(label, d.label);
+                seen[k] = true;
+            }
+        }
+        assert!(seen.iter().all(|&s| s), "a scene without a menu row");
+    }
+
     #[test]
     fn names_are_unique() {
         for (i, x) in LIST.iter().enumerate() {
@@ -522,6 +555,8 @@ pub fn label(id: usize) -> String {
         STOP => "Stop actions".into(),
         TARGET => format!("Play on: {}", if ALL.load(Ordering::Relaxed) { "all nearby people" } else { "you" }),
         i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SceneCast) => format!("Scenes played by: {}", crate::scene::CAST.lock().unwrap().label()),
+        // Paired respawn scenes have translated labels (scene::tr_labels); tr leaves the rest as they are.
+        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Scene(_)) => crate::lang::tr(LIST[i - FIRST].1).into(),
         i if (FIRST..END).contains(&i) => LIST[i - FIRST].1.into(),
         _ => String::new(),
     }

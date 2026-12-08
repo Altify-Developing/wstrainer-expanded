@@ -2834,6 +2834,7 @@ mod tests {
         v.extend(SECTIONS.iter().flat_map(|s| [s.0, s.1]));
         v.extend(ROOT.iter().copied().filter(|r| !["Jason", "Lucia"].contains(r)));
         v.extend(toggles::NAMES);
+        v.extend(crate::scene::tr_labels());
         v.extend(crate::handling::names());
         v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "D-pad down"]));
         v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS).chain(&crate::bodyscale::PARTS).chain(&crate::bodyscale::WHO));
