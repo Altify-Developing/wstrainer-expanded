@@ -85,9 +85,53 @@ pub struct Def {
 }
 
 const CF: u64 = 0x808_0000;
+
+/// The paired respawn scenes (the switch in 0x08D17348 func_37EB0A and story000 func_1679A3 /
+/// func_2BDC1D): ground, ground_lie_down, wall_lean_beer, bench, railing, wall_lean, car, stand,
+/// car_lean, stand_hug, stand_lean_shoulder. All set the player and the partner as Jason / Lucia by
+/// sex and SetString 0x4BAE1903 (func_37EDED) the same way.
+pub const PAIRED: [u32; 11] = [0x3616_ACCB, 0x61A3_3391, 0x6F83_6F5B, 0xEB51_FEA7, 0x2D30_548B, 0x3196_DB56, 0xC2CE_ECCE, 0xD448_6189, 0xDB7D_0728, 0xA03F_A52A, 0xB321_B165];
+/// Respawn point kinds (the record's +0xBC): rsp_sit_bench, rsp_lean_car.
+pub const RSP_SIT_BENCH: u32 = 0xD764_A948;
+pub const RSP_LEAN_CAR: u32 = 0xD467_6F9C;
+
+pub const fn is_paired(scene: u32) -> bool {
+    let mut i = 0;
+    while i < PAIRED.len() {
+        if PAIRED[i] == scene {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// CREATE_ANIM_SCENE flags a respawn scene gets (story000 0x0E8E47D1 func_0CEFE8): `scene` is the
+/// respawn record's +0xB8 (the scene), `kind` its +0xBC (the point kind; 0 = none of the two below).
+/// 32 always; 64 unless the point is a bench (kind rsp_sit_bench or one of the four rsp_sit_bench
+/// scenes) or a car lean; 1024 only for a car lean (kind rsp_lean_car, rsp_leancar 0x86D62180, the
+/// paired car 0xC2CEECCE or car_lean 0xDB7D0728).
+pub const fn respawn_flags(scene: u32, kind: u32) -> u64 {
+    let lean_car = kind == RSP_LEAN_CAR || matches!(scene, 0x86D6_2180 | 0xC2CE_ECCE | 0xDB7D_0728);
+    let bench = kind == RSP_SIT_BENCH || matches!(scene, 0xBAEE_DAB0 | 0xE76A_98C3 | 0x096D_9DAB | 0x4176_6395);
+    let mut f = 32;
+    if !bench && !lean_car {
+        f |= 64;
+    }
+    if lean_car {
+        f |= 1024;
+    }
+    f
+}
+/// A paired respawn played away from a respawn point: no point kind.
+const fn rsp(scene: u32) -> u64 {
+    respawn_flags(scene, 0)
+}
+/// SetString 0x4BAE1903 ("s_trigger") at create for the paired respawns on a plain vehicle (func_37EDED).
+const RSP_TRIGGER: (u32, [u32; 2]) = (0x4BAE_1903, [0xB853_4739, 0xB676_DE89]);
 use Role::*;
 /// Every role, SetString/SetBool and create flag below is what the scripts pass (see SCENES.md).
-pub const LIST: [Def; 64] = [
+pub const LIST: [Def; 70] = [
     // Strip club: private dance; customer = player, dancer 0xD5D73112 (set when the dancer arrives).
     Def { name: "private", label: "Scene: private dance", scene: [0x4369_A9E0; 2], flags: 0, roles: &[Customer, Fixed(PRIVATE_DANCER)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0)], origin: 1 },
     Def { name: "private2", label: "Scene: private dance (two customers)", scene: [0xB26A_9C1C; 2], flags: 0, roles: &[Customer, Customer, Fixed(PRIVATE_DANCER), Fixed(PRIVATE_DANCER2)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0), (0xEA3E_8444, 1)], origin: 2 },
@@ -168,11 +212,12 @@ pub const LIST: [Def; 64] = [
     // scene there after the switch), partner 0x2FE5AF54 (joins by a task on load); coffee_cup prop left out.
     Def { name: "kiss", label: "Scene: breakfast kiss", scene: [0xB23C_F6D1; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(CUSTOMER_F)], strings: &[], bools: &[], origin: 0 },
     // Paired respawns (story000 0x0E8E47D1 around line 499900): player and partner each Jason/Lucia
-    // role by sex, SetString 0x4BAE1903 by the player's sex, flags 32|64|1024. The exit ("action")
-    // string the respawn sets on input is not set, so they hold until Stop.
-    Def { name: "standhug", label: "Scene: standing hug", scene: [0xA03F_A52A; 2], flags: 0x460, roles: &[Customer, Customer], strings: &[(0x4BAE_1903, [0xB853_4739, 0xB676_DE89])], bools: &[], origin: 0 },
-    Def { name: "liedown", label: "Scene: lying down together", scene: [0x61A3_3391; 2], flags: 0x460, roles: &[Customer, Customer], strings: &[(0x4BAE_1903, [0xB853_4739, 0xB676_DE89])], bools: &[], origin: 0 },
-    Def { name: "wallbeer", label: "Scene: wall lean with a beer", scene: [0x6F83_6F5B; 2], flags: 0x460, roles: &[Customer, Customer], strings: &[(0x4BAE_1903, [0xB853_4739, 0xB676_DE89])], bools: &[], origin: 0 },
+    // role by sex, SetString 0x4BAE1903 by the player's sex, flags func_0CEFE8 (respawn_flags: 0x60
+    // here; scenes2 had 0x460, but 1024 is only for the car leans). The exit ("action") string the
+    // respawn sets on input is not set, so they hold until Stop.
+    Def { name: "standhug", label: "Scene: standing hug", scene: [0xA03F_A52A; 2], flags: rsp(0xA03F_A52A), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    Def { name: "liedown", label: "Scene: lying down together", scene: [0x61A3_3391; 2], flags: rsp(0x61A3_3391), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    Def { name: "wallbeer", label: "Scene: wall lean with a beer", scene: [0x6F83_6F5B; 2], flags: rsp(0x6F83_6F5B), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
     // ie_haufw road crawl (0xCDC14107 func_009D8E case 1): "ghost" 0xA5030132 only.
     Def { name: "roadcrawl", label: "Scene: crawling on the road", scene: [0x7722_8279; 2], flags: 0, roles: &[Fixed(0xA503_0132)], strings: &[], bools: &[], origin: 0 },
     // css_misst ig16 crawl (0x68F2E830 func_00667E): the player in Jason, Lucia and 0x6F0783F5 roles,
@@ -189,11 +234,28 @@ pub const LIST: [Def; 64] = [
     // Paired respawn car lean (story000 func_2BDA40 / 0x08D17348 func_37ECB5): player and partner by
     // sex, "vehicle" 0xDD245B9C = the respawn car, SetString 0x4BAE1903 by the player's sex, flags
     // func_0CEFE8 = 32 | 1024 for this scene. The script places the car itself; origin = the car here.
-    Def { name: "carlean", label: "Scene: leaning on a car together", scene: [0xDB7D_0728; 2], flags: 0x420, roles: &[Customer, Customer, Vehicle(0xDD24_5B9C)], strings: &[(0x4BAE_1903, [0xB853_4739, 0xB676_DE89])], bools: &[], origin: 2 },
+    Def { name: "carlean", label: "Scene: leaning on a car together", scene: [0xDB7D_0728; 2], flags: rsp(0xDB7D_0728), roles: &[Customer, Customer, Vehicle(0xDD24_5B9C)], strings: &[RSP_TRIGGER], bools: &[], origin: 2 },
     // com_kbos_plndate ig22 trans to kneel (0x15AA1361 func_02EA94, flags 32): Jason, Lucia, "plane"
     // 0x198530F1 (Method_51 on the plane puts the origin there); "coke" prop left out.
     Def { name: "planekneel", label: "Scene: kneeling (plane)", scene: [0xC01F_ABA9; 2], flags: 32, roles: &[Fixed(CUSTOMER_M), Fixed(CUSTOMER_F), Vehicle(0x1985_30F1)], strings: &[], bools: &[], origin: 2 },
+    // The other paired respawns (scenes4; same code path as standhug: story000 func_2BDA40 makes the
+    // scene, func_0CEFE8 the flags, the role switch ~line 499924 sets player and partner by sex,
+    // func_37EDED the 0x4BAE1903 string). Origin = the respawn point at the first actor here.
+    Def { name: "rspground", label: "Scene: on the ground together", scene: [0x3616_ACCB; 2], flags: rsp(0x3616_ACCB), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    Def { name: "railing", label: "Scene: at a railing together", scene: [0x2D30_548B; 2], flags: rsp(0x2D30_548B), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    Def { name: "walllean", label: "Scene: leaning on a wall together", scene: [0x3196_DB56; 2], flags: rsp(0x3196_DB56), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    Def { name: "standtogether", label: "Scene: standing together", scene: [0xD448_6189; 2], flags: rsp(0xD448_6189), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    Def { name: "shoulderlean", label: "Scene: leaning on a shoulder", scene: [0xB321_B165; 2], flags: rsp(0xB321_B165), roles: &[Customer, Customer], strings: &[RSP_TRIGGER], bools: &[], origin: 0 },
+    // Paired car respawn: "vehicle" 0xDD245B9C and the default 0x4BAE1903 string are what
+    // func_37ECB5 / func_37EDED give a vehicle without the SUV or sport class tags (func_04235A);
+    // for those the game uses "suv" 0xB9835CC6 / "sport" 0x18C3233D and other strings, not done here.
+    Def { name: "carrespawn", label: "Scene: by a car together", scene: [0xC2CE_ECCE; 2], flags: rsp(0xC2CE_ECCE), roles: &[Customer, Customer, Vehicle(0xDD24_5B9C)], strings: &[RSP_TRIGGER], bools: &[], origin: 2 },
 ];
+
+/// Scene labels that are menu strings in translations/ (the paired respawns; menu::tests::en_toml).
+pub fn tr_labels() -> impl Iterator<Item = &'static str> {
+    LIST.iter().filter(|d| is_paired(d.scene[0])).map(|d| d.label)
+}
 
 /// People a scene needs (roles other than the first actor's extra ones and vehicles).
 fn actors(d: &Def) -> usize {
@@ -302,7 +364,13 @@ fn nearest(g: &Game, n: usize) -> Vec<u64> {
 }
 
 pub fn play(g: &Game, i: usize, cast: Cast) -> String {
+    play_flags(g, i, cast, None)
+}
+
+/// `play` with the CREATE_ANIM_SCENE flags replaced (devcmd `flags=`), to try other flags live.
+pub fn play_flags(g: &Game, i: usize, cast: Cast, over: Option<u64>) -> String {
     let d = &LIST[i];
+    let flags = over.unwrap_or(d.flags);
     if !ok(g.base) {
         return "scenes: game build differs (method handlers not where expected)".into();
     }
@@ -354,7 +422,7 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
             let who = d.roles.iter().position(|r| *r == Customer).and_then(|k| grp.get(k)).or(grp.first()).copied();
             let male = who.is_none_or(|p| yes(IS_PED_MALE, &p));
             let hash = d.scene[usize::from(!male)];
-            let r = native(CREATE_ANIM_SCENE, &[u64::from(hash), d.flags, 0, 0, 1])?;
+            let r = native(CREATE_ANIM_SCENE, &[u64::from(hash), flags, 0, 0, 1])?;
             if r[0] == 0 {
                 return Some(Err(format!("{}: the game made no scene {hash:#x}", d.label)));
             }
@@ -437,7 +505,8 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
         }
     });
     LIVE.lock().unwrap().extend(ids);
-    if loaded { format!("{}: {n} people", d.label) } else { format!("{}: started before it reported loaded ({n} people)", d.label) }
+    let tag = if over.is_some() { format!(" (flags {flags:#x})") } else { String::new() };
+    if loaded { format!("{}{tag}: {n} people", d.label) } else { format!("{}{tag}: started before it reported loaded ({n} people)", d.label) }
 }
 
 pub fn stop() -> String {
@@ -477,22 +546,46 @@ pub fn running() -> usize {
     l.len()
 }
 
-/// devcmd: `scene <name> [you|near|two]`, `scene stop`, `scene list`.
+/// devcmd `flags=<n>` (decimal or 0x hex): the CREATE_ANIM_SCENE flags to use instead of the table's.
+fn parse_flags(s: &str) -> Option<u64> {
+    let v = s.strip_prefix("flags=")?;
+    match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+        Some(h) => u64::from_str_radix(h, 16).ok(),
+        None => v.parse().ok(),
+    }
+}
+
+/// Splits the devcmd words after the scene name into who plays it and a flags override.
+fn parse_opts(rest: &[&str]) -> Result<(Option<Cast>, Option<u64>), String> {
+    let (mut cast, mut flags) = (None, None);
+    for w in rest {
+        if w.starts_with("flags=") {
+            flags = Some(parse_flags(w).ok_or_else(|| format!("flags=<number>, not {w}"))?);
+        } else {
+            cast = Some(Cast::parse(w).ok_or_else(|| format!("roles: you | near | two, not {w}"))?);
+        }
+    }
+    Ok((cast, flags))
+}
+
+/// devcmd: `scene <name> [you|near|two] [flags=0x60]`, `scene stop`, `scene list`, `scene flags <name>`.
 pub fn run_by_name(g: &Game, args: &[&str]) -> String {
     match args {
         ["stop"] => stop(),
         ["list"] | [] => LIST.iter().map(|d| d.name).collect::<Vec<_>>().join(" "),
         ["status"] => format!("{} scenes running", running()),
+        ["flags", n] => match LIST.iter().find(|d| d.name == *n) {
+            Some(d) => format!("{}: flags {:#x}", d.name, d.flags),
+            None => format!("no scene {n} (scene list)"),
+        },
         [n, rest @ ..] => {
-            let cast = match rest.first() {
-                Some(c) => match Cast::parse(c) {
-                    Some(c) => c,
-                    None => return format!("roles: you | near | two, not {c}"),
-                },
-                None => *CAST.lock().unwrap(),
+            let (cast, over) = match parse_opts(rest) {
+                Ok(x) => x,
+                Err(e) => return e,
             };
+            let cast = cast.unwrap_or_else(|| *CAST.lock().unwrap());
             match LIST.iter().position(|d| d.name == *n) {
-                Some(i) => play(g, i, cast),
+                Some(i) => play_flags(g, i, cast, over),
                 None => format!("no scene {n} (scene list)"),
             }
         }
@@ -521,5 +614,63 @@ mod tests {
         assert_eq!(car("carlean").flags, 0x420);
         assert_eq!(vehicle_role(car("ventcrawl")), None);
         assert_eq!(actors(car("misstcrawl")), 1);
+    }
+
+    /// func_0CEFE8 of story000, case by case.
+    #[test]
+    fn respawn_flags_follow_the_script() {
+        // stand_hug, ground_lie_down, wall_lean_beer and the other non-car paired scenes: 32 | 64.
+        for h in [0xA03F_A52A, 0x61A3_3391, 0x6F83_6F5B, 0x3616_ACCB, 0x2D30_548B, 0x3196_DB56, 0xD448_6189, 0xB321_B165, 0xEB51_FEA7] {
+            assert_eq!(respawn_flags(h, 0), 0x60, "{h:#x}");
+        }
+        // Car leans: 32 | 1024, by scene or by point kind.
+        for h in [0xDB7D_0728, 0xC2CE_ECCE, 0x86D6_2180] {
+            assert_eq!(respawn_flags(h, 0), 0x420, "{h:#x}");
+        }
+        assert_eq!(respawn_flags(0xA03F_A52A, RSP_LEAN_CAR), 0x420);
+        // Benches: 32 only.
+        for h in [0xBAEE_DAB0, 0xE76A_98C3, 0x096D_9DAB, 0x4176_6395] {
+            assert_eq!(respawn_flags(h, 0), 0x20, "{h:#x}");
+        }
+        assert_eq!(respawn_flags(0xEB51_FEA7, RSP_SIT_BENCH), 0x20);
+        // A bench kind with a car scene is still a car lean (1024, no 64).
+        assert_eq!(respawn_flags(0xDB7D_0728, RSP_SIT_BENCH), 0x420);
+        // Names: joaat("rsp_sit_bench") / ("rsp_lean_car").
+        assert_eq!(crate::actions::joaat("rsp_sit_bench"), RSP_SIT_BENCH);
+        assert_eq!(crate::actions::joaat("rsp_lean_car"), RSP_LEAN_CAR);
+    }
+
+    /// Every paired respawn in the table uses the script's flags, both roles by sex, and the s_trigger string.
+    #[test]
+    fn paired_respawns_are_set_up_like_the_script() {
+        let paired: Vec<&Def> = LIST.iter().filter(|d| is_paired(d.scene[0])).collect();
+        assert_eq!(paired.len(), 10, "every paired respawn but the bench (needs its seat locator)");
+        assert!(!LIST.iter().any(|d| d.scene[0] == 0xEB51_FEA7));
+        for d in paired {
+            assert_eq!(d.scene[0], d.scene[1], "{}", d.name);
+            assert_eq!(d.flags, respawn_flags(d.scene[0], 0), "{}", d.name);
+            assert!(d.roles[..2] == [Customer, Customer], "{}", d.name);
+            assert_eq!(d.strings, &[RSP_TRIGGER], "{}", d.name);
+        }
+        let f = |n: &str| LIST.iter().find(|d| d.name == n).unwrap().flags;
+        assert_eq!((f("standhug"), f("liedown"), f("wallbeer"), f("carlean"), f("carrespawn")), (0x60, 0x60, 0x60, 0x420, 0x420));
+        assert_eq!(vehicle_role(LIST.iter().find(|d| d.name == "carrespawn").unwrap()), Some(0xDD24_5B9C));
+        assert_eq!(crate::actions::joaat("vehicle"), 0xDD24_5B9C);
+        assert_eq!(crate::actions::joaat("s_trigger"), 0x4BAE_1903);
+    }
+
+    #[test]
+    fn devcmd_flags_override() {
+        assert_eq!(parse_flags("flags=0x460"), Some(0x460));
+        assert_eq!(parse_flags("flags=0X60"), Some(0x60));
+        assert_eq!(parse_flags("flags=96"), Some(96));
+        assert_eq!(parse_flags("flags="), None);
+        assert_eq!(parse_flags("flags=0xzz"), None);
+        assert_eq!(parse_flags("0x60"), None);
+        assert!(matches!(parse_opts(&["you", "flags=0x460"]), Ok((Some(Cast::You), Some(0x460)))));
+        assert!(matches!(parse_opts(&["flags=0x60", "two"]), Ok((Some(Cast::TwoNearest), Some(0x60)))));
+        assert!(matches!(parse_opts(&[]), Ok((None, None))));
+        assert!(parse_opts(&["flags=x"]).is_err());
+        assert!(parse_opts(&["everyone"]).is_err());
     }
 }
