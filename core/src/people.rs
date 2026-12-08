@@ -187,15 +187,85 @@ fn spot(p: [f32; 3], i: usize) -> ([f32; 2], f32) {
     ([p[0] + r * a.cos(), p[1] + r * a.sin()], a.to_degrees() + 90.0)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PedPool {
+    pool: u64,
+    storage: u64,
+    stride: u64,
+    capacity: u32,
+    flags: u64,
+    occupied_mask: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PedSlot {
+    index: u32,
+    pub(crate) address: u64,
+    flag: u32,
+}
+
+impl PedSlot {
+    pub(crate) fn entity_id(self) -> Option<u32> {
+        read(self.address + 0x9c)
+    }
+}
+
+impl PedPool {
+    pub(crate) fn read(g: &Game) -> Self {
+        let ptr = |a: u64| read::<u64>(a).filter(|&v| crate::mem::ptr_ok(v)).unwrap_or(0);
+        let pool = ptr(g.base + g.build.offsets.entity_pools + 3 * 8);
+        Self {
+            pool,
+            storage: ptr(pool),
+            stride: u64::from(read::<u32>(pool + 8).unwrap_or(0)),
+            capacity: read(pool + 0xc).unwrap_or(0),
+            flags: ptr(pool + 0x28),
+            occupied_mask: read(pool + 0x30).unwrap_or(0),
+        }
+    }
+
+    fn slot(self, index: u32) -> Option<PedSlot> {
+        if index >= self.capacity {
+            return None;
+        }
+        Some(PedSlot {
+            index,
+            address: self.storage + u64::from(index) * self.stride,
+            flag: read(self.flags + u64::from(index) * 4)?,
+        })
+    }
+
+    fn occupied(self, slot: PedSlot) -> bool {
+        self.occupied_mask != 0 && slot.flag & self.occupied_mask == self.occupied_mask
+    }
+
+    pub(crate) fn validate_slot(
+        self,
+        scanned_pool: Self,
+        scanned: PedSlot,
+        id: u32,
+    ) -> Option<PedSlot> {
+        if self != scanned_pool {
+            return None;
+        }
+        let live = self.slot(scanned.index)?;
+        (self.occupied(live) && live == scanned && live.entity_id() == Some(id)).then_some(live)
+    }
+
+    pub(crate) fn nearby(self, me: u64, p: [f32; 3], r: f32) -> impl Iterator<Item = PedSlot> {
+        (0..self.capacity.min(4096))
+            .filter_map(move |index| self.slot(index))
+            .filter(move |slot| {
+                self.occupied(*slot)
+                    && slot.address != me
+                    && crate::game::world_position(slot.address)
+                        .is_some_and(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < r)
+            })
+    }
+}
+
 pub(crate) fn peds_near(g: &Game, me: u64, p: [f32; 3], r: f32) -> Vec<u64> {
-    let ptr = |a: u64| read::<u64>(a).filter(|&v| crate::mem::ptr_ok(v)).unwrap_or(0);
-    let pool = ptr(g.base + g.build.offsets.entity_pools + 3 * 8);
-    let (storage, elem, n, flags, occ) = (ptr(pool), u64::from(read::<u32>(pool + 8).unwrap_or(0)), read::<u32>(pool + 0xc).unwrap_or(0), ptr(pool + 0x28), read::<u32>(pool + 0x30).unwrap_or(0));
-    (0..u64::from(n.min(4096)))
-        .filter(|i| read::<u32>(flags + i * 4).unwrap_or(0) & occ == occ && occ != 0)
-        .map(|i| storage + i * elem)
-        .filter(|&e| e != me && crate::game::world_position(e).is_some_and(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < r))
-        .collect()
+    PedPool::read(g).nearby(me, p, r).map(|slot| slot.address).collect()
 }
 
 fn nearby_model(g: &Game, me: u64, p: [f32; 3]) -> Option<u64> {
@@ -1249,6 +1319,28 @@ pub fn saved_activate(g: &Game, k: usize, over: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rejects_vacated_ped_slot_with_retained_id() {
+        let mut entity = [0u32; 0xa0 / size_of::<u32>()];
+        let id = 42;
+        entity[0x9c / size_of::<u32>()] = id;
+        let flag = std::cell::Cell::new(1u32);
+        let pool = super::PedPool {
+            pool: 0,
+            storage: entity.as_ptr() as u64,
+            stride: 0xa0,
+            capacity: 1,
+            flags: flag.as_ptr() as u64,
+            occupied_mask: 1,
+        };
+        let scanned = pool.slot(0).unwrap();
+        assert_eq!(pool.validate_slot(pool, scanned, id), Some(scanned));
+
+        flag.set(0);
+        assert_eq!(pool.slot(0).unwrap().entity_id(), Some(id));
+        assert_eq!(pool.validate_slot(pool, scanned, id), None);
+    }
+
     #[test]
     fn saved_slots_parse() {
         assert_eq!(super::parse_saved("95460bfdb3907738,1a2b"), Some((0x9546_0bfd_b390_7738, 0x1a2b)));

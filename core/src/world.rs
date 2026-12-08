@@ -3,6 +3,7 @@
 use crate::locate::Game;
 use crate::log;
 use crate::mem::{ptr_ok, read};
+use crate::people::PedPool;
 use crate::scriptthread::{PLAYER_PED_ID, native};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -187,8 +188,16 @@ pub fn chaos_tick(g: &Game) {
     }
     let Ok(me) = crate::game::player_ped(g) else { return };
     let Some(p) = crate::game::world_position(me) else { return };
-    let peds = crate::people::peds_near(g, me, p, 60.0);
-    let near: Vec<bool> = peds.iter().map(|&e| crate::game::world_position(e).is_some_and(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < RIOT_RADIUS)).collect();
+    let pool = PedPool::read(g);
+    let peds: Vec<_> = pool
+        .nearby(me, p, 60.0)
+        .filter_map(|slot| Some((slot, slot.entity_id()?)))
+        .collect();
+    let near: Vec<bool> = peds.iter().map(|(slot, _)| {
+        crate::game::world_position(slot.address)
+            .is_some_and(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < RIOT_RADIUS)
+    }).collect();
+    let game = *g;
     let (base, guards) = (g.base, crate::people::guards());
     let (old, made) = (RIOTERS.lock().unwrap().clone(), KILLABLE.lock().unwrap().clone());
     // bounded, and dropped if not started in time: a late run would change peds whose result
@@ -197,10 +206,22 @@ pub fn chaos_tick(g: &Game) {
         let me = native(PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]);
         let (mut rioters, mut killable) = (Vec::new(), Vec::new());
         let mut crowd = Vec::new();
-        for (e, close) in peds.into_iter().zip(near) {
-            let h = crate::scriptthread::handle_of(base, e);
+        for ((slot, scanned_id), close) in peds.into_iter().zip(near) {
+            let Some(live) = PedPool::read(&game).validate_slot(pool, slot, scanned_id) else {
+                continue;
+            };
+            let h = crate::scriptthread::handle_of(base, live.address);
             let yes = |id: u64, rest: &[u64]| native(id, &[&h[..], rest].concat()).is_some_and(|r| r[0] & 0xff != 0);
-            if h[0] == 0 || h == me || guards.contains(&h) || !yes(DOES_ENTITY_EXIST, &[]) || yes(IS_PED_DEAD_OR_DYING, &[1]) || !yes(IS_PED_HUMAN, &[]) || yes(IS_PED_A_PLAYER, &[]) {
+            // The slot can change while the handle is being created.
+            if h[0] == 0
+                || h == me
+                || guards.contains(&h)
+                || PedPool::read(&game).validate_slot(pool, slot, scanned_id).is_none()
+                || !yes(DOES_ENTITY_EXIST, &[])
+                || yes(IS_PED_DEAD_OR_DYING, &[1])
+                || !yes(IS_PED_HUMAN, &[])
+                || yes(IS_PED_A_PLAYER, &[])
+            {
                 continue;
             }
             if die {
