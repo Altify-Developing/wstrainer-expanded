@@ -610,10 +610,29 @@ fn read_only_reason(st: &Status) -> String {
     }
 }
 
+/// Last label drawn per row, shown while a step on the worker holds S.
+static SHOWN: Mutex<[String; 10]> = Mutex::new([const { String::new() }; 10]);
+
+/// Drawn on the menu overlay thread, which also runs the keyboard hook: never wait for S. A step
+/// holds S across commit (a game-thread call of up to 5 s); blocking here froze the overlay and
+/// stalled the low-level keyboard hook for that long. On contention, the row's last label.
 pub fn label(i: usize) -> String {
     let k = i - FIRST;
-    let mut s = S.lock().unwrap();
-    refresh(&mut s, None);
+    let mut s = match S.try_lock() {
+        Ok(s) => s,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return SHOWN.lock().unwrap_or_else(|p| p.into_inner()).get(k).cloned().unwrap_or_default(),
+    };
+    let out = label_locked(&mut s, k);
+    drop(s);
+    if let Some(c) = SHOWN.lock().unwrap_or_else(|p| p.into_inner()).get_mut(k) {
+        c.clone_from(&out);
+    }
+    out
+}
+
+fn label_locked(s: &mut State, k: usize) -> String {
+    refresh(s, None);
     match k {
         0 => return format!("{}: {}  ({}/{})  [{}]", tr("Page"), tr(PAGES[s.page]), s.page + 1, PAGES.len(), tr(status_text(&s.status))),
         8 => return format!("{}: {}", tr("Preset"), tr(PRESETS[s.preset].0)),
