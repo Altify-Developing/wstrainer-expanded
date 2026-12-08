@@ -139,10 +139,10 @@ pub fn parse_coords(text: &str) -> Option<[f32; 3]> {
 
 /// Go to a point with the car you are in (the landmarks' path): 0.5 m above it, car set on its wheels.
 pub fn to_point(g: &Game, p: [f32; 3], what: &str) -> String {
-    let Ok(ped) = crate::game::player_ped(g) else { return "no player".into() };
+    let Ok(ped) = crate::game::player_ped(g) else { return tr("no player").into() };
     let (e, car) = crate::menu::carried(g, ped);
     if !crate::spawn::teleport(g, e, [p[0], p[1], p[2] + 0.5]) {
-        return "teleport failed".into();
+        return tr("teleport failed").into();
     }
     if car {
         crate::scriptthread::entity_cmd(g.base, e, crate::scriptthread::SET_VEHICLE_ON_GROUND_PROPERLY, &[0, 0, 0]);
@@ -192,7 +192,7 @@ pub fn record(g: &Game, i: usize) -> String {
         return String::new();
     }
     let k = i - BASE;
-    let Some(p) = crate::game::player_ped(g).ok().and_then(crate::game::world_position) else { return "no player".into() };
+    let Some(p) = crate::game::player_ped(g).ok().and_then(crate::game::world_position) else { return tr("no player").into() };
     with(|v| {
         v[k] = Some(p);
         save(v);
