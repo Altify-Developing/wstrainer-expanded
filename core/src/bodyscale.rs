@@ -77,6 +77,7 @@ static TARGET: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static MODEL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static FACTOR: [[AtomicU32; N]; 2] = [const { [const { AtomicU32::new(0x3f80_0000) }; N] }; 2];
 static SEEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static ARGS: Mutex<Option<HashMap<u64, [u64; 3]>>> = Mutex::new(None);
 static STORE: Mutex<Option<HashMap<u32, [u8; N]>>> = Mutex::new(None);
 static PEDS: Mutex<[(u64, u64); 2]> = Mutex::new([(0, 0); 2]);
 
@@ -321,21 +322,63 @@ fn partner(g: &Game, me: u64, my_model: u32) -> Option<(u64, u32)> {
     .flatten()
 }
 
-/// The skeleton context the hook has seen that the ped points to (directly or one pointer deep).
+/// The skeleton context that belongs to the ped. Tried in order: the ped points at the context
+/// (or inside it) directly or one pointer deep; the hook's other arguments, the context, or
+/// anything the context points at (two levels) point into the ped object (a skeleton keeps a
+/// pointer to its entity's matrix).
 fn find_ctx(ped: u64, seen: &[u64]) -> Option<u64> {
     if seen.is_empty() || !ptr_ok(ped) {
         return None;
     }
     let words = |b: &[u8]| b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>();
+    let near = |v: u64| seen.iter().copied().find(|&c| v >= c && v < c + 0x200);
+    let in_ped = |v: u64| v >= ped && v < ped + 0x2000;
     let top = words(&read_bytes(ped, 0x2000).or_else(|| read_bytes(ped, 0x1000))?);
-    if let Some(&c) = top.iter().find(|v| seen.contains(v)) {
+    if let Some(c) = top.iter().find_map(|&v| near(v)) {
+        log!("body sizes: link: ped holds the skeleton context");
         return Some(c);
     }
     for &p in top.iter().filter(|&&p| ptr_ok(p) && p != ped) {
         if let Some(b) = read_bytes(p, 0x400)
-            && let Some(&c) = words(&b).iter().find(|v| seen.contains(v))
+            && let Some(c) = words(&b).iter().find_map(|&v| near(v))
         {
+            log!("body sizes: link: ped -> {p:#x} -> skeleton context");
             return Some(c);
+        }
+    }
+    let args = ARGS.lock().unwrap().clone().unwrap_or_default();
+    for &c in seen {
+        if let Some(a) = args.get(&c)
+            && let Some(k) = a.iter().position(|&v| in_ped(v))
+        {
+            log!("body sizes: link: hook argument {} points into the ped", [1, 2, 4][k]);
+            return Some(c);
+        }
+        let Some(b) = read_bytes(c, 0x200) else { continue };
+        let first = words(&b);
+        if first.iter().any(|&v| in_ped(v)) {
+            log!("body sizes: link: skeleton context points into the ped");
+            return Some(c);
+        }
+        let mut level: Vec<u64> = first.into_iter().chain(args.get(&c).copied().unwrap_or_default()).filter(|&v| ptr_ok(v)).collect();
+        for depth in 1..=2 {
+            let mut next = Vec::new();
+            for &p in level.iter().take(96) {
+                let Some(b) = read_bytes(p, 0x100) else { continue };
+                let w = words(&b);
+                if w.iter().any(|&v| in_ped(v)) {
+                    log!("body sizes: link: skeleton context reaches the ped {depth} pointer(s) deep");
+                    return Some(c);
+                }
+                next.extend(w.into_iter().filter(|&v| ptr_ok(v)));
+            }
+            level = next;
+        }
+    }
+    static NOTED: AtomicU64 = AtomicU64::new(0);
+    if NOTED.swap(ped, Ordering::Relaxed) != ped {
+        for &c in seen.iter().take(16) {
+            log!("body sizes: unlinked context {c:#x} args {:x?} head {:x?}", args.get(&c), read::<[u64; 8]>(c));
         }
     }
     None
@@ -394,16 +437,23 @@ pub fn remove() {
 extern "system" fn detour(a: u64, b: u64, ctx: u64, d: u64, e: u64) -> u64 {
     IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     CALLS.fetch_add(1, Ordering::Relaxed);
-    crate::guard("body sizes", || before(ctx));
+    crate::guard("body sizes", || before(ctx, [a, b, d]));
     let original: extern "system" fn(u64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(GATEWAY.load(Ordering::SeqCst) as usize) };
     let r = original(a, b, ctx, d, e);
     IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
     r
 }
 
-fn before(ctx: u64) {
+fn before(ctx: u64, args: [u64; 3]) {
     if !ptr_ok(ctx) {
         return;
+    }
+    if let Ok(mut m) = ARGS.try_lock() {
+        let m = m.get_or_insert_with(HashMap::new);
+        if m.len() > 2048 {
+            m.clear();
+        }
+        m.insert(ctx, args);
     }
     if let Ok(mut s) = SEEN.try_lock()
         && s.len() < 1024
