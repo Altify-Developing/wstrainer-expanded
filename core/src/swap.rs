@@ -354,6 +354,17 @@ pub fn tick(g: &Game) {
 }
 
 fn tick_now(g: &Game) {
+    // once per core start: make sure the player's own body is visible, solid and free (a hidden
+    // lead from a partner swap must never be left behind as the player)
+    static FREED: AtomicBool = AtomicBool::new(false);
+    if !FREED.swap(true, Ordering::Relaxed) && ORIGINAL.lock().unwrap().is_none() {
+        crate::scriptthread::call(|| {
+            if let Some(r) = native(PLAYER_PED_ID, &[]) {
+                hide_lead([r[0], r[1]], false);
+            }
+        });
+        log!("swap: player body made visible and free on start (not an error)");
+    }
     let Some((model, outfit)) = *PARTNER.lock().unwrap() else { return };
     let [jason, lucia] = crate::character::LEADS;
     let id_now = crate::scriptthread::cmd(GET_CURRENT_PLAYER_ID, &[]).map(|r| r[0] as u32);
