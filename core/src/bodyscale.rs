@@ -448,9 +448,11 @@ fn tick_now(g: &Game) {
         return;
     };
     let mut peds = *PEDS.lock().unwrap();
-    if peds[0].0 != me {
+    // the model can change on the same ped (Play as swaps the body in place): read it every tick
+    let m0 = model_of(g, me).unwrap_or(0);
+    if peds[0].0 != me || MODEL[0].load(Ordering::Relaxed) != m0 {
         peds[0] = (me, 0);
-        MODEL[0].store(model_of(g, me).unwrap_or(0), Ordering::Relaxed);
+        MODEL[0].store(m0, Ordering::Relaxed);
     }
     static PARTNER_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     {
