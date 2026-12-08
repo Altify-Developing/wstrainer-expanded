@@ -66,11 +66,17 @@ pub const UNMARK: usize = BASE + 25;
 /// Menyoo SpoonerPlacements XML (director_xml.rs).
 pub const EXPORT: usize = BASE + 26;
 pub const IMPORT: usize = BASE + 27;
-pub const END: usize = BASE + 28;
-/// Menu order: the attach and group rows sit after Delete, the XML rows after Load.
-pub const ITEMS: [usize; 28] = [
-    SPAWN_PERSON, SPAWN_PROP, SPAWN_VEHICLE, CAPTURE, SELECT, NEAREST, MOVE, STEP, GROUND, FREEZE, COLLISION, DELETE,
-    ATTACH, BONE, DETACH, MARK, GROUP, UNMARK, ACT, SCENE, POSE, STOP, CAMERA, SAVE, LOAD, EXPORT, IMPORT, CLEAR,
+/// director4: copy the selected item, lay out the marked group, turn to face, undo.
+pub const DUPLICATE: usize = BASE + 28;
+pub const ARRANGE: usize = BASE + 29;
+pub const FACE: usize = BASE + 30;
+pub const UNDO: usize = BASE + 31;
+pub const END: usize = BASE + 32;
+/// Menu order: Undo after Step, Duplicate after Delete, the attach and group rows (then Arrange
+/// and Face) after that, the XML rows after Load.
+pub const ITEMS: [usize; 32] = [
+    SPAWN_PERSON, SPAWN_PROP, SPAWN_VEHICLE, CAPTURE, SELECT, NEAREST, MOVE, STEP, UNDO, GROUND, FREEZE, COLLISION, DELETE, DUPLICATE,
+    ATTACH, BONE, DETACH, MARK, GROUP, UNMARK, ARRANGE, FACE, ACT, SCENE, POSE, STOP, CAMERA, SAVE, LOAD, EXPORT, IMPORT, CLEAR,
 ];
 /// What "Attach to" attaches the selected item to.
 const TARGETS: [&str; 3] = ["previous selection", "nearest placed", "you"];
@@ -160,6 +166,13 @@ static STEP_AT: AtomicUsize = AtomicUsize::new(1);
 /// (label, metres, degrees)
 const STEPS: [(&str, f32, f32); 3] = [("1 cm / 1\u{b0}", 0.01, 1.0), ("10 cm / 15\u{b0}", 0.10, 15.0), ("1 m / 15\u{b0}", 1.0, 15.0)];
 static PICK: Mutex<(usize, usize, usize, usize)> = Mutex::new((0, 0, 0, 0)); // (variant, prop / act, scene, pose)
+/// Picks of the Arrange (SHAPES) and Face (FACE_TARGETS) rows.
+static SHAPE_AT: AtomicUsize = AtomicUsize::new(0);
+static FACE_AT: AtomicUsize = AtomicUsize::new(0);
+/// Undo steps of moves, turns, snaps, arranges and faces.
+static UNDO_STACK: Mutex<UndoStack> = Mutex::new(UndoStack { v: Vec::new() });
+/// Set by move mode while it applies a key: the steps of one held key (or quick taps) undo as one.
+static BURST: AtomicBool = AtomicBool::new(false);
 
 fn step() -> (f32, f32) {
     let s = STEPS[STEP_AT.load(Ordering::Relaxed) % STEPS.len()];
@@ -429,6 +442,7 @@ fn move_by(g: &Game, d: [f32; 3]) -> String {
         Ok(i) => i,
         Err(e) => return e,
     };
+    remember("move", &[it.ent]);
     if let Some(mut a) = it.att.clone() {
         // attached: the step moves the offset (parent / bone axes)
         for k in 0..3 {
@@ -453,6 +467,7 @@ fn rotate(g: &Game, axis: usize, deg: f32) -> String {
         Ok(i) => i,
         Err(e) => return e,
     };
+    remember("turn", &[it.ent]);
     if let Some(mut a) = it.att.clone() {
         a.rot[axis] = wrap_deg(a.rot[axis] + deg);
         return match attach_ent(g, it.ent, a) {
@@ -490,8 +505,17 @@ fn to_ground(g: &Game) -> String {
     if it.att.is_some() {
         return "attached: detach first".into();
     }
-    let Some(p) = world_position(it.ent) else { return "the selected item is gone".into() };
-    let Some(gz) = crate::spawn::ground_z(g, p[0], p[1], p[2] + 2.0) else { return "no ground below".into() };
+    remember("snap to ground", &[it.ent]);
+    match ground_item(g, &it) {
+        Ok(z) => format!("on the ground at z {z:.2}"),
+        Err(e) => e,
+    }
+}
+
+/// Puts one free item on the ground below it (people stand on it, models sit on their bottom).
+fn ground_item(g: &Game, it: &Item) -> Result<f32, String> {
+    let p = world_position(it.ent).ok_or("the selected item is gone")?;
+    let gz = crate::spawn::ground_z(g, p[0], p[1], p[2] + 2.0).ok_or("no ground below")?;
     let z = match it.kind {
         Kind::Ped => gz + 1.0,
         _ => {
@@ -500,10 +524,10 @@ fn to_ground(g: &Game) -> String {
         }
     };
     if crate::spawn::teleport(g, it.ent, [p[0], p[1], z]) {
-        set_rot(g, &it, it.rot);
-        format!("on the ground at z {z:.2}")
+        set_rot(g, it, it.rot);
+        Ok(z)
     } else {
-        "move failed".into()
+        Err("move failed".into())
     }
 }
 
@@ -575,6 +599,7 @@ fn delete_selected(g: &Game) -> String {
     for kid in &kids {
         detach_item(g, kid);
     }
+    UNDO_STACK.lock().unwrap().forget(it.ent);
     remove(g, &it);
     format!("deleted {}", it.name)
 }
@@ -602,6 +627,7 @@ pub fn delete_ent(g: &Game, ent: u64) -> bool {
 pub fn clear(g: &Game) -> String {
     MOVING.store(false, Ordering::Relaxed);
     let items = std::mem::take(&mut STATE.lock().unwrap().items);
+    UNDO_STACK.lock().unwrap().v.clear();
     let n = items.len();
     for it in &items {
         remove(g, it);
@@ -612,6 +638,7 @@ pub fn clear(g: &Game) -> String {
 /// On unload: hands everything back to the game.
 pub fn release_all() {
     let items = std::mem::take(&mut STATE.lock().unwrap().items);
+    UNDO_STACK.lock().unwrap().v.clear();
     // Items hung on the player would stay stuck to you after unload: let them go first (the
     // script thread is still open here, lib.rs ws_stop).
     let base = ATTACH_BASE.load(Ordering::Relaxed);
@@ -917,6 +944,7 @@ fn group_move(g: &Game, d: [f32; 3]) -> String {
     if items.is_empty() {
         return "no marked free items (dir mark <n>)".into();
     }
+    remember("group move", &items.iter().map(|i| i.ent).collect::<Vec<_>>());
     let moved = items.iter().filter(|it| move_item(g, it, d).is_some()).count();
     format!("moved {moved}/{} by ({:.2}, {:.2}, {:.2})", items.len(), d[0], d[1], d[2])
 }
@@ -925,6 +953,7 @@ fn group_rot(g: &Game, deg: f32) -> String {
     let items = group();
     let at: Vec<[f32; 3]> = items.iter().filter_map(|i| world_position(i.ent)).collect();
     let Some(c) = centre(&at) else { return "no marked free items (dir mark <n>)".into() };
+    remember("group turn", &items.iter().map(|i| i.ent).collect::<Vec<_>>());
     let mut n = 0;
     for it in &items {
         let Some(p) = world_position(it.ent) else { continue };
@@ -940,6 +969,315 @@ fn group_rot(g: &Game, deg: f32) -> String {
 
 fn group_active() -> bool {
     GROUP_MOVE.load(Ordering::Relaxed) && marked_count() > 0
+}
+
+// ---------------------------------------------------------------- director4: undo, duplicate, arrange, face
+
+/// Undo steps kept.
+const UNDO_MAX: usize = 32;
+/// Move mode steps closer together than this (one held key, quick taps) are one undo step.
+const MERGE_WINDOW: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// Where one item was before a change.
+#[derive(Clone, Debug, PartialEq)]
+struct Snap {
+    ent: u64,
+    pos: [f32; 3],
+    rot: [f32; 3],
+    /// The attach offset then (attached items undo their offset, not their world position).
+    att: Option<Attach>,
+}
+
+#[derive(Clone, Debug)]
+struct UndoStep {
+    what: &'static str,
+    snaps: Vec<Snap>,
+    at: std::time::Instant,
+    /// Made by move mode: later move mode steps on the same items may fold into it.
+    burst: bool,
+}
+
+struct UndoStack {
+    v: Vec<UndoStep>,
+}
+
+impl UndoStack {
+    /// Adds a step. A move mode step (`burst`) on the same items, of the same kind, within
+    /// MERGE_WINDOW of the last such step only refreshes that step: undo then goes back to before
+    /// the whole burst. The oldest steps fall off past UNDO_MAX.
+    fn push(&mut self, what: &'static str, snaps: Vec<Snap>, now: std::time::Instant, burst: bool) {
+        if snaps.is_empty() {
+            return;
+        }
+        if burst
+            && let Some(top) = self.v.last_mut()
+            && top.burst
+            && top.what == what
+            && top.snaps.len() == snaps.len()
+            && top.snaps.iter().zip(&snaps).all(|(a, b)| a.ent == b.ent)
+            && now.saturating_duration_since(top.at) < MERGE_WINDOW
+        {
+            top.at = now;
+            return;
+        }
+        self.v.push(UndoStep { what, snaps, at: now, burst });
+        if self.v.len() > UNDO_MAX {
+            self.v.remove(0);
+        }
+    }
+
+    fn pop(&mut self) -> Option<UndoStep> {
+        self.v.pop()
+    }
+
+    /// A deleted item leaves every step (steps left empty go too).
+    fn forget(&mut self, ent: u64) {
+        for u in &mut self.v {
+            u.snaps.retain(|s| s.ent != ent);
+        }
+        self.v.retain(|u| !u.snaps.is_empty());
+    }
+}
+
+/// Records where `ents` are now, before a change to them.
+fn remember(what: &'static str, ents: &[u64]) {
+    let snaps: Vec<Snap> = {
+        let s = STATE.lock().unwrap();
+        ents.iter()
+            .filter_map(|&e| {
+                let it = s.items.iter().find(|i| i.ent == e)?;
+                Some(Snap { ent: e, pos: world_position(e)?, rot: it.rot, att: it.att.clone() })
+            })
+            .collect()
+    };
+    UNDO_STACK.lock().unwrap().push(what, snaps, std::time::Instant::now(), BURST.load(Ordering::Relaxed));
+}
+
+fn undo_count() -> usize {
+    UNDO_STACK.lock().unwrap().v.len()
+}
+
+/// Puts the items of the last step back. Items deleted since, or attached / detached since, are skipped.
+fn undo(g: &Game) -> String {
+    let Some(u) = UNDO_STACK.lock().unwrap().pop() else { return "nothing to undo".into() };
+    let mut n = 0;
+    for s in &u.snaps {
+        let Some(it) = STATE.lock().unwrap().items.iter().find(|i| i.ent == s.ent).cloned() else { continue };
+        if !ent_ok(s.ent) || it.att.is_some() != s.att.is_some() {
+            continue;
+        }
+        let ok = match &s.att {
+            Some(a) => attach_ent(g, s.ent, a.clone()).is_ok(),
+            None => {
+                let ok = crate::spawn::teleport(g, s.ent, s.pos) && set_rot(g, &it, s.rot);
+                update(s.ent, |i| i.rot = s.rot);
+                ok
+            }
+        };
+        n += usize::from(ok);
+    }
+    format!("undid {} ({n}/{} items, {} steps left)", u.what, u.snaps.len(), undo_count())
+}
+
+/// Heading (degrees, the game's: forward = (-sin, cos)) that looks from `from` to `to`; None when
+/// `to` is (nearly) straight above or below.
+fn yaw_to(from: [f32; 3], to: [f32; 3]) -> Option<f32> {
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    (dx * dx + dy * dy > 1e-4).then(|| (-dx).atan2(dy).to_degrees())
+}
+
+/// Offset of copy `k` (1, 2, ...) of an item facing `yaw`: `gap` metres apart to its right.
+fn dup_offset(yaw: f32, k: usize, gap: f32) -> [f32; 3] {
+    let (s, c) = yaw.to_radians().sin_cos();
+    let t = gap * k as f32;
+    [c * t, s * t, 0.0]
+}
+
+/// Most copies one Duplicate makes.
+const MAX_COPIES: usize = 16;
+
+/// `count` copies of the selected item next to it (to its right): same model, outfit, rotation,
+/// frozen, collision and action / pose (a scene is not replayed: it casts by distance).
+fn duplicate(g: &Game, count: usize, gap: Option<f32>) -> String {
+    let it = match selected() {
+        Ok(i) => i,
+        Err(e) => return e,
+    };
+    let Some(p) = world_position(it.ent) else { return "the selected item is gone".into() };
+    let room = MAX_ITEMS.saturating_sub(item_count());
+    let count = count.clamp(1, MAX_COPIES).min(room);
+    if count == 0 {
+        return format!("the scene holds {MAX_ITEMS} items already");
+    }
+    // an attached item is copied free, where it hangs
+    let rot = if it.att.is_some() { [0.0, 0.0, yaw_of(it.ent)] } else { it.rot };
+    let gap = gap.unwrap_or(if it.kind == Kind::Vehicle { 3.5 } else { 1.0 }).clamp(0.1, 50.0);
+    let task = if it.task.starts_with("scene:") { String::new() } else { it.task.clone() };
+    let recs: Vec<Rec> = (1..=count)
+        .map(|k| {
+            let o = dup_offset(rot[2], k, gap);
+            Rec { kind: it.kind, hash: it.hash, variant: it.variant, pos: [p[0] + o[0], p[1] + o[1], p[2] + o[2]], rot, frozen: it.frozen, collision: it.collision, task: task.clone(), name: it.name.clone() }
+        })
+        .collect();
+    let (ok, _, bad) = place_all(g, recs, Vec::new(), 0, "duplicate");
+    format!("{ok} copies of {}{}", it.name, if bad > 0 { format!(", {bad} failed (see log)") } else { String::new() })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    /// Side by side, all facing the heading.
+    Line,
+    /// A ring, everyone facing the middle.
+    Circle,
+    /// A ring, everyone facing out.
+    Out,
+}
+
+const SHAPES: [Shape; 3] = [Shape::Line, Shape::Circle, Shape::Out];
+/// Default gap between neighbours in a line / around a ring, metres.
+const LINE_GAP: f32 = 1.0;
+const RING_GAP: f32 = 1.2;
+
+fn shape_label(s: Shape) -> &'static str {
+    match s {
+        Shape::Line => tr("line"),
+        Shape::Circle => tr("circle facing in"),
+        Shape::Out => tr("circle facing out"),
+    }
+}
+
+/// Radius of a ring of `n` with RING_GAP between neighbours (at least 1.5 m).
+fn ring_radius(n: usize) -> f32 {
+    (n as f32 * RING_GAP / std::f32::consts::TAU).max(1.5)
+}
+
+/// New (position, yaw) for each of `pts` (same order), laid out about their centre. `heading`:
+/// the line runs across it (left to right) and everyone in it faces it; the ring starts in front
+/// of the centre along it. `size`: gap of the line or radius of the ring (None: the default).
+/// Items keep their height, and go to the slot nearest their place along the line / around the
+/// ring, so nobody crosses through another.
+fn layout(shape: Shape, pts: &[[f32; 3]], heading: f32, size: Option<f32>) -> Vec<([f32; 3], f32)> {
+    let Some(c) = centre(pts) else { return Vec::new() };
+    let n = pts.len();
+    let (s, k) = heading.to_radians().sin_cos();
+    let mut out = vec![([0.0f32; 3], 0.0f32); n];
+    let mut order: Vec<usize> = (0..n).collect();
+    match shape {
+        Shape::Line => {
+            let gap = size.unwrap_or(LINE_GAP);
+            let along = |p: &[f32; 3]| (p[0] - c[0]) * k + (p[1] - c[1]) * s;
+            order.sort_by(|&a, &b| along(&pts[a]).total_cmp(&along(&pts[b])));
+            for (slot, &i) in order.iter().enumerate() {
+                let t = (slot as f32 - (n - 1) as f32 / 2.0) * gap;
+                out[i] = ([c[0] + k * t, c[1] + s * t, pts[i][2]], wrap_deg(heading));
+            }
+        }
+        Shape::Circle | Shape::Out => {
+            let r = size.unwrap_or_else(|| ring_radius(n));
+            let around = |p: &[f32; 3]| yaw_to(c, *p).map_or(0.0, |a| (a - heading).rem_euclid(360.0));
+            order.sort_by(|&a, &b| around(&pts[a]).total_cmp(&around(&pts[b])));
+            for (slot, &i) in order.iter().enumerate() {
+                let a = heading + 360.0 * slot as f32 / n as f32;
+                let (sa, ca) = a.to_radians().sin_cos();
+                let yaw = if shape == Shape::Out { a } else { a + 180.0 };
+                out[i] = ([c[0] - sa * r, c[1] + ca * r, pts[i][2]], wrap_deg(yaw));
+            }
+        }
+    }
+    out
+}
+
+/// Lays out the marked free items; `ground` puts each on the ground after.
+fn arrange(g: &Game, shape: Shape, size: Option<f32>, ground: bool) -> String {
+    let items = group();
+    if items.len() < 2 {
+        return "mark 2 or more free items first (dir mark <n>)".into();
+    }
+    let pts: Vec<[f32; 3]> = items.iter().filter_map(|i| world_position(i.ent)).collect();
+    if pts.len() != items.len() {
+        return "a marked item is gone".into();
+    }
+    let size = size.map(|v| v.clamp(0.2, 50.0));
+    // the line faces the way the selected item faces (if it is marked), else the first marked
+    let sel = selected().ok().map(|i| i.ent);
+    let heading = items.iter().find(|i| Some(i.ent) == sel).unwrap_or(&items[0]).rot[2];
+    remember("arrange", &items.iter().map(|i| i.ent).collect::<Vec<_>>());
+    let mut n = 0;
+    for (it, (at, yaw)) in items.iter().zip(layout(shape, &pts, heading, size)) {
+        let mut r = it.rot;
+        r[2] = yaw;
+        let mut ok = crate::spawn::teleport(g, it.ent, at) && set_rot(g, it, r);
+        update(it.ent, |i| i.rot = r);
+        if ok && ground {
+            ok = ground_item(g, &Item { rot: r, ..it.clone() }).is_ok();
+        }
+        n += usize::from(ok);
+    }
+    format!("{} {n}/{}", shape_label(shape), items.len())
+}
+
+/// What Face turns towards (menu order; devcmd words cam, me, prev).
+const FACE_TARGETS: [&str; 3] = ["cam", "me", "prev"];
+
+fn face_label(k: usize) -> &'static str {
+    match FACE_TARGETS[k % FACE_TARGETS.len()] {
+        "cam" => tr("camera"),
+        "me" => tr("you"),
+        _ => tr("previous selection"),
+    }
+}
+
+/// `cam`, `me`, `prev` (the item selected before), `centre` (of the marked group) or an item number.
+fn face_point(g: &Game, which: &str) -> Result<[f32; 3], String> {
+    match which {
+        "cam" | "camera" => st::call(|| native(GET_GAMEPLAY_CAM_COORD, &[]).map(|r| st::to_v3(&r))).flatten().ok_or_else(|| "no camera position".into()),
+        "me" | "you" | "player" => player_ped(g).ok().and_then(world_position).ok_or_else(|| "no player".into()),
+        "centre" | "center" => {
+            let at: Vec<[f32; 3]> = group().iter().filter_map(|i| world_position(i.ent)).collect();
+            centre(&at).ok_or_else(|| "no marked free items".into())
+        }
+        "prev" | "previous" => {
+            let e = STATE.lock().unwrap().prev;
+            (e != 0 && ent_ok(e)).then(|| world_position(e)).flatten().ok_or_else(|| "no previous selection".into())
+        }
+        n => {
+            let k: usize = n.parse().map_err(|_| format!("face what? {n}: cam, me, prev, centre or a number"))?;
+            let e = STATE.lock().unwrap().items.get(k.wrapping_sub(1)).map(|i| i.ent).ok_or("no such item")?;
+            world_position(e).ok_or_else(|| "that item is gone".into())
+        }
+    }
+}
+
+/// Turns the selected item (or the marked free group: `grp`) to face `which` (yaw only).
+fn face(g: &Game, which: &str, grp: bool) -> String {
+    let at = match face_point(g, which) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let items = if grp {
+        group()
+    } else {
+        match selected() {
+            Ok(i) if i.att.is_some() => return "attached: use dir offset / dir rot".into(),
+            Ok(i) => vec![i],
+            Err(e) => return e,
+        }
+    };
+    if items.is_empty() {
+        return "no marked free items (dir mark <n>)".into();
+    }
+    remember("face", &items.iter().map(|i| i.ent).collect::<Vec<_>>());
+    let mut n = 0;
+    for it in &items {
+        let Some(yaw) = world_position(it.ent).and_then(|p| yaw_to(p, at)) else { continue };
+        let mut r = it.rot;
+        r[2] = wrap_deg(yaw);
+        if set_rot(g, it, r) {
+            update(it.ent, |i| i.rot = r);
+            n += 1;
+        }
+    }
+    format!("{n}/{} turned to face {which}", items.len())
 }
 
 // ---------------------------------------------------------------- people: actions, scenes, poses
@@ -1456,6 +1794,7 @@ pub fn tick(g: &Game) {
     let b = |i: u32| if now >> i & 1 == 1 { 1.0 } else { 0.0 };
     let d = [m * (b(0) - b(1)), m * (b(2) - b(3)), m * (b(4) - b(5))];
     let grp = group_active();
+    BURST.store(true, Ordering::Relaxed);
     if d != [0.0; 3] {
         if grp {
             group_move(g, d);
@@ -1471,6 +1810,7 @@ pub fn tick(g: &Game) {
             rotate(g, 2, deg * r);
         }
     }
+    BURST.store(false, Ordering::Relaxed);
 }
 
 // ---------------------------------------------------------------- menu
@@ -1514,6 +1854,10 @@ pub fn label(i: usize) -> String {
         UNMARK => tr("Unmark all").into(),
         EXPORT => tr("Export as Menyoo XML (director-quick.xml)").into(),
         IMPORT => tr("Import Menyoo XML (director-quick.xml)").into(),
+        DUPLICATE => tr("Duplicate selected").into(),
+        ARRANGE => format!("{}: {}", tr("Arrange the marked group"), shape_label(SHAPES[SHAPE_AT.load(Ordering::Relaxed) % SHAPES.len()])),
+        FACE => format!("{}: {}", tr("Turn to face"), face_label(FACE_AT.load(Ordering::Relaxed))),
+        UNDO => format!("{} ({})", tr("Undo the last move"), undo_count()),
         _ => String::new(),
     }
 }
@@ -1551,6 +1895,10 @@ pub fn help(i: usize) -> &'static str {
         UNMARK => tr("Clears every mark"),
         EXPORT => tr("Writes props, people, vehicles, positions, rotations, frozen and attachments as Menyoo SpoonerPlacements; devcmd dir export <name> for other names"),
         IMPORT => tr("Places a Menyoo SpoonerPlacements file (up to 500 placements, as many as the scene holds); unknown models are skipped and logged"),
+        DUPLICATE => tr("Places a copy to its right: same model, outfit, rotation, frozen, collision, action or pose"),
+        ARRANGE => tr("Left / Right: line, circle facing in or circle facing out; Enter lays out the marked free items about their centre"),
+        FACE => tr("Left / Right: the camera, you or the item selected before; Enter turns the selected item (the marked group when move mode moves the group)"),
+        UNDO => tr("Puts back the items of the last move, turn, snap to ground, arrange or face (32 steps; one held move mode key is one step)"),
         _ => "Director: build and frame a scene",
     }
 }
@@ -1570,6 +1918,8 @@ pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         STEP => Some((Some(STEP_AT.load(Ordering::Relaxed) % STEPS.len()), STEPS.len())),
         ATTACH => Some((Some(ATT_PICK.lock().unwrap().0 % TARGETS.len()), TARGETS.len())),
         BONE => Some((Some(ATT_PICK.lock().unwrap().1 % BONES.len()), BONES.len())),
+        ARRANGE => Some((Some(SHAPE_AT.load(Ordering::Relaxed) % SHAPES.len()), SHAPES.len())),
+        FACE => Some((Some(FACE_AT.load(Ordering::Relaxed) % FACE_TARGETS.len()), FACE_TARGETS.len())),
         _ => None,
     }
 }
@@ -1587,6 +1937,8 @@ pub fn slide(i: usize, fwd: bool) -> Option<String> {
         STEP => {
             STEP_AT.store(bump(STEP_AT.load(Ordering::Relaxed), STEPS.len()), Ordering::Relaxed);
         }
+        ARRANGE => SHAPE_AT.store(bump(SHAPE_AT.load(Ordering::Relaxed), SHAPES.len()), Ordering::Relaxed),
+        FACE => FACE_AT.store(bump(FACE_AT.load(Ordering::Relaxed), FACE_TARGETS.len()), Ordering::Relaxed),
         SELECT => {
             drop(p);
             return Some(select_by(d));
@@ -1647,6 +1999,10 @@ pub fn activate(g: &Game, i: usize) -> String {
         UNMARK => mark_all(false),
         EXPORT => export_xml(g, "quick"),
         IMPORT => import_xml(g, "quick"),
+        DUPLICATE => duplicate(g, 1, None),
+        ARRANGE => arrange(g, SHAPES[SHAPE_AT.load(Ordering::Relaxed) % SHAPES.len()], None, false),
+        FACE => face(g, FACE_TARGETS[FACE_AT.load(Ordering::Relaxed) % FACE_TARGETS.len()], group_active()),
+        UNDO => undo(g),
         _ => String::new(),
     }
 }
@@ -1660,6 +2016,8 @@ pub fn activate(g: &Game, i: usize) -> String {
 /// | attach <n|prev|near|me> [bone] | detach | offset x y z [pitch roll yaw]
 /// | mark [<n>|all|none] | group | group move dx dy dz | group rot deg | group on|off
 /// | export <name> | import <name>  (Menyoo SpoonerPlacements XML)
+/// | undo | dup [count] [gap] | arrange line|circle|out [size] [ground] | face <cam|me|prev|centre|n>
+/// | group face <cam|me|prev|centre|n>
 pub fn devcmd(g: &Game, w: &[&str]) -> String {
     let num = |s: &str| s.parse::<f32>().ok();
     let onoff = |s: Option<&&str>| s.map(|s| matches!(*s, "on" | "1" | "true"));
@@ -1688,7 +2046,14 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
             _ => "bad numbers".into(),
         },
         ["to", x, y, z] => match (num(x), num(y), num(z)) {
-            (Some(x), Some(y), Some(z)) => place_at(g, [x, y, z], selected().map_or([0.0; 3], |i| i.rot)),
+            (Some(x), Some(y), Some(z)) => {
+                if let Ok(it) = selected()
+                    && it.att.is_none()
+                {
+                    remember("place", &[it.ent]);
+                }
+                place_at(g, [x, y, z], selected().map_or([0.0; 3], |i| i.rot))
+            }
             _ => "bad numbers".into(),
         },
         ["rot", d] => num(d).map_or("bad degrees".into(), |d| rotate(g, 2, d)),
@@ -1741,11 +2106,34 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
             _ => "bad numbers".into(),
         },
         ["group", "rot", d] => num(d).map_or("bad degrees".into(), |d| group_rot(g, d)),
+        ["undo"] => undo(g),
+        ["dup" | "duplicate", rest @ ..] => match rest {
+            [] => duplicate(g, 1, None),
+            [n] => n.parse().map_or("dir dup [count] [gap]".into(), |n| duplicate(g, n, None)),
+            [n, gap] => match (n.parse(), num(gap)) {
+                (Ok(n), Some(gap)) => duplicate(g, n, Some(gap)),
+                _ => "dir dup [count] [gap]".into(),
+            },
+            _ => "dir dup [count] [gap]".into(),
+        },
+        ["arrange", shape, rest @ ..] => {
+            let shape = match *shape {
+                "line" => Shape::Line,
+                "circle" | "ring" | "in" => Shape::Circle,
+                "out" => Shape::Out,
+                _ => return "dir arrange line|circle|out [size] [ground]".into(),
+            };
+            let ground = rest.contains(&"ground");
+            let size = rest.iter().find_map(|s| num(s));
+            arrange(g, shape, size, ground)
+        }
+        ["face", t] => face(g, t, false),
+        ["group", "face", t] => face(g, t, true),
         ["group", o @ ("on" | "off")] => {
             GROUP_MOVE.store(*o == "on", Ordering::Relaxed);
             label(GROUP)
         }
-        _ => "dir: spawn ped|prop|veh, list, select, move, to, rot, step, ground, freeze, collision, delete, act, scene, pose, stop, cam, moving, save, load, export, import, clear, attach, detach, offset, mark, group".into(),
+        _ => "dir: spawn ped|prop|veh, list, select, move, to, rot, step, ground, freeze, collision, delete, act, scene, pose, stop, cam, moving, save, load, export, import, clear, attach, detach, offset, mark, group, undo, dup, arrange, face".into(),
     }
 }
 
@@ -1937,6 +2325,128 @@ mod tests {
         assert_eq!(items.len(), 4);
         assert!(on_player(&items).is_empty());
         assert_eq!(items.iter().map(|i| i.att.as_ref().map(|a| a.parent)).collect::<Vec<_>>(), [None, None, Some(Parent::Ent(1)), None]);
+    }
+
+    #[test]
+    fn face_and_duplicate_math() {
+        let fwd = |y: f32| [-y.to_radians().sin(), y.to_radians().cos(), 0.0];
+        // yaw_to is the heading whose forward points at the target
+        for y in [0.0f32, 30.0, 90.0, -135.0, 179.0] {
+            let t = fwd(y);
+            let got = yaw_to([0.0; 3], [t[0] * 5.0, t[1] * 5.0, 3.0]).unwrap();
+            assert!((wrap_deg(got - y)).abs() < 1e-3, "{y} -> {got}");
+        }
+        assert_eq!(yaw_to([1.0, 1.0, 0.0], [1.0, 1.0, 9.0]), None, "straight above: no heading");
+        // copies go to the right: facing north (0) that is east (+x), facing west (90) north
+        assert!(close(dup_offset(0.0, 1, 1.0), [1.0, 0.0, 0.0]));
+        assert!(close(dup_offset(90.0, 2, 1.5), [0.0, 3.0, 0.0]));
+        // right is forward turned 90 degrees clockwise
+        assert!(close(dup_offset(37.0, 1, 1.0), fwd(37.0 - 90.0)));
+    }
+
+    fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+    }
+
+    #[test]
+    fn arrange_line() {
+        // three items scattered about (10, 0), heading 0: the line runs west -> east across it
+        let pts = [[12.0, 1.0, 5.0], [8.0, -1.0, 6.0], [10.0, 3.0, 7.0]];
+        let c = centre(&pts).unwrap();
+        let out = layout(Shape::Line, &pts, 0.0, None);
+        assert_eq!(out.len(), 3);
+        // ordered by where they were along the line: #2 west, #3 middle, #1 east; heights kept
+        assert!(close(out[1].0, [c[0] - 1.0, c[1], 6.0]));
+        assert!(close(out[2].0, [c[0], c[1], 7.0]));
+        assert!(close(out[0].0, [c[0] + 1.0, c[1], 5.0]));
+        assert!(out.iter().all(|o| o.1 == 0.0));
+        // custom gap, turned heading: neighbours 2 m apart, centre kept, all face the heading
+        let out = layout(Shape::Line, &pts, 90.0, Some(2.0));
+        let mut ps: Vec<[f32; 3]> = out.iter().map(|o| o.0).collect();
+        assert!(close([centre(&ps).unwrap()[0], centre(&ps).unwrap()[1], 0.0], [c[0], c[1], 0.0]));
+        ps.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        assert!((dist(ps[0], ps[1]) - 2.0).abs() < 1e-3 && (dist(ps[1], ps[2]) - 2.0).abs() < 1e-3);
+        assert!(ps.iter().all(|p| (p[0] - c[0]).abs() < 1e-3), "heading 90: the line runs north-south");
+        assert!(out.iter().all(|o| o.1 == 90.0));
+        assert!(layout(Shape::Line, &[], 0.0, None).is_empty());
+    }
+
+    #[test]
+    fn arrange_circle() {
+        let pts: Vec<[f32; 3]> = (0..6).map(|i| [i as f32 * 0.3, (i * i) as f32 * 0.2, i as f32]).collect();
+        let c = centre(&pts).unwrap();
+        for shape in [Shape::Circle, Shape::Out] {
+            let out = layout(shape, &pts, 20.0, Some(3.0));
+            for (k, (p, yaw)) in out.iter().enumerate() {
+                assert!((dist(*p, c) - 3.0).abs() < 1e-3, "on the ring");
+                assert_eq!(p[2], pts[k][2], "height kept");
+                let to_c = wrap_deg(yaw_to(*p, c).unwrap());
+                let want = if shape == Shape::Circle { to_c } else { wrap_deg(to_c + 180.0) };
+                assert!(wrap_deg(yaw - want).abs() < 1e-2, "{shape:?} faces {want}, got {yaw}");
+            }
+            // evenly spaced: 6 on a ring of 3 m are 3 m apart (hexagon)
+            let mut by_angle: Vec<f32> = out.iter().map(|o| yaw_to(c, o.0).unwrap().rem_euclid(360.0)).collect();
+            by_angle.sort_by(f32::total_cmp);
+            for w in by_angle.windows(2) {
+                assert!((w[1] - w[0] - 60.0).abs() < 1e-2);
+            }
+        }
+        // default radius grows with the count, never under 1.5 m
+        assert_eq!(ring_radius(2), 1.5);
+        assert!(ring_radius(30) > 5.0);
+        let out = layout(Shape::Circle, &pts[..2], 0.0, None);
+        assert!((dist(out[0].0, centre(&pts[..2]).unwrap()) - 1.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn arrange_keeps_ring_order() {
+        // four items already around a centre: each goes to the slot nearest it (no one crosses)
+        let fwd = |y: f32, r: f32| [-y.to_radians().sin() * r, y.to_radians().cos() * r, 0.0];
+        let pts = [fwd(100.0, 2.0), fwd(5.0, 2.0), fwd(-80.0, 2.0), fwd(190.0, 2.0)];
+        let c = centre(&pts).unwrap();
+        let out = layout(Shape::Circle, &pts, 0.0, Some(2.0));
+        let slot = |p: [f32; 3]| wrap_deg(yaw_to(c, p).unwrap()).round();
+        assert_eq!(out.iter().map(|o| slot(o.0)).collect::<Vec<_>>(), [90.0, 0.0, -90.0, 180.0]);
+    }
+
+    #[test]
+    fn undo_stack_steps_merge_and_forget() {
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let snap = |ent: u64, x: f32| Snap { ent, pos: [x, 0.0, 0.0], rot: [0.0; 3], att: None };
+        let mut u = UndoStack { v: Vec::new() };
+        u.push("move", Vec::new(), t0, false);
+        assert!(u.v.is_empty(), "nothing recorded: no step");
+        // devcmd moves are a step each, even quickly one after another
+        u.push("move", vec![snap(1, 0.0)], t0, false);
+        u.push("move", vec![snap(1, 1.0)], ms(10), false);
+        assert_eq!(u.v.len(), 2);
+        // move mode: a held key folds into one step that keeps the first position
+        u.push("move", vec![snap(1, 2.0)], ms(20), true);
+        u.push("move", vec![snap(1, 2.1)], ms(100), true);
+        u.push("move", vec![snap(1, 2.2)], ms(900), true);
+        u.push("move", vec![snap(1, 2.3)], ms(1800), true);
+        assert_eq!(u.v.len(), 3);
+        assert_eq!(u.v[2].snaps[0].pos[0], 2.0);
+        // a pause, another item or another kind of step starts a new one
+        u.push("move", vec![snap(1, 3.0)], ms(3000), true);
+        u.push("move", vec![snap(2, 0.0)], ms(3010), true);
+        u.push("turn", vec![snap(2, 0.0)], ms(3020), true);
+        assert_eq!(u.v.len(), 6);
+        // deleting item 2 drops it from every step; steps left empty go
+        u.push("group move", vec![snap(1, 4.0), snap(2, 4.0)], ms(4000), false);
+        u.forget(2);
+        assert_eq!(u.v.len(), 5);
+        assert_eq!(u.v[4].snaps, vec![snap(1, 4.0)]);
+        assert_eq!(u.pop().unwrap().what, "group move");
+        assert_eq!(u.pop().unwrap().snaps[0].pos[0], 3.0);
+        // capped: the oldest steps fall off
+        for k in 0..(UNDO_MAX + 5) {
+            u.push("turn", vec![snap(9, k as f32)], ms(10_000), false);
+        }
+        assert_eq!(u.v.len(), UNDO_MAX);
+        assert_eq!(u.v[0].snaps[0].pos[0], 5.0);
+        assert_eq!(u.v.last().unwrap().snaps[0].pos[0], (UNDO_MAX + 4) as f32);
     }
 
     #[test]
