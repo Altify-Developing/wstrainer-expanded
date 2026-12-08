@@ -2,7 +2,7 @@
 
 //! World > Random events: start one of the game's ambient / emergent event programs on demand,
 //! stop what we started. EXPERIMENTAL. The request returns an async task that must be pinned and
-//! polled (see ensure_loaded); dropping it was why no event program ever loaded. See mod-src\EVENTS.md.
+//! polled (see request_and_start); dropping it was why no event program ever loaded. See mod-src\EVENTS.md.
 //!
 //! The game launches every script program through one helper in the shared library
 //! (program 0x08D17348, func_74470A then func_4B6DD1 / Method_12 of type_CD10FB42B0891F79):
@@ -559,15 +559,6 @@ fn loaded(h: u64) -> Option<bool> {
     st::call_for(WAIT, move || native(HAS_SCRIPT_WITH_NAME_HASH_LOADED, &[h]).map(|r| r[0] & 0xff != 0)).flatten()
 }
 
-/// Loads program `h`: Ok once the awaited request task completes without error (as the game's
-/// own loader does), or, if the request fails, once 0xBB37C9E0E033A2A5 reports it resident.
-///
-/// The request (0xC1D326E309B1F532) does not load anything by itself: like the vehicle and outfit
-/// requests it creates an async task object (type 0x4EA3FF3F5A0CAF96) and returns it. A task
-/// nobody holds is dropped by the game before it is scheduled, so the old code (which called the
-/// request and threw the result away) never saw the program load. scriptspawn::run_task makes the
-/// same call on a thread that owns the type, pins the returned task the way the game's own
-/// `await` does, and polls it to completion on that same script thread.
 /// Program hashes with a menu start in flight (events and robberies). One press = one load: a
 /// second press while it loads is refused instead of starting another thread and request.
 static IN_FLIGHT: Mutex<Vec<u64>> = Mutex::new(Vec::new());
@@ -591,31 +582,44 @@ pub(crate) fn claim(h: u64) -> Option<Claim> {
     Some(Claim(h))
 }
 
-pub fn ensure_loaded(g: &Game, h: u64) -> Result<(), &'static str> {
-    if loaded(h) == Some(true) {
-        return Ok(());
-    }
-    let r = crate::scriptspawn::run_task(g, has_request_type, REQUEST_TYPE, REQUEST_SCRIPT_ASYNC, move |tok| vec![h, 0, u64::from(tok)]);
-    log!("events: request {h:#x} task -> {}", r.map_or("failed or timed out".into(), |(v, t)| format!("done (result {v:x?}, thread {t})")));
-    // The game's own loader (func_74470A in 0x08D17348, then func_4B6DD1) awaits this request and,
-    // unless cancelled, calls START_NEW_SCRIPT_WITH_NAME_HASH straight away. It never checks
-    // 0xBB37C9E0E033A2A5: that handler is unnamed and is not "has loaded" in VI (it stays false
-    // for a freshly requested program), so waiting on it refused every start.
-    if r.is_some() {
-        return Ok(());
-    }
-    for _ in 0..50 {
+/// rva of the gate the game's launcher checks before starting at once (0x08D17348 func_74470A:
+/// `if (rva_03E86BE0() > 0) func_4B6DD1(..) else queue it`; the queue (Method_8) starts one per tick).
+const START_GATE_RVA: u64 = 0x03E8_6BE0;
+
+/// Requests program `h` and starts it the way the game's launcher does (0x08D17348 func_74470A ->
+/// func_4B6DD1): the START runs as the request's continuation, in the same job on the script
+/// thread that made the request, while the request task is still held, and only when the start
+/// gate is open (else retried next tick, like the game's queue). Then NO_LONGER_NEEDED.
+/// `on_start(thread)` runs on that script thread for a non-zero thread id.
+/// Ok(thread id; 0 = START refused) or Err(reason).
+pub(crate) fn request_and_start(g: &Game, h: u64, stack: u64, tag: &'static str, on_start: impl Fn(u64) + Send + Sync + 'static) -> Result<u64, &'static str> {
+    let gate = st::id_at_rva(START_GATE_RVA);
+    let r = crate::scriptspawn::run_task_then(g, has_request_type, REQUEST_TYPE, REQUEST_SCRIPT_ASYNC, move |tok| vec![h, 0, u64::from(tok)], move |res| {
         if crate::stopping() {
-            return Err(tr("unloading, not started"));
+            return Some(Err(tr("unloading, not started")));
         }
-        if loaded(h) == Some(true) {
-            return Ok(());
+        let open = gate.and_then(|id| native(id, &[])).map(|r| r[0] as u32);
+        if open == Some(0) {
+            return None;
         }
-        if !crate::nap(Duration::from_millis(100)) {
-            break;
+        let ld = native(HAS_SCRIPT_WITH_NAME_HASH_LOADED, &[h]).map(|r| r[0] & 0xff);
+        // f_58 args null, f_8 stack, f_68 flags 0 (see the crash notes in EVENTS.md)
+        let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, 0, stack, 0]).map(|r| r[0] as u32 as u64);
+        native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
+        log!("{tag}: {h:#x} request done (result {res:x?}), gate {gate:x?}={open:?}, 0xBB37={ld:?}, START stack {stack} -> {t:?}");
+        let t = t.ok_or(tr("start command not bound"));
+        if let Ok(t @ 1..) = t {
+            on_start(t);
+        }
+        Some(t)
+    });
+    match r {
+        Some((r, _)) => r,
+        None => {
+            log!("{tag}: request {h:#x} failed or timed out (gate {gate:x?})");
+            Err(tr("program did not load (see worldsmith.log scriptspawn lines)"))
         }
     }
-    Err(tr("program did not load (see worldsmith.log scriptspawn lines)"))
 }
 
 pub fn start(g: &Game, i: usize, stack: u64) -> String {
@@ -626,27 +630,14 @@ pub fn start(g: &Game, i: usize, stack: u64) -> String {
         Some(false) => return format!("{name}: {}", tr("program {prog} not in the game files").replacen("{prog}", prog, 1)),
         None => return format!("{name}: {}", tr("script thread busy or command not bound")),
     }
-    if let Err(e) = ensure_loaded(g, h) {
-        return format!("{name}: {e}");
+    if crate::stopping() {
+        return format!("{name}: {}", tr("unloading, not started"));
     }
-    let r = st::call_for(WAIT, move || {
-        // unload has begun (its stop_all may already have run): start nothing new
-        if crate::stopping() {
-            return None;
-        }
-        // Exactly the game's call (0x08D17348 func_4B6DD1 / Method_12): args = the descriptor's
-        // f_58, which the no-data launchers (Method_4 / Method_5) leave null, and flags = f_68 (a
-        // byte never set: 0). The args cell is a script object reference, not a raw buffer: the
-        // old pointer to a Rust stack array was taken as one by the new thread and the game died
-        // seconds after the start. The event programs' main() takes no launch data.
-        let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, 0, stack, 0]).map(|r| r[0] as u32 as u64);
-        native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
-        if let Some(t) = t.filter(|&t| t != 0) {
-            started().push((i, t));
-        }
-        t
-    })
-    .flatten();
+    // Always the game's sequence: request, then START as its continuation (request_and_start).
+    let r = match request_and_start(g, h, stack, "events", move |t| started().push((i, t))) {
+        Ok(t) => Some(t),
+        Err(e) => return format!("{name}: {e}"),
+    };
     match r {
         Some(0) | None => format!("{name}: {}", tr("start refused")),
         Some(t) => {

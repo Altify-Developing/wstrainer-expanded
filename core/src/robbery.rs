@@ -7,7 +7,7 @@
 //! an async request (_0xC1D326E309B1F532, hash + cancel token + a type handle, awaited) loads the
 //! program, then START_NEW_SCRIPT_WITH_NAME_HASH(hash, args, stack, argc-or-flags) runs it and
 //! SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED drops the request. Menu and robcmd starts load the
-//! program through events::ensure_loaded (pinned async request); the keep-running tick only
+//! program through events::request_and_start (pinned async request, START as its continuation); the keep-running tick only
 //! restarts resident programs. The game's own cooldowns and unlocks were not found: the robbery
 //! programs keep their state in fields of their own objects (no shared script global, no stat, no
 //! named native in the decompiled programs), and the only named hook is a `_cooldownId` field
@@ -447,13 +447,19 @@ pub fn start(g: Option<&Game>, i: usize, stack: u64) -> String {
     if crate::stopping() {
         return format!("{kind} {name}: {}", tr("unloading, not started"));
     }
-    if let Some(g) = g
-        && let Err(e) = crate::events::ensure_loaded(g, h)
-    {
-        record(i, false);
-        return format!("{kind} {name}: {e}");
-    }
-    let r = on_thread(move || {
+    // With a Game: the game's launcher sequence (request, then START as the request's continuation
+    // on the requesting script thread while the task is held, then NO_LONGER_NEEDED), shared with
+    // events. Starting later from another thread got thread 0 ("not loaded") every time.
+    let r = if let Some(g) = g {
+        let exists = on_thread(move || native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0));
+        match exists {
+            Some(Some(true)) => Some(crate::events::request_and_start(g, h, stack, "robbery", move |t| started().push((i, t)))),
+            Some(Some(false)) => Some(Err(tr("program not in the game files"))),
+            Some(None) => Some(Err(tr("command not bound"))),
+            None => None,
+        }
+    } else {
+        on_thread(move || {
         let exists = native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0);
         if exists != Some(true) {
             return Err(if exists.is_none() { tr("command not bound") } else { tr("program not in the game files") });
@@ -470,7 +476,8 @@ pub fn start(g: Option<&Game>, i: usize, stack: u64) -> String {
             started().push((i, t));
         }
         Ok(t)
-    });
+    })
+    };
     match r {
         Some(Ok(0)) => {
             record(i, false);
@@ -589,7 +596,7 @@ pub fn activate(g: &Game, t: usize) -> String {
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 
 /// On unload, after lib's STOP is set and scriptthread::remove has closed the queue (pending
-/// calls return at once, ensure_loaded and run_task stop waiting on `stopping`/`nap`): wait up to
+/// calls return at once, request_and_start and run_task stop waiting on `stopping`/`nap`): wait up to
 /// SHUTDOWN_WAIT for our start threads, the same as events::shutdown. A thread still running
 /// when the DLL goes crashes the game.
 pub fn shutdown() {
