@@ -240,12 +240,12 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 12;
 
-const SECTIONS: [(&str, &str, &[usize]); 27] = [
+const SECTIONS: [(&str, &str, &[usize]); 37] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 12, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere", &[49, 27, TOGGLE, SUB + 13, TOGGLE + 24]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11]),
     ("Character & body", "Switch character, play as someone else, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, SUB + 18, SUB + 19, SUB + 20, SUB + 26]),
-    ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby", &[64, 45, 46, 44, 88, 89, 63, 47, 66, 48, 61, 54]),
+    ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, 48, 61, 54]),
     ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
     ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions", &[9, 53, 74, 5, 6, 7]),
@@ -268,7 +268,29 @@ const SECTIONS: [(&str, &str, &[usize]); 27] = [
     ("Keys", "Rebind the menu keys", &[92, 93, 99]),
     ("Handling", "Mass, drive force, top speed, brakes, grip, suspension of the car you are in; reset to stock", &[150, 151, 152, 153, 154, 155, 156, 157, 158, 159]),
     ("Body sizes", "Size of each body part for you and your partner, 0.25x to 10x, and chest lift, saved per character", &BODY_SIZES),
+    ("Actions", "Play the game's own animations and scenarios on you or nearby people: idle, emotes, dances, poses", &ACT_ROOT),
+    (crate::actions::CATEGORIES[0], "Game animations", &ACT_0),
+    (crate::actions::CATEGORIES[1], "Game animations", &ACT_1),
+    (crate::actions::CATEGORIES[2], "Game animations", &ACT_2),
+    (crate::actions::CATEGORIES[3], "Game animations", &ACT_3),
+    (crate::actions::CATEGORIES[4], "Game animations", &ACT_4),
+    (crate::actions::CATEGORIES[5], "Game animations", &ACT_5),
+    (crate::actions::CATEGORIES[6], "Game animations", &ACT_6),
+    (crate::actions::CATEGORIES[7], "Game animations", &ACT_7),
+    (crate::actions::CATEGORIES[8], "Game animations", &ACT_8),
 ];
+
+// Actions (actions.rs): People > Actions, its categories are sections 28..=36.
+const ACT_ROOT: [usize; 11] = [crate::actions::TARGET, crate::actions::STOP, SUB + 28, SUB + 29, SUB + 30, SUB + 31, SUB + 32, SUB + 33, SUB + 34, SUB + 35, SUB + 36];
+const ACT_0: [usize; crate::actions::count(0)] = crate::actions::ids(0);
+const ACT_1: [usize; crate::actions::count(1)] = crate::actions::ids(1);
+const ACT_2: [usize; crate::actions::count(2)] = crate::actions::ids(2);
+const ACT_3: [usize; crate::actions::count(3)] = crate::actions::ids(3);
+const ACT_4: [usize; crate::actions::count(4)] = crate::actions::ids(4);
+const ACT_5: [usize; crate::actions::count(5)] = crate::actions::ids(5);
+const ACT_6: [usize; crate::actions::count(6)] = crate::actions::ids(6);
+const ACT_7: [usize; crate::actions::count(7)] = crate::actions::ids(7);
+const ACT_8: [usize; crate::actions::count(8)] = crate::actions::ids(8);
 
 const BODY_SIZES: [usize; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 4 - 2 * crate::bodyscale::HIDDEN.len()] = {
     let n = crate::bodyscale::PARTS.len();
@@ -601,6 +623,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             144 => format!("{}: {}", tr("Add lower detail"), if crate::outfit::lower_add() { "on" } else { "off" }),
             PARTNER_SET => crate::swap::partner_label(),
             PARTNER_CLEAR => crate::swap::PARTNER_CLEAR_LABEL.into(),
+            t @ crate::actions::BASE..crate::actions::END => crate::actions::label(t),
             t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::label(t),
             crate::bodyscale::RESET => tr("Reset body sizes").into(),
             t if t == crate::bodyscale::CLIP[2] => "Restore all worn pieces".into(),
@@ -745,6 +768,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         t @ (105 | 106) => crate::toggles::cycle_level(t - 105),
         143 => crate::toggles::step_vignette(true),
         144 => format!("{} {}", tr("Add lower detail"), if crate::toggles::toggle(crate::toggles::NO_LOWER) { tr("off") } else { tr("on") }),
+        t @ crate::actions::BASE..crate::actions::END => crate::actions::activate(g, t),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, true),
         crate::bodyscale::RESET => crate::bodyscale::reset(g),
         t if t == crate::bodyscale::CLIP[2] => crate::outfit::restore_all(g),
@@ -1633,6 +1657,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             143 => "Left / Right: the game's own, off, or a black, red, pink, cyan or orange edge (saved)",
             PARTNER_SET => "Saves the closest person (10 m); the game's switch to Lucia then makes you them",
             PARTNER_CLEAR => "Switching to Lucia plays Lucia again",
+            t @ crate::actions::BASE..crate::actions::END => crate::actions::help(t),
             crate::bodyscale::ACTIONS..crate::bodyscale::RESET => "Left / Right: size of this part, saved for this character",
             crate::bodyscale::RESET => "Sets every part back to the game's size",
             t if t == crate::bodyscale::CLIP[2] => "Puts back every piece you wore before the hide test",

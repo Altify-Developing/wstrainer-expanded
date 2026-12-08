@@ -652,6 +652,8 @@ pub fn devcmd(g: &Game) {
                 _ => "bad".into(),
             },
             ["bones", which] => dump_bones(which),
+            ["act", n] => crate::actions::run_by_name(g, n, false),
+            ["act", n, "all"] => crate::actions::run_by_name(g, n, true),
             ["mark", ..] => String::new(),
             _ => "unknown".into(),
         };
