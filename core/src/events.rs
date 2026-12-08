@@ -41,8 +41,12 @@ const IS_THREAD_ACTIVE: u64 = 0x2705_9BE8_B916_51C9;
 const TERMINATE_THREAD: u64 = 0xBF15_E5AD_7812_AD51;
 /// The type handle the shared launcher passes to the request (type_4EA3FF3F5A0CAF96).
 const REQUEST_TYPE: u64 = 0x4EA3_FF3F_5A0C_AF96;
-/// GTA V's default; the VI launch descriptor's stack (Cells3 f_8) comes from data and is unknown.
-const DEFAULT_STACK: u64 = 3650;
+/// START's third argument is not a stack size: the thread init (rva 0x03DEBBD0) looks it up as the
+/// NAME HASH of an entry in the program's entry table (header 0x100, count 0xC8, rows {name, offset,
+/// takes-args}) and requires takes-args == (args given). Live, 356 of 377 resident programs have the
+/// entry {0, .., 0}: `main` with no args. So 0, with null args. 3650/4096/8192 matched no entry and
+/// every START returned 0. (Name kept: the menu/eventcmd value overrides the entry name.)
+const DEFAULT_STACK: u64 = 0;
 
 const fn joaat(s: &str) -> u32 {
     let b = s.as_bytes();
@@ -613,7 +617,7 @@ pub(crate) fn request_and_start(g: &Game, h: u64, stack: u64, tag: &'static str,
         // f_58 args null, f_8 stack, f_68 flags 0 (see the crash notes in EVENTS.md)
         let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, 0, stack, 0]).map(|r| r[0] as u32 as u64);
         if k == 1 || t != Some(0) || k % 60 == 0 {
-            log!("{tag}: {h:#x} try {k} (result {res:x?}), gate {gate:x?}={open:?}, 0xBB37={ld:?}, START stack {stack} -> {t:?}");
+            log!("{tag}: {h:#x} try {k} (result {res:x?}), gate {gate:x?}={open:?}, 0xBB37={ld:?}, START entry {stack:#x} -> {t:?}");
         }
         match t {
             Some(0) => None,

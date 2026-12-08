@@ -36,8 +36,12 @@ const HAS_SCRIPT_WITH_NAME_HASH_LOADED: u64 = 0xBB37_C9E0_E033_A2A5;
 const GET_CLOCK_HOURS: u64 = 0x3D4E_6E66_37D3_0DF7;
 const IS_THREAD_ACTIVE: u64 = 0x2705_9BE8_B916_51C9;
 const TERMINATE_THREAD: u64 = 0xBF15_E5AD_7812_AD51;
-/// GTA V's mission stack size; the VI value the game passes (Cells3 f_8) is unknown.
-const DEFAULT_STACK: u64 = 3650;
+/// START's third argument is not a stack size: the thread init (rva 0x03DEBBD0) looks it up as the
+/// NAME HASH of an entry in the program's entry table (header 0x100, count 0xC8, rows {name, offset,
+/// takes-args}) and requires takes-args == (args given). Live, 356 of 377 resident programs have the
+/// entry {0, .., 0}: `main` with no args. So 0, with null args. 3650/4096/8192 matched no entry and
+/// every START returned 0. (Name kept: the menu/eventcmd value overrides the entry name.)
+const DEFAULT_STACK: u64 = 0;
 
 const fn joaat(s: &str) -> u32 {
     let b = s.as_bytes();
