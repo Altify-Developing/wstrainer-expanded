@@ -15,6 +15,7 @@ pub(crate) fn guard<R: Default>(what: &'static str, f: impl FnOnce() -> R) -> R 
 }
 
 mod body;
+mod bodyscale;
 mod build;
 mod car;
 mod character;
@@ -113,6 +114,7 @@ pub extern "C" fn ws_stop() {
     scriptthread::remove();
     gamethread::remove();
     jiggle::remove();
+    bodyscale::remove();
     vmhook::remove();
 }
 

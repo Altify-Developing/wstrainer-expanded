@@ -10,6 +10,7 @@ pub struct Offsets {
     pub item_def: u64,
     pub weapon_model_vt: u64,
     pub body_node_eval: u64,
+    pub skel_update: u64,
 }
 
 pub struct Build {
@@ -27,5 +28,5 @@ pub const BUILDS: &[Build] = &[Build {
     ],
     codeview_age: 1,
     size_of_image: 0x0b06_d000,
-    offsets: Offsets { local_player: 0x0ab5_6e38, ped_pool: 0x0abb_6918, entity_pools: 0x0abb_e7c0, camera: 0x0a02_cf40, render_size: 0x092d_7924, item_db: 0x0abb_75a0, item_def: 0x00b1_ed80, weapon_model_vt: 0x0650_5580, body_node_eval: 0x0508_9540 },
+    offsets: Offsets { local_player: 0x0ab5_6e38, ped_pool: 0x0abb_6918, entity_pools: 0x0abb_e7c0, camera: 0x0a02_cf40, render_size: 0x092d_7924, item_db: 0x0abb_75a0, item_def: 0x00b1_ed80, weapon_model_vt: 0x0650_5580, body_node_eval: 0x0508_9540, skel_update: 0x0429_ccd0 },
 }];

@@ -33,6 +33,7 @@ fn current() -> String {
         + &crate::positions::to_settings()
         + &crate::people::saved_to_settings()
         + &crate::swap::partner_to_settings()
+        + &crate::bodyscale::to_settings()
 }
 
 fn reputation() -> String {
@@ -100,6 +101,7 @@ pub fn load(g: &Game) {
     crate::positions::from_settings(&|k| get(k).map(str::to_string));
     crate::people::saved_from_settings(&|k| get(k).map(str::to_string));
     crate::swap::partner_from_settings(get("partner"));
+    crate::bodyscale::from_settings(g, &|k| get(k).map(str::to_string));
     let fkey = |k: &str| get(k).and_then(|v| u16::from_str_radix(v, 16).ok()).filter(|v| (0x70..=0x7b).contains(v));
     if let (Some(o), Some(a)) = (fkey("key_open"), fkey("key_act"))
         && o != a
@@ -176,6 +178,7 @@ pub fn reset_all(g: &Game) -> String {
     crate::jiggle::set(g, 0, 2);
     crate::jiggle::set(g, 1, 2);
     crate::body::reset();
+    crate::bodyscale::reset_all();
     esp::MODE.store(0, Ordering::Relaxed);
     esp::RANGE.store(1, Ordering::Relaxed);
     save();
