@@ -1,8 +1,10 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
 //! Walk styles for you and a selected person (the Director's selection, else the nearest person
-//! within 15 m). GTA VI's movement clip sets are not named yet, so a style is the game's own pace
-//! controls (move rate, walk-only) plus its drunk and loco-motion-type commands. Experimental.
+//! within 15 m). GTA VI has no V-style movement clip set command: its scripts pick a walk with a
+//! loco motion type (a joaat name such as "injured" or "scared") or an emotional loco preset
+//! ("default_tired"), both found by matching the hashes its scripts pass. Plus pace and drunk.
+//! Experimental.
 
 use crate::lang::tr;
 use crate::locate::Game;
@@ -20,6 +22,11 @@ const CLEAR_PED_DESIRED_LOCO_MOTION_TYPE: u64 = 0x2705_DD77_A708_24A4;
 const CLEAR_PED_WALK_STYLE: u64 = 0xBA5F_D42B_D017_8906;
 const SET_PED_DRUNKNESS: u64 = 0xA4FB_052C_BF93_30AA;
 const RESET_PED_DRUNKNESS: u64 = 0x11F9_F41C_1A1C_8E20;
+/// The scripts call it as (hash, ped) before setting a loco type; 3 cells.
+const REQUEST_PED_VIA_MOTION_TYPE_ASSET: u64 = 0x656E_61FC_0815_DAF4;
+/// (ped, preset hash, other ped or 0, duration -1, 4): 7 cells, the scripts' only form.
+const PED_EMOTIONAL_PRESET_LOCO_MOTION: u64 = 0xB74A_8687_554F_AF25;
+const PED_CLEAR_LOCO_MOTION: u64 = 0xD450_80B2_6CA3_091B;
 
 pub const BASE: usize = 4040;
 pub const YOU: usize = BASE;
@@ -27,7 +34,7 @@ pub const THEM: usize = BASE + 1;
 pub const END: usize = BASE + 2;
 pub const IDS: [usize; 2] = [YOU, THEM];
 
-const N: usize = 7;
+const N: usize = 19;
 const GAME: usize = 0;
 const STROLL: usize = 1;
 const BRISK: usize = 2;
@@ -35,8 +42,23 @@ const HURRIED: usize = 3;
 const WALK_ONLY: usize = 4;
 const DRUNK: usize = 5;
 const INJURED: usize = 6;
-/// Loco motion type names, passed as C strings (harmless if the command wants a hash instead).
-static LOCO_INJURED: &[u8] = b"injured\0";
+/// Loco motion types the game's scripts set (hashes matched at the call sites).
+const LOCO: [(usize, &str); 7] = [(7, "normal"), (8, "relaxed"), (9, "slow"), (10, "sad"), (11, "nervous"), (12, "scared"), (13, "angry")];
+const DAZED: usize = 14;
+/// Emotional loco presets the scripts play (`default_*`).
+const PRESET: [(usize, &str); 4] = [(15, "default_tired"), (16, "default_exhausted"), (17, "default_brave"), (18, "default_cautious")];
+
+fn loco_hash(k: usize) -> Option<u32> {
+    match k {
+        INJURED => Some(crate::actions::joaat("injured")),
+        DAZED => Some(crate::actions::joaat("dazed")),
+        _ => LOCO.iter().find(|e| e.0 == k).map(|e| crate::actions::joaat(e.1)),
+    }
+}
+
+fn preset_hash(k: usize) -> Option<u32> {
+    PRESET.iter().find(|e| e.0 == k).map(|e| crate::actions::joaat(e.1))
+}
 
 static MINE: AtomicUsize = AtomicUsize::new(GAME);
 static THEIRS: AtomicUsize = AtomicUsize::new(GAME);
@@ -55,6 +77,18 @@ fn name(k: usize) -> &'static str {
         WALK_ONLY => tr("Walk only"),
         DRUNK => tr("Drunk"),
         INJURED => tr("Injured"),
+        7 => tr("Normal"),
+        8 => tr("Relaxed"),
+        9 => tr("Slow"),
+        10 => tr("Sad"),
+        11 => tr("Nervous"),
+        12 => tr("Scared"),
+        13 => tr("Angry"),
+        DAZED => tr("Dazed"),
+        15 => tr("Tired"),
+        16 => tr("Exhausted"),
+        17 => tr("Brave"),
+        18 => tr("Cautious"),
         _ => tr("game"),
     }
 }
@@ -69,7 +103,7 @@ pub fn label(i: usize) -> String {
 
 pub fn help(i: usize) -> &'static str {
     if i == YOU {
-        tr("Left / Right: game, slow stroll, brisk, hurried, walk only, drunk, injured (experimental)")
+        tr("Left / Right: game, pace styles, drunk, then the game's own walks: injured, normal, relaxed, slow, sad, nervous, scared, angry, dazed, tired, exhausted, brave, cautious (experimental)")
     } else {
         tr("Same styles for the Director's selected person, else the nearest person within 15 m")
     }
@@ -81,17 +115,21 @@ pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
 
 /// Once, on the script thread: clear everything, then the commands that stick.
 fn apply_once(h: [u64; 2], k: usize) {
-    for id in [CLEAR_PED_MOVE_RATE_OVERRIDE, CLEAR_PED_MAX_MOVE_BLEND_RATIO, CLEAR_PED_DESIRED_LOCO_MOTION_TYPE, CLEAR_PED_WALK_STYLE, RESET_PED_DRUNKNESS] {
+    for id in [CLEAR_PED_MOVE_RATE_OVERRIDE, CLEAR_PED_MAX_MOVE_BLEND_RATIO, CLEAR_PED_DESIRED_LOCO_MOTION_TYPE, PED_CLEAR_LOCO_MOTION, CLEAR_PED_WALK_STYLE, RESET_PED_DRUNKNESS] {
         native(id, &h);
     }
     match k {
         DRUNK => {
             native(SET_PED_DRUNKNESS, &[h[0], h[1], 1, f(0.8)]);
         }
-        INJURED => {
-            native(SET_PED_DESIRED_LOCO_MOTION_TYPE, &[h[0], h[1], LOCO_INJURED.as_ptr() as u64]);
+        _ => {
+            if let Some(m) = loco_hash(k) {
+                native(REQUEST_PED_VIA_MOTION_TYPE_ASSET, &[u64::from(m), h[0], h[1]]);
+                native(SET_PED_DESIRED_LOCO_MOTION_TYPE, &[h[0], h[1], u64::from(m)]);
+            } else if let Some(m) = preset_hash(k) {
+                native(PED_EMOTIONAL_PRESET_LOCO_MOTION, &[h[0], h[1], u64::from(m), 0, 0, u64::MAX, 4]);
+            }
         }
-        _ => {}
     }
 }
 
@@ -174,5 +212,21 @@ pub fn frame() {
             *OTHER.lock().unwrap() = None;
             THEIRS.store(GAME, Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashes_match_the_game_scripts() {
+        assert_eq!(loco_hash(INJURED), Some(0xE04A_F11C));
+        assert_eq!(loco_hash(12), Some(0x7A53_1C31));
+        assert_eq!(loco_hash(7), Some(0x4F48_5502));
+        assert_eq!(loco_hash(DAZED), Some(0x40F8_9D7F));
+        assert_eq!(preset_hash(15), Some(0xAEFD_1EE5));
+        assert_eq!(preset_hash(18), Some(0xAC96_F5CC));
+        assert!((1..N).all(|k| name(k) != "game"));
     }
 }
