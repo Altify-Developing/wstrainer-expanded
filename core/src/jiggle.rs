@@ -9,8 +9,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 const EXPECT: u64 = u64::from_le_bytes([0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48]);
-const CHEST_BONE: u32 = 0xB9F6_05FE;
-const BUTT: [u32; 2] = [0x3082_960E, 0xB2A7_CDA2];
+/// Left breast and its mirror (bones 495 / 502 on Lucia's skeleton).
+const CHEST_BONES: [u32; 2] = [0xB9F6_05FE, 0x9588_B38E];
+/// Left butt bones (77 MH_L_Butt, 76) and their mirrors (83, 82).
+const BUTT: [u32; 4] = [0x3082_960E, 0xB2A7_CDA2, 0xA6CB_B422, 0x3BCC_5A51];
 const MAX_RECS: usize = 8;
 
 pub const NAMES: [&str; 6] = ["Off", "Half", "Game", "1.5x", "2x", "3x"];
@@ -41,10 +43,10 @@ fn lateral(g: f32, f: f32) -> Option<f32> {
     (g.is_finite() && (0.0..=16.0).contains(&g)).then_some(g * f.sqrt())
 }
 
-fn classify(list: impl IntoIterator<Item = u32>, sec: u32, butt: [Option<u32>; 2]) -> u8 {
+fn classify(list: impl IntoIterator<Item = u32>, sec: [Option<u32>; 2], butt: [Option<u32>; 4]) -> u8 {
     let mut k = 0;
     for b in list {
-        if b == sec {
+        if sec.contains(&Some(b)) {
             return 2;
         }
         if butt.contains(&Some(b)) {
@@ -142,6 +144,9 @@ extern "system" fn detour(node: u64, a2: u64, a3: u64, a4: u64, ctx: u64) -> u64
 
 fn before(node: u64, ctx: u64) -> Option<Saved> {
     let f = FACTOR.each_ref().map(|a| f32::from_bits(a.load(Ordering::Relaxed)));
+    // Bigger body parts move proportionally more: the physics gain times sqrt(size).
+    let size = read::<u64>(ctx + 0xd0).filter(|_| ptr_ok(ctx)).map_or([1.0; 2], crate::bodyscale::physics_gain);
+    let f = [f[0] * size[0], f[1] * size[1]];
     if f == [1.0, 1.0] || crate::toggles::dev_off(crate::toggles::DEV_JIGGLE) || !ptr_ok(node) {
         return None;
     }
@@ -211,8 +216,11 @@ fn kind(n: &[u8], ctx: u64) -> Option<u8> {
         return None;
     }
     let s = read::<u64>(ctx + 0xc8)?;
-    let Some(sec) = bone_index(s, CHEST_BONE)? else { return Some(0) };
-    let butt = [bone_index(s, BUTT[0])?, bone_index(s, BUTT[1])?];
+    let sec = [bone_index(s, CHEST_BONES[0])?, bone_index(s, CHEST_BONES[1])?];
+    if sec == [None, None] {
+        return Some(0);
+    }
+    let butt = [bone_index(s, BUTT[0])?, bone_index(s, BUTT[1])?, bone_index(s, BUTT[2])?, bone_index(s, BUTT[3])?];
     let blob = u64::from_le_bytes(n[0x98..0xa0].try_into().unwrap());
     let off = u64::from(u16::from_le_bytes([n[0x108], n[0x109]]));
     let count = usize::from(u16::from_le_bytes([n[0x10a], n[0x10b]]));
@@ -283,12 +291,12 @@ mod tests {
         assert_eq!(lateral(-1.0, 2.0), None);
         assert_eq!(lateral(100.0, 2.0), None);
         assert_eq!(lateral(f32::NAN, 2.0), None);
-        let butt = [Some(0x4c), Some(0x52)];
-        assert_eq!(classify([0x1ef, 0x1f0], 0x1ef, butt), 2);
-        assert_eq!(classify([0x10, 0x52, 0x53], 0x1ef, butt), 1);
-        assert_eq!(classify([0x139, 0x200], 0x1ef, butt), 0);
-        assert_eq!(classify([0x4c], 0x1ef, [None, None]), 0);
-        assert_eq!(classify([], 0x1ef, butt), 0);
+        let butt = [Some(0x4c), Some(0x52), None, None];
+        assert_eq!(classify([0x1ef, 0x1f0], [Some(0x1ef), None], butt), 2);
+        assert_eq!(classify([0x10, 0x52, 0x53], [Some(0x1ef), None], butt), 1);
+        assert_eq!(classify([0x139, 0x200], [Some(0x1ef), None], butt), 0);
+        assert_eq!(classify([0x4c], [Some(0x1ef), None], [None; 4]), 0);
+        assert_eq!(classify([], [Some(0x1ef), None], butt), 0);
     }
 
     #[test]

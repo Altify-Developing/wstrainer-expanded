@@ -82,6 +82,14 @@ struct Part {
 }
 
 const EVEN: [f32; 3] = [1.0, 1.0, 1.0];
+/// Parts that get the spring-damper (the chest has the game's own physics nodes, see jiggle.rs).
+const SPRING_PARTS: [usize; 3] = [1, 2, 3];
+/// Gravity sag per unit of chest growth (metres along world down, in the bone's parent frame),
+/// capped, and the pitch toward gravity in degrees per unit of growth, capped.
+const SAG_M: f32 = 0.006;
+const SAG_MAX_M: f32 = 0.03;
+const SAG_DEG: f32 = 3.0;
+const SAG_MAX_DEG: f32 = 14.0;
 const BREAST: [f32; 3] = [0.7, 1.0, 0.4];
 const BUTT: [f32; 3] = [0.5, 1.0, 0.6];
 
@@ -89,9 +97,10 @@ const BONES: [Part; N] = [
     // breast L (0xb9f605fe, bone 495) / R (0x9588b38e, 502); their sibling helpers 498 / 505
     Part { main: &[0xB9F6_05FE, 0x9588_B38E], soft: &[0xD162_4A07, 0xEC1E_6328], shape: BREAST, gain: 1.0, share: 0.6, push: [GROW_UP_M, 0.0, 0.0] },
     Part { main: j!("MH_Belly", "SKEL_Belly", "RB_Belly", "MH_Stomach", "SKEL_Stomach"), soft: &[], shape: EVEN, gain: 1.0, share: 0.6, push: [0.0; 3] },
-    // MH_L_Butt (77) and its mirror 83, both leaves; soft: RB_L_Hip (36) and its mirror 72.
+    // MH_L_Butt (77) and its mirror 83, both leaves; soft: RB_L_Hip (36) and its mirror 72, and
+    // the outer hip helpers 78 / 84, so the growth blends into hip and lower back.
     // Their local x points down, y forward, z sideways (from the rest pose).
-    Part { main: &[0x3082_960E, 0xA6CB_B422], soft: &[0xC261_9D2C, 0x5989_73DE], shape: BUTT, gain: 0.7, share: 0.5, push: [0.0, -0.025, 0.0] },
+    Part { main: &[0x3082_960E, 0xA6CB_B422], soft: &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB], shape: BUTT, gain: 0.6, share: 0.5, push: [0.0, -0.012, 0.0] },
     // thigh rolls: L 37, RB_R_ThighRoll 73
     Part { main: &[0x5F09_7801, 0x3A4C_DB89], soft: &[], shape: EVEN, gain: 1.0, share: 0.6, push: [0.0; 3] },
     // calf helpers: L 22, R 58
@@ -124,6 +133,14 @@ static PEDS: Mutex<[(u64, u64); 2]> = Mutex::new([(0, 0); 2]);
 
 struct Bone {
     soft: bool,
+    /// Rotation lanes (or rest rotation) from the root bone down to the parent, for gravity and motion.
+    chain: Vec<(Option<u64>, [f32; 4])>,
+    /// The bone's own rotation lane (read only) and rest rotation.
+    own: (Option<u64>, [f32; 4]),
+    /// Rest position in skeleton root space.
+    rest: [f32; 3],
+    /// Spring-damper soft-body motion (parts without game physics nodes).
+    spring: bool,
     gain: f32,
     share: f32,
     push: [f32; 3],
@@ -146,8 +163,25 @@ struct Cache {
 struct Hook {
     cache: HashMap<u64, Cache>,
     wrote: HashMap<u64, ([u32; 3], [u32; 3])>,
+    springs: HashMap<(usize, u64), Spring>,
+}
+
+struct Spring {
+    p: [f32; 3],
+    v: [f32; 3],
+    at: std::time::Instant,
 }
 static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+
+/// Cap on the extra physics motion from size: sqrt(5x) would be 2.2x, which makes large
+/// breasts sag into the thighs when the torso bends (crouching).
+const PHYSICS_GAIN_MAX: f32 = 1.4;
+
+/// Physics gain from size for the ped whose matrix is `mat`: sqrt of the chest and butt factors.
+pub fn physics_gain(mat: u64) -> [f32; 2] {
+    let Some(who) = TARGET.iter().position(|t| mat != 0 && t.load(Ordering::Relaxed) == mat) else { return [1.0; 2] };
+    [0, 2].map(|p| f32::from_bits(FACTOR[who][p].load(Ordering::Relaxed)).clamp(STEPS[0], STEPS[STEPS.len() - 1]).sqrt().min(PHYSICS_GAIN_MAX))
+}
 
 fn step_of(who: usize, part: usize) -> usize {
     let m = MODEL[who].load(Ordering::Relaxed);
@@ -574,7 +608,11 @@ fn before(ctx: u64, args: [u64; 3]) {
             }
         }
     }
-    let Hook { cache, wrote } = h;
+    let mat = read::<[f32; 16]>(read::<u64>(ctx + 0xd0).unwrap_or(0)).filter(|m| m.iter().all(|x| x.is_finite()));
+    let Hook { cache, wrote, springs } = h;
+    if springs.len() > 64 {
+        springs.clear();
+    }
     let Some(c) = cache.get_mut(&slot_key) else { return };
     c.age += 1;
     for (p, bones) in c.parts.iter().enumerate() {
@@ -586,8 +624,10 @@ fn before(ctx: u64, args: [u64; 3]) {
                 }
                 apply(slot, bone.def, axes(f[p], bone), wrote);
             }
-            if !bone.soft && (bone.push != [0.0; 3] || p == 0) {
-                lift(pool, bone, f[p], if p == 0 { f[LIFT] - 1.0 } else { 0.0 }, wrote);
+            if !bone.soft && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
+                let steps = if p == 0 { f[LIFT] - 1.0 } else { 0.0 };
+                let (d, r) = mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() })));
+                lift(pool, bone, f[p], steps, d, r, wrote);
             }
         }
     }
@@ -595,9 +635,9 @@ fn before(ctx: u64, args: [u64; 3]) {
 
 /// Bone shift for directional growth (part `push`), and for the chest the lift: pitch the breast bone up about its local z
 /// (local +y points out of the chest, +x up) and shift it slightly up and forward.
-fn lift(pool: u64, bone: &Bone, size: f32, steps: f32, wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
+fn lift(pool: u64, bone: &Bone, size: f32, steps: f32, extra: [f32; 3], turn: [f32; 4], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
     let grow = (size.clamp(STEPS[0], STEPS[STEPS.len() - 1]) - 1.0).max(0.0);
-    let d = [bone.push[0] * grow + LIFT_UP_M * steps, bone.push[1] * grow + LIFT_OUT_M * steps.max(0.0), bone.push[2] * grow];
+    let d = [bone.push[0] * grow + LIFT_UP_M * steps + extra[0], bone.push[1] * grow + LIFT_OUT_M * steps.max(0.0) + extra[1], bone.push[2] * grow + extra[2]];
     if let Some((lane, def)) = bone.pos {
         let slot = pool + lane;
         if let Some(cur) = read::<[u32; 3]>(slot) {
@@ -630,7 +670,7 @@ fn lift(pool: u64, bone: &Bone, size: f32, steps: f32, wrote: &mut HashMap<u64, 
         };
         let orig = if orig3 == cur3 { cur } else { [orig3[0], orig3[1], orig3[2], cur[3]] };
         let mut q: [f32; 4] = std::array::from_fn(|i| if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) });
-        if steps == 0.0 {
+        if steps == 0.0 && turn == QI {
             if wrote.get(&key).is_some_and(|&(_, w)| w == cur3) {
                 let _ = put(slot, cur3, orig3);
             }
@@ -645,7 +685,7 @@ fn lift(pool: u64, bone: &Bone, size: f32, steps: f32, wrote: &mut HashMap<u64, 
         // post-multiply by a rotation of -angle about local z: turns +y toward +x (up)
         let a = -(LIFT_DEG * steps).to_radians() / 2.0;
         let (sz, cz) = (a.sin(), a.cos());
-        let r = [q[0] * cz + q[1] * sz, q[1] * cz - q[0] * sz, q[2] * cz + q[3] * sz, q[3] * cz - q[2] * sz];
+        let r = qmul(qmul(q, [0.0, 0.0, sz, cz]), turn);
         let new4 = r.map(f32::to_bits);
         let new3 = [new4[0], new4[1], new4[2]];
         // the w lane is written first-hand: only when x, y, z went through
@@ -655,6 +695,132 @@ fn lift(pool: u64, bone: &Bone, size: f32, steps: f32, wrote: &mut HashMap<u64, 
             wrote.insert(key, (orig3, new3));
         }
     }
+}
+
+const QI: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+fn qmul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+fn conj(q: [f32; 4]) -> [f32; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+fn qrot(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let r = qmul(qmul(q, [v[0], v[1], v[2], 0.0]), conj(q));
+    [r[0], r[1], r[2]]
+}
+
+fn unit(q: [f32; 4]) -> Option<[f32; 4]> {
+    let n = q.iter().map(|x| x * x).sum::<f32>().sqrt();
+    (n.is_finite() && (0.9..1.1).contains(&n)).then(|| q.map(|x| x / n))
+}
+
+/// The animated rotation in a lane, or the rest rotation when the lane says "default".
+fn rot_now(pool: u64, (lane, def): (Option<u64>, [f32; 4])) -> [f32; 4] {
+    lane.and_then(|l| read::<[u32; 4]>(pool + l))
+        .and_then(|r| unit(std::array::from_fn(|i| if r[i] == MARK { def[i] } else { f32::from_bits(r[i]) })))
+        .unwrap_or(def)
+}
+
+/// Gravity sag (chest) and spring-damper motion (butt, thighs) for this frame: a shift in the
+/// bone's parent frame and a turn in its own frame, both from the animated pose, so they follow
+/// the body whether standing or bending.
+fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, m: &[f32; 16], sp: &mut Spring) -> ([f32; 3], [f32; 4]) {
+    if bone.chain.is_empty() {
+        return ([0.0; 3], QI);
+    }
+    let size = size.clamp(STEPS[0], STEPS[STEPS.len() - 1]);
+    let grow = (size - 1.0).max(0.0);
+    let qp = bone.chain.iter().fold(QI, |acc, &c| qmul(acc, rot_now(pool, c)));
+    let to_parent = |e: [f32; 3]| qrot(conj(qp), e);
+    let mut d = [0.0; 3];
+    let mut turn = QI;
+    if part == 0 && grow > 0.0 {
+        // world down in the entity frame: minus the z of each axis row
+        let g = to_parent([-m[2], -m[6], -m[10]]);
+        let amount = (SAG_M * grow * (1.0 - 0.12 * lift).clamp(0.2, 1.2)).min(SAG_MAX_M);
+        d = g.map(|x| x * amount);
+        // pitch the bone's outward axis (+y) toward gravity
+        let go = qrot(conj(rot_now(pool, bone.own)), g);
+        let axis = [go[2], 0.0, -go[0]]; // y cross g
+        let n = (axis[0] * axis[0] + axis[2] * axis[2]).sqrt();
+        if n > 1e-3 {
+            let ang = ((SAG_DEG * grow * (1.0 - 0.12 * lift).clamp(0.2, 1.2)).min(SAG_MAX_DEG) * n).to_radians() / 2.0;
+            turn = [axis[0] / n * ang.sin(), 0.0, axis[2] / n * ang.sin(), ang.cos()];
+        }
+    }
+    if bone.spring && size > 1.0 {
+        let r = bone.rest;
+        let w: [f32; 3] = std::array::from_fn(|i| m[12 + i] + m[i] * r[0] + m[4 + i] * r[1] + m[8 + i] * r[2]);
+        let dt = sp.at.elapsed().as_secs_f32();
+        sp.at = std::time::Instant::now();
+        if !sp.p[0].is_finite() || dt > 0.2 || w.iter().zip(sp.p).any(|(a, b)| (a - b).abs() > 1.0) {
+            sp.p = w;
+            sp.v = [0.0; 3];
+        } else if dt > 0.0005 {
+            let k = 90.0 / size;
+            let c = 2.0 * 0.3 * k.sqrt();
+            for _ in 0..4 {
+                let h = dt.min(0.1) / 4.0;
+                for i in 0..3 {
+                    let a = -k * (sp.p[i] - w[i]) - c * sp.v[i];
+                    sp.v[i] += a * h;
+                    sp.p[i] += sp.v[i] * h;
+                }
+            }
+        }
+        let amp = 0.02 * size.sqrt();
+        let off: [f32; 3] = std::array::from_fn(|i| (sp.p[i] - w[i]).clamp(-amp, amp));
+        let e = [0, 4, 8].map(|o| off[0] * m[o] + off[1] * m[o + 1] + off[2] * m[o + 2]);
+        let o = to_parent(e);
+        d = [d[0] + o[0], d[1] + o[1], d[2] + o[2]];
+    }
+    (d, turn)
+}
+
+/// Rotation lanes and rest rotations from the root down to the bone's parent (data 0 bones only),
+/// the bone's own rotation lane, and its rest position in root space.
+fn chain_of(k: u32, v: u32, own_lane: u16, tracks: u64, defs: u64, total: u32) -> (Vec<(Option<u64>, [f32; 4])>, (Option<u64>, [f32; 4]), [f32; 3]) {
+    let rest_q = |b: u32| read::<[f32; 4]>(defs + 0x50 * u64::from(b)).and_then(unit).unwrap_or(QI);
+    let rest_t = |b: u32| read::<[f32; 4]>(defs + 0x50 * u64::from(b) + 0x10).map_or([0.0; 3], |t| [t[0], t[1], t[2]]);
+    let lane = |i: u16| (i & 0x8000 == 0).then(|| 4 * u64::from(i & 0x7fff)).filter(|l| l % 16 == 0);
+    let own = (lane(own_lane), rest_q(v));
+    if k != 0 {
+        return (Vec::new(), own, [0.0; 3]);
+    }
+    let mut up = Vec::new();
+    let mut b = v;
+    for _ in 0..64 {
+        let Some(w) = read::<[u16; 6]>(tracks + 0x20 + 12 * u64::from(b)) else { return (Vec::new(), own, [0.0; 3]) };
+        if u32::from(w[5] & 0x7ff) != b {
+            return (Vec::new(), own, [0.0; 3]);
+        }
+        let parent = u32::from(w[3] & 0x7ff);
+        if parent == 0x7ff || parent >= total {
+            break;
+        }
+        b = parent;
+        let pw = read::<[u16; 6]>(tracks + 0x20 + 12 * u64::from(b)).unwrap_or([0x8000; 6]);
+        up.push((b, lane(pw[1]), rest_q(b)));
+    }
+    up.reverse();
+    // rest position: compose rest transforms from the root down to the bone
+    let (mut q, mut t) = (QI, [0.0f32; 3]);
+    for &(b, _, rq) in up.iter() {
+        let lt = qrot(q, rest_t(b));
+        t = [t[0] + lt[0], t[1] + lt[1], t[2] + lt[2]];
+        q = qmul(q, rq);
+    }
+    let lt = qrot(q, rest_t(v));
+    let rest = [t[0] + lt[0], t[1] + lt[1], t[2] + lt[2]];
+    (up.into_iter().map(|(_, l, r)| (l, r)).collect(), own, rest)
 }
 
 static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -811,15 +977,17 @@ fn build(ctx: u64) -> Option<Cache> {
         let def = [d[0], d[1], d[2]];
         let q = read::<[f32; 4]>(defs + 0x50 * u64::from(v))?;
         let t = read::<[f32; 4]>(defs + 0x50 * u64::from(v) + 0x10)?;
+        let (chain, own, rest) = chain_of(k, v, w[1], tracks, defs, total);
         let lane_of = |i: u16| (i & 0x8000 == 0 && uses_any.get(&(i & 0x7fff)) == Some(&1)).then(|| 4 * u64::from(i & 0x7fff)).filter(|l| l % 16 == 0);
         let rot = lane_of(w[1]).filter(|_| q.iter().all(|x| x.is_finite()) && (q.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 0.01).map(|l| (l, q));
         let pos = lane_of(w[0]).filter(|_| t[..3].iter().all(|x| x.is_finite() && x.abs() < 2.0)).map(|l| (l, [t[0], t[1], t[2]]));
-        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { soft: false, gain: 1.0, share: 0.6, push: [0.0; 3], rot, pos, shape: EVEN, slot: lane, def })
+        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { soft: false, chain, own, rest, spring: false, gain: 1.0, share: 0.6, push: [0.0; 3], rot, pos, shape: EVEN, slot: lane, def })
     };
     let parts = BONES
         .iter()
-        .map(|part| {
-            let mut v: Vec<Bone> = part.main.iter().filter_map(|&h| resolve(h)).map(|b| Bone { shape: part.shape, gain: part.gain, push: part.push, ..b }).collect();
+        .enumerate()
+        .map(|(pi, part)| {
+            let mut v: Vec<Bone> = part.main.iter().filter_map(|&h| resolve(h)).map(|b| Bone { shape: part.shape, gain: part.gain, push: part.push, spring: SPRING_PARTS.contains(&pi), ..b }).collect();
             v.extend(part.soft.iter().filter_map(|&h| resolve(h)).map(|b| Bone { soft: true, shape: part.shape, share: part.share, ..b }));
             v
         })
