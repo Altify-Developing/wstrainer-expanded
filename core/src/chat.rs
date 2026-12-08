@@ -12,6 +12,7 @@
 //! natives); anything else goes to the same handlers as devcmd.txt / eventcmd.txt / robcmd.txt /
 //! combatcmd.txt, so every dev command works here too (`/act dance`, `/dir list`, `/nat ...`).
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::log;
 use std::collections::VecDeque;
@@ -324,12 +325,12 @@ fn emote(g: &Game, query: &str, only: Option<&str>) -> String {
     if query.is_empty() {
         return match names.first() {
             Some(_) => emote_at(g, &all, 0),
-            None => "no emotes".into(),
+            None => tr("no emotes").into(),
         };
     }
     match best_match(&names, query) {
         Some(i) => emote_at(g, &all, i),
-        None => format!("no emote like {query} (/e list)"),
+        None => tr("no emote like {query} (/e list)").replacen("{query}", query, 1),
     }
 }
 
@@ -343,15 +344,15 @@ fn emote_at(g: &Game, all: &[(String, bool)], i: usize) -> String {
 fn row(g: &Game, label: &str) -> String {
     match crate::menu::root_id(label) {
         Some(i) => crate::menu::run_action(g, i),
-        None => format!("no menu row {label}"),
+        None => tr("no menu row {label}").replacen("{label}", label, 1),
     }
 }
 
 /// toggles.rs switch by name, as the menu row flips it.
 fn toggle(name: &str) -> String {
     match crate::toggles::NAMES.iter().position(|n| *n == name) {
-        Some(i) => format!("{name}: {}", if crate::toggles::toggle(i) { "on" } else { "off" }),
-        None => format!("no toggle {name}"),
+        Some(i) => format!("{}: {}", tr(crate::toggles::NAMES[i]), if crate::toggles::toggle(i) { tr("on") } else { tr("off") }),
+        None => tr("no toggle {name}").replacen("{name}", name, 1),
     }
 }
 
@@ -376,7 +377,7 @@ fn spawn_car(g: &Game, query: &str, seat: bool) -> String {
     if query.is_empty() {
         return "usage: /car <model>".into();
     }
-    let Some((name, hash, size)) = crate::menu::find_vehicle(query) else { return format!("no vehicle like {query}") };
+    let Some((name, hash, size)) = crate::menu::find_vehicle(query) else { return tr("no vehicle like {query}").replacen("{query}", query, 1) };
     let before = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
     let r = crate::menu::spawn_entry(g, crate::menu::Kind::Vehicle, &name, hash, size);
     if !seat {
@@ -384,19 +385,19 @@ fn spawn_car(g: &Game, query: &str, seat: bool) -> String {
     }
     let v = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
     match me(g) {
-        Some((ped, ..)) if v != 0 && v != before && crate::spawn::seat_driver(g, ped, v) => format!("{r}, in the driver's seat"),
-        _ => format!("{r} (could not seat you)"),
+        Some((ped, ..)) if v != 0 && v != before && crate::spawn::seat_driver(g, ped, v) => format!("{r}, {}", tr("in the driver's seat")),
+        _ => format!("{r} ({})", tr("could not seat you")),
     }
 }
 
 fn delete_vehicle(g: &Game) -> String {
-    let Some(v) = crate::vehx::my_vehicle_now(g).or_else(|| crate::vehx::mine_or_nearest(g, 6.0)) else { return "no vehicle in or within 6 m".into() };
+    let Some(v) = crate::vehx::my_vehicle_now(g).or_else(|| crate::vehx::mine_or_nearest(g, 6.0)) else { return tr("no vehicle in or within 6 m").into() };
     crate::spawn::delete_one(g, v);
-    "vehicle deleted".into()
+    tr("vehicle deleted").into()
 }
 
 fn teleport(g: &Game, args: &[&str]) -> String {
-    let Some((ped, ..)) = me(g) else { return "no player".into() };
+    let Some((ped, ..)) = me(g) else { return tr("no player").into() };
     match args {
         [] | ["waypoint" | "wp" | "marker" | "map"] => crate::menu::teleport_waypoint(g, ped),
         ["objective" | "mission"] => row(g, "To mission objective"),
@@ -412,8 +413,8 @@ fn teleport(g: &Game, args: &[&str]) -> String {
 }
 
 fn bring_or_goto(g: &Game, bring: bool) -> String {
-    let Some((ped, p, f)) = me(g) else { return "no player".into() };
-    let Some(other) = target(g, ped, p) else { return "no person selected or within 30 m".into() };
+    let Some((ped, p, f)) = me(g) else { return tr("no player").into() };
+    let Some(other) = target(g, ped, p) else { return tr("no person selected or within 30 m").into() };
     let ok = if bring {
         crate::spawn::teleport(g, other, [p[0] + f[0] * 1.5, p[1] + f[1] * 1.5, p[2]])
     } else {
@@ -423,9 +424,9 @@ fn bring_or_goto(g: &Game, bring: bool) -> String {
         }
     };
     match (ok, bring) {
-        (true, true) => "brought them to you".into(),
-        (true, false) => "went to them".into(),
-        (false, _) => "teleport failed".into(),
+        (true, true) => tr("brought them to you").into(),
+        (true, false) => tr("went to them").into(),
+        (false, _) => tr("teleport failed").into(),
     }
 }
 
@@ -435,7 +436,7 @@ fn spawn_ped(g: &Game, query: &str) -> String {
     }
     let models = crate::people::models();
     let names: Vec<&str> = models.iter().map(|m| m.1.as_str()).collect();
-    let Some(i) = best_match(&names, query) else { return format!("no person model like {query}") };
+    let Some(i) = best_match(&names, query) else { return tr("no person model like {query}").replacen("{query}", query, 1) };
     crate::people::choose(models[i].0, &models[i].1);
     format!("{}: {}", models[i].1, crate::people::spawn(g))
 }
@@ -477,7 +478,7 @@ fn set_key(arg: &str) -> String {
     match k {
         Some(k) => {
             KEY.store(k, Ordering::Relaxed);
-            format!("chat opens with {}", key_label(k))
+            tr("chat opens with {key}").replacen("{key}", &key_label(k), 1)
         }
         None => format!("chat key: {} (/chatkey slash|t|<vk hex>)", key_label(KEY.load(Ordering::Relaxed))),
     }
