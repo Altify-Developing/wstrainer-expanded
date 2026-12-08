@@ -700,6 +700,7 @@ pub fn devcmd(g: &Game) {
             ["act", n] => crate::actions::run_by_name(g, n, false),
             ["act", n, "all"] => crate::actions::run_by_name(g, n, true),
             ["scene", rest @ ..] => crate::scene::run_by_name(g, rest),
+            ["scenespot", rest @ ..] => crate::scenespot::devcmd(g, rest),
             ["move", rest @ ..] => crate::moves::devcmd(g, rest),
             ["pose", rest @ ..] => crate::moves::pose_cmd(g, rest),
             ["group", rest @ ..] => crate::moves::group_cmd(g, rest),
