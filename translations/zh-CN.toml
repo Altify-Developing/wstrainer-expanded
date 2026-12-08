@@ -903,10 +903,7 @@ font = "Microsoft YaHei UI"
 "Damage enemies do" = "敌人造成的伤害"
 "Enemies miss (accuracy 0)" = "敌人打不中（命中率 0）"
 "Left / Right: AI weapons do 50% to 0% of their damage (experimental)" = "←/→：AI 武器只造成 50% 到 0% 的伤害（实验性）"
-<<<<<<< HEAD
 "People fighting you get accuracy 0; switching it off gives them their own accuracy back (experimental)" = "与你交战的人命中率变为 0；关闭后恢复他们原来的命中率（实验性）"
-=======
-"People fighting you get accuracy 0; it stays on them after you switch it off (experimental)" = "与你交战的人命中率变为 0；关闭后对他们仍然有效（实验性）"
 "Low gravity" = "低重力"
 "half" = "一半"
 "Mars" = "火星"
@@ -916,4 +913,3 @@ font = "Microsoft YaHei UI"
 "low waves" = "小浪"
 "Left / Right: game, half, Mars, Moon; on foot you fall slower and jump higher (switches off on odd reads; experimental)" = "左 / 右：游戏、一半、火星、月球；步行时下落更慢、跳得更高（读数异常时自动关闭；实验性）"
 "Left / Right: game, flat, low waves; scales the sea's wave height (experimental)" = "左 / 右：游戏、平静、小浪；缩放海浪高度（实验性）"
->>>>>>> gaps7
