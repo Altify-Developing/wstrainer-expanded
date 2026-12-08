@@ -270,11 +270,23 @@ const SECTIONS: [(&str, &str, &[usize]); 27] = [
     ("Body sizes", "Size of each body part for you and your partner, 0.25x to 10x, and chest lift, saved per character", &BODY_SIZES),
 ];
 
-const BODY_SIZES: [usize; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 1] = {
-    let mut a = [0; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 1];
-    let mut k = 0;
-    while k < a.len() {
-        a[k] = crate::bodyscale::ACTIONS + k;
+const BODY_SIZES: [usize; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 1 - 2 * crate::bodyscale::HIDDEN.len()] = {
+    let n = crate::bodyscale::PARTS.len();
+    let mut a = [0; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 1 - 2 * crate::bodyscale::HIDDEN.len()];
+    let (mut k, mut j) = (0, 0);
+    while k <= crate::bodyscale::RESET - crate::bodyscale::ACTIONS {
+        let mut hidden = false;
+        let mut h = 0;
+        while h < crate::bodyscale::HIDDEN.len() {
+            if k < 2 * n && k % n == crate::bodyscale::HIDDEN[h] {
+                hidden = true;
+            }
+            h += 1;
+        }
+        if !hidden {
+            a[j] = crate::bodyscale::ACTIONS + k;
+            j += 1;
+        }
         k += 1;
     }
     a

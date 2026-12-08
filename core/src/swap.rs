@@ -229,6 +229,7 @@ struct Applied {
     lucia_slot: u64,
     lucia_index: u32,
     partner_mi: u64,
+    partner_index: u32,
 }
 
 static APPLIED: Mutex<Option<Applied>> = Mutex::new(None);
@@ -258,6 +259,7 @@ fn apply(g: &Game, partner: Option<u64>) -> Result<bool, String> {
             return Ok(false);
         }
         // undo (also when the partner changed); the slot and model info are the game's and stay put
+        patch_cached(g, a.partner_index, a.lucia_index);
         if crate::mem::read::<u32>(a.lucia_slot).is_some() {
             unsafe { (a.lucia_slot as *mut u32).write_volatile(a.lucia_index) };
         }
@@ -278,7 +280,9 @@ fn apply(g: &Game, partner: Option<u64>) -> Result<bool, String> {
         // already swapped by an earlier load of this mod (a hot-reload resets the statics): adopt it,
         // finding Lucia's own model info (still tagged with her key) for the undo
         let own = find_tagged(g, LUCIA_KEY, partner_mi).ok_or("swapped earlier, Lucia's own model not found")?;
-        *st = Some(Applied { partner, lucia_slot, lucia_index: (partner_index & !0x3f_ffff) | own, partner_mi });
+        let lucia_index = (partner_index & !0x3f_ffff) | own;
+        patch_cached(g, lucia_index, partner_index);
+        *st = Some(Applied { partner, lucia_slot, lucia_index, partner_mi, partner_index });
         log!("swap: Lucia's key already uses {partner:016x} (adopted; her own index {own:#x})");
         return Ok(true);
     }
@@ -296,9 +300,48 @@ fn apply(g: &Game, partner: Option<u64>) -> Result<bool, String> {
         ((partner_mi + 0x60) as *mut u64).write_volatile(LUCIA_KEY);
         (lucia_slot as *mut u32).write_volatile(partner_index);
     }
-    *st = Some(Applied { partner, lucia_slot, lucia_index, partner_mi });
+    patch_cached(g, lucia_index, partner_index);
+    *st = Some(Applied { partner, lucia_slot, lucia_index, partner_mi, partner_index });
     log!("swap: Lucia's key now uses {partner:016x} (index {lucia_index:#x} -> {partner_index:#x}, mi {partner_mi:#x})");
     Ok(true)
+}
+
+/// Model references resolved at boot (vtable 0x62f89e0, built at 0x13b0f10: +0x30 u32 model index,
+/// +0x50 u64 key). The lead's reference is resolved before the mod runs, so the map write alone never
+/// reaches her: rewrite the cached index of every Lucia reference. One heap pass; returns the count.
+const MODEL_REF_VT: u64 = 0x62f_89e0;
+
+fn patch_cached(g: &Game, from: u32, to: u32) -> usize {
+    use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_PRIVATE, PAGE_READWRITE, VirtualQuery};
+    let vt = g.base + MODEL_REF_VT;
+    let mut n = 0;
+    let mut at = 0x1_0000u64;
+    let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    while at < 1 << 47 && unsafe { VirtualQuery(at as *const _, &mut mbi, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0 {
+        let (base, size) = (mbi.BaseAddress as u64, mbi.RegionSize as u64);
+        if mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && mbi.Protect == PAGE_READWRITE && size < 1 << 30 {
+            let mut off = 0;
+            while off < size {
+                let len = (size - off).min(1 << 20);
+                if let Some(buf) = crate::mem::read_bytes(base + off, len as usize) {
+                    for i in (0..buf.len().saturating_sub(0x58)).step_by(8) {
+                        if u64::from_le_bytes(buf[i..i + 8].try_into().unwrap()) != vt {
+                            continue;
+                        }
+                        let obj = base + off + i as u64;
+                        if crate::mem::read::<u64>(obj + 0x50) == Some(LUCIA_KEY) && crate::mem::read::<u32>(obj + 0x30) == Some(from) {
+                            unsafe { ((obj + 0x30) as *mut u32).write_volatile(to) };
+                            n += 1;
+                        }
+                    }
+                }
+                off += len;
+            }
+        }
+        at = base + size.max(0x1000);
+    }
+    log!("swap: {n} cached Lucia model reference(s) {from:#x} -> {to:#x}");
+    n
 }
 
 /// The model index (low 22 bits) whose model info carries `key` at +0x60, other than `skip`.
@@ -410,7 +453,7 @@ pub fn tick(g: &Game) {
         }
     }
     let Some((_, outfit)) = partner else { return };
-    if outfit == 0 || !wearing_partner(g) {
+    if outfit == 0 || is_borrowed() || !wearing_partner(g) {
         return;
     }
     let Ok(ped) = crate::game::player_ped(g) else { return };
