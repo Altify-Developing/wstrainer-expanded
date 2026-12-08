@@ -2953,6 +2953,7 @@ mod tests {
         v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS).chain(&crate::bodyscale::PARTS).chain(&crate::bodyscale::WHO));
         // Labels picked at run time and passed to tr as a variable, so the tr("...") scan misses them.
         v.extend(["natural", "implant", "between", "Weight", "Muscle", "Body type"]);
+        v.extend(crate::events::PRESSES.iter().chain(&crate::robbery::MODES));
         v.extend(crate::hotkey::PAD_CHOICES.iter().flat_map(|p| [p.1, p.2]).filter(|s| !s.is_empty()));
         v.extend(crate::bodyscale::SKIN.iter().map(|&i| crate::bodyscale::skin_label(i)).filter(|s| !s.contains(':')).map(|s| &*s.leak()));
         v.extend(TIMES.iter().map(|t| t.1).chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));

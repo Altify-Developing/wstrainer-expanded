@@ -164,7 +164,7 @@ const AUTOS: [u64; 7] = [0, 2, 5, 10, 15, 30, 60];
 static AUTO_LAST: AtomicU64 = AtomicU64::new(0);
 /// What pressing an event row does: 0 start here, 1 teleport to its spot, 2 teleport then start.
 static PRESS_I: AtomicUsize = AtomicUsize::new(0);
-const PRESSES: [&str; 3] = ["start here", "teleport to event spot", "teleport, then start"];
+pub(crate) const PRESSES: [&str; 3] = ["start here", "teleport to event spot", "teleport, then start"];
 /// Spots read from eventspots.txt: (program, points). None until first read.
 static SPOT_LIST: Mutex<Option<Vec<(String, Vec<[f32; 3]>)>>> = Mutex::new(None);
 /// (event, next spot) of the last spot press: each press on the same event goes to its next

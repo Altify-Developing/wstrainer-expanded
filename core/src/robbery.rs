@@ -113,7 +113,7 @@ static HOUR_AT: AtomicU64 = AtomicU64::new(22);
 /// 0 next free-roam in turn, 1 random free-roam, k + 2 always TARGETS[k].
 static PICK_I: AtomicUsize = AtomicUsize::new(0);
 static COOL_MIN: AtomicU64 = AtomicU64::new(10);
-const MODES: [&str; 3] = ["off", "every N minutes", "at a game hour"];
+pub(crate) const MODES: [&str; 3] = ["off", "every N minutes", "at a game hour"];
 const EVERYS: [u64; 6] = [5, 10, 15, 30, 60, 120];
 const COOLS: [u64; 7] = [0, 5, 10, 20, 30, 60, 120];
 /// Unix seconds of the scheduler's last fire (interval mode).
