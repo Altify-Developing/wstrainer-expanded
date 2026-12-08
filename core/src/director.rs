@@ -211,7 +211,7 @@ fn yaw_of(e: u64) -> f32 {
 
 fn selected() -> Result<Item, String> {
     let s = STATE.lock().unwrap();
-    s.items.get(s.sel).cloned().ok_or_else(|| "nothing placed (Director > Spawn)".to_string())
+    s.items.get(s.sel).cloned().ok_or_else(|| tr("nothing placed (Director > Spawn)").to_string())
 }
 
 fn update(ent: u64, f: impl FnOnce(&mut Item)) {
@@ -234,13 +234,13 @@ fn describe(items: &[Item], i: usize) -> String {
     let it = &items[i];
     let p = world_position(it.ent).unwrap_or([0.0; 3]);
     let att = match &it.att {
-        Some(a) => format!(" attached to {}{}", match a.parent {
-            Parent::Me => "you".to_string(),
-            Parent::Ent(e) => items.iter().position(|x| x.ent == e).map_or("an item".into(), |k| format!("#{}", k + 1)),
-        }, if a.bone.is_empty() { String::new() } else { format!(" bone {}", a.bone) }),
+        Some(a) => format!(" {} {}{}", tr("attached to"), match a.parent {
+            Parent::Me => tr("you").to_string(),
+            Parent::Ent(e) => items.iter().position(|x| x.ent == e).map_or(tr("an item").into(), |k| format!("#{}", k + 1)),
+        }, if a.bone.is_empty() { String::new() } else { format!(" {} {}", tr("bone"), a.bone) }),
         None => String::new(),
     };
-    format!("#{} {} {} at ({:.2}, {:.2}, {:.2}) yaw {:.0}{}{}{}{}", i + 1, it.kind.word(), it.name, p[0], p[1], p[2], it.rot[2], if it.frozen { " frozen" } else { "" }, if it.marked { " marked" } else { "" }, att, if it.task.is_empty() { String::new() } else { format!(" [{}]", it.task) })
+    format!("#{} {} {} {} ({:.2}, {:.2}, {:.2}) {} {:.0}{}{}{}{}", i + 1, it.kind.word(), it.name, tr("at"), p[0], p[1], p[2], tr("yaw"), it.rot[2], if it.frozen { format!(" {}", tr("frozen")) } else { String::new() }, if it.marked { format!(" {}", tr("marked")) } else { String::new() }, att, if it.task.is_empty() { String::new() } else { format!(" [{}]", it.task) })
 }
 
 // ---------------------------------------------------------------- spawning
@@ -261,7 +261,7 @@ fn add(item: Item) -> String {
     set_sel(&mut s, k);
     let d = describe(&s.items, s.sel);
     log!("director: placed {d}");
-    format!("placed {d}")
+    tr("placed {what}").replacen("{what}", &d, 1)
 }
 
 fn full() -> bool {
@@ -287,12 +287,12 @@ fn place_ped(g: &Game, key: u64, variant: usize, at: [f32; 3], yaw: f32, ground:
             break;
         }
     }
-    let ent = ent.ok_or("the person was made but not found in the pool")?;
+    let ent = ent.ok_or(tr("the person was made but not found in the pool"))?;
     Ok(Item { kind: Kind::Ped, name: crate::people::name_of(g, key), hash: key, ent, variant, rot: [0.0, 0.0, yaw], frozen: false, collision: true, task: String::new(), att: None, marked: false })
 }
 
 fn place_model(g: &Game, kind: Kind, name: &str, hash: u64, at: [f32; 3], yaw: f32, ground: bool) -> Result<Item, String> {
-    let model = crate::spawn::model_by_hash(g, hash).ok_or_else(|| format!("{name}: not in this build"))?;
+    let model = crate::spawn::model_by_hash(g, hash).ok_or_else(|| tr("{name}: not in this build").replacen("{name}", name, 1))?;
     let bottom = crate::spawn::model_info(g, model).and_then(|mi| read::<f32>(mi + 0x38)).unwrap_or(0.0);
     let z = if ground { crate::spawn::ground_z(g, at[0], at[1], at[2] + 3.0).unwrap_or(at[2] - 1.0) - bottom } else { at[2] };
     let at = [at[0], at[1], z];
@@ -308,7 +308,7 @@ fn place_model(g: &Game, kind: Kind, name: &str, hash: u64, at: [f32; 3], yaw: f
     } else {
         crate::spawn::spawn_model(g, model, at, [-fwd[0], -fwd[1]])
     };
-    let ent = ent.ok_or_else(|| format!("{name}: spawn failed (see log)"))?;
+    let ent = ent.ok_or_else(|| tr("{name}: spawn failed (see log)").replacen("{name}", name, 1))?;
     Ok(Item { kind, name: name.to_string(), hash, ent, variant: 0, rot: [0.0, 0.0, yaw_of(ent)], frozen: false, collision: true, task: String::new(), att: None, marked: false })
 }
 
@@ -341,14 +341,14 @@ fn lookup(kind: Kind, name: &str) -> Option<(String, u64)> {
 
 fn spawn_kind(g: &Game, kind: Kind, name: &str, hash: u64, variant: usize) -> String {
     if full() {
-        return format!("the scene holds {MAX_ITEMS} items already");
+        return tr("the scene holds {n} items already").replacen("{n}", &MAX_ITEMS.to_string(), 1);
     }
     let d = match kind {
         Kind::Ped => 2.5,
         Kind::Prop => 2.0,
         Kind::Vehicle => 5.0,
     };
-    let Some((at, yaw)) = ahead(g, d) else { return "no player".into() };
+    let Some((at, yaw)) = ahead(g, d) else { return tr("no player").into() };
     let r = match kind {
         Kind::Ped => place_ped(g, hash, variant, at, yaw, true),
         _ => place_model(g, kind, name, hash, at, yaw, true),
@@ -367,7 +367,7 @@ pub fn spawn_hash(g: &Game, kind: Kind, name: &str, hash: u64) -> String {
 
 fn spawn_person(g: &Game) -> String {
     let name = crate::people::model_name();
-    let Some(key) = crate::people::key_of(&name) else { return format!("{name}: pick a person in People first") };
+    let Some(key) = crate::people::key_of(&name) else { return tr("{name}: pick a person in People first").replacen("{name}", &name, 1) };
     spawn_kind(g, Kind::Ped, &name, key, PICK.lock().unwrap().0)
 }
 
@@ -376,7 +376,7 @@ fn spawn_prop(g: &Game) -> String {
     let at = PICK.lock().unwrap().1 % list.len().max(1);
     match list.get(at) {
         Some((n, h)) => spawn_kind(g, Kind::Prop, n, *h, 0),
-        None => "no props.txt: use the catalog with 'place catalog picks' on".into(),
+        None => tr("no props.txt: use the catalog with 'place catalog picks' on").into(),
     }
 }
 
@@ -384,7 +384,7 @@ fn spawn_vehicle(g: &Game) -> String {
     let v = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
     match (v != 0).then(|| crate::spawn::vehicle_model_hash(v)).flatten() {
         Some(h) => spawn_kind(g, Kind::Vehicle, &format!("{h:016x}"), h, 0),
-        None => "spawn a vehicle once (Vehicles > Spawn) or turn on 'place catalog picks'".into(),
+        None => tr("spawn a vehicle once (Vehicles > Spawn) or turn on 'place catalog picks'").into(),
     }
 }
 
@@ -394,7 +394,7 @@ fn select_by(by: isize) -> String {
     let mut s = STATE.lock().unwrap();
     s.items.retain(|i| ent_ok(i.ent));
     if s.items.is_empty() {
-        return "nothing placed".into();
+        return tr("nothing placed").into();
     }
     let n = s.items.len() as isize;
     let k = (s.sel.min(s.items.len() - 1) as isize + by).rem_euclid(n) as usize;
@@ -406,7 +406,7 @@ fn select_n(n: usize) -> String {
     let mut s = STATE.lock().unwrap();
     s.items.retain(|i| ent_ok(i.ent));
     if n == 0 || n > s.items.len() {
-        return format!("pick 1..{}", s.items.len());
+        return tr("pick 1..{n}").replacen("{n}", &s.items.len().to_string(), 1);
     }
     set_sel(&mut s, n - 1);
     describe(&s.items, s.sel)
@@ -416,14 +416,14 @@ fn select_nearest() -> String {
     let cam = st::call(|| native(GET_GAMEPLAY_CAM_COORD, &[]).map(|r| st::to_v3(&r))).flatten();
     let mut s = STATE.lock().unwrap();
     s.items.retain(|i| ent_ok(i.ent));
-    let Some(c) = cam else { return "no camera position".into() };
+    let Some(c) = cam else { return tr("no camera position").into() };
     let best = s.items.iter().enumerate().filter_map(|(k, i)| world_position(i.ent).map(|p| (k, (p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)))).min_by(|a, b| a.1.total_cmp(&b.1));
     match best {
         Some((k, _)) => {
             set_sel(&mut s, k);
             describe(&s.items, k)
         }
-        None => "nothing placed".into(),
+        None => tr("nothing placed").into(),
     }
 }
 
@@ -487,7 +487,7 @@ fn mark_kind(kind: Kind, on: Option<bool>) -> String {
         n += 1;
     }
     let total = s.items.iter().filter(|i| i.marked).count();
-    format!("{n} {} {} ({total} marked)", kind.word(), if on { "marked" } else { "unmarked" })
+    if on { tr("{n} {kind} marked ({total} marked)") } else { tr("{n} {kind} unmarked ({total} marked)") }.replacen("{n}", &n.to_string(), 1).replacen("{kind}", kind.word(), 1).replacen("{total}", &total.to_string(), 1)
 }
 
 // ---------------------------------------------------------------- transforms
@@ -526,16 +526,16 @@ fn move_by(g: &Game, d: [f32; 3]) -> String {
             a.off[k] += d[k];
         }
         return match attach_ent(g, it.ent, a) {
-            Ok(a) => format!("offset ({:.2}, {:.2}, {:.2})", a.off[0], a.off[1], a.off[2]),
+            Ok(a) => format!("{} ({:.2}, {:.2}, {:.2})", tr("offset"), a.off[0], a.off[1], a.off[2]),
             Err(e) => e,
         };
     }
     if world_position(it.ent).is_none() {
-        return "the selected item is gone".into();
+        return tr("the selected item is gone").into();
     }
     match move_item(g, &it, d) {
         Some(to) => format!("({:.2}, {:.2}, {:.2})", to[0], to[1], to[2]),
-        None => "move failed".into(),
+        None => tr("move failed").into(),
     }
 }
 
@@ -548,17 +548,17 @@ fn rotate(g: &Game, axis: usize, deg: f32) -> String {
     if let Some(mut a) = it.att.clone() {
         a.rot[axis] = wrap_deg(a.rot[axis] + deg);
         return match attach_ent(g, it.ent, a) {
-            Ok(a) => format!("attached pitch {:.0} roll {:.0} yaw {:.0}", a.rot[0], a.rot[1], a.rot[2]),
+            Ok(a) => tr("attached pitch {p} roll {r} yaw {y}").replacen("{p}", &format!("{:.0}", a.rot[0]), 1).replacen("{r}", &format!("{:.0}", a.rot[1]), 1).replacen("{y}", &format!("{:.0}", a.rot[2]), 1),
             Err(e) => e,
         };
     }
     let mut r = it.rot;
     r[axis] = wrap_deg(r[axis] + deg);
     if !set_rot(g, &it, r) {
-        return "rotate failed".into();
+        return tr("rotate failed").into();
     }
     update(it.ent, |i| i.rot = r);
-    format!("pitch {:.0} roll {:.0} yaw {:.0}", r[0], r[1], r[2])
+    tr("pitch {p} roll {r} yaw {y}").replacen("{p}", &format!("{:.0}", r[0]), 1).replacen("{r}", &format!("{:.0}", r[1]), 1).replacen("{y}", &format!("{:.0}", r[2]), 1)
 }
 
 fn place_at(g: &Game, at: [f32; 3], rot: [f32; 3]) -> String {
@@ -580,19 +580,19 @@ fn to_ground(g: &Game) -> String {
         Err(e) => return e,
     };
     if it.att.is_some() {
-        return "attached: detach first".into();
+        return tr("attached: detach first").into();
     }
     remember("snap to ground", &[it.ent]);
     match ground_item(g, &it) {
-        Ok(z) => format!("on the ground at z {z:.2}"),
+        Ok(z) => tr("on the ground at z {z}").replacen("{z}", &format!("{z:.2}"), 1),
         Err(e) => e,
     }
 }
 
 /// Puts one free item on the ground below it (people stand on it, models sit on their bottom).
 fn ground_item(g: &Game, it: &Item) -> Result<f32, String> {
-    let p = world_position(it.ent).ok_or("the selected item is gone")?;
-    let gz = crate::spawn::ground_z(g, p[0], p[1], p[2] + 2.0).ok_or("no ground below")?;
+    let p = world_position(it.ent).ok_or(tr("the selected item is gone"))?;
+    let gz = crate::spawn::ground_z(g, p[0], p[1], p[2] + 2.0).ok_or(tr("no ground below"))?;
     let z = match it.kind {
         Kind::Ped => gz + 1.0,
         _ => {
@@ -604,7 +604,7 @@ fn ground_item(g: &Game, it: &Item) -> Result<f32, String> {
         set_rot(g, it, it.rot);
         Ok(z)
     } else {
-        Err("move failed".into())
+        Err(tr("move failed").into())
     }
 }
 
@@ -616,7 +616,7 @@ fn set_freeze(g: &Game, on: Option<bool>) -> String {
     let on = on.unwrap_or(!it.frozen);
     st::entity_cmd(g.base, it.ent, FREEZE_ENTITY_POSITION, &[u64::from(on)]);
     update(it.ent, |i| i.frozen = on);
-    format!("{} {}", it.name, if on { "frozen" } else { "free" })
+    format!("{} {}", it.name, if on { tr("frozen") } else { tr("free") })
 }
 
 fn set_collision(g: &Game, on: Option<bool>) -> String {
@@ -627,7 +627,7 @@ fn set_collision(g: &Game, on: Option<bool>) -> String {
     let on = on.unwrap_or(!it.collision);
     st::entity_cmd(g.base, it.ent, SET_ENTITY_COLLISION, &[u64::from(on), 0, 0]);
     update(it.ent, |i| i.collision = on);
-    format!("{} collision {}", it.name, if on { "on" } else { "off" })
+    format!("{} {} {}", it.name, tr("collision"), if on { tr("on") } else { tr("off") })
 }
 
 /// Removes one item from the game, the way its kind was made.
@@ -664,7 +664,7 @@ fn delete_selected(g: &Game) -> String {
     let (it, kids) = {
         let mut s = STATE.lock().unwrap();
         if s.items.is_empty() {
-            return "nothing placed".into();
+            return tr("nothing placed").into();
         }
         let k = s.sel.min(s.items.len() - 1);
         let it = s.items.remove(k);
@@ -678,7 +678,7 @@ fn delete_selected(g: &Game) -> String {
     }
     UNDO_STACK.lock().unwrap().forget(it.ent);
     remove(g, &it);
-    format!("deleted {}", it.name)
+    tr("deleted {name}").replacen("{name}", &it.name, 1)
 }
 
 /// stress.rs: how many items the scene holds.
@@ -698,7 +698,8 @@ pub fn delete_ent(g: &Game, ent: u64) -> bool {
         let Some(k) = s.items.iter().position(|i| i.ent == ent) else { return false };
         s.sel = k;
     }
-    delete_selected(g).starts_with("deleted")
+    delete_selected(g);
+    true
 }
 
 pub fn clear(g: &Game) -> String {
@@ -709,7 +710,7 @@ pub fn clear(g: &Game) -> String {
     for it in &items {
         remove(g, it);
     }
-    format!("cleared {n} items")
+    tr("cleared {n} items").replacen("{n}", &n.to_string(), 1)
 }
 
 /// On unload: hands everything back to the game.
@@ -826,7 +827,7 @@ fn makes_cycle(child: u64, parent: u64, links: &[(u64, u64)]) -> bool {
 fn attach_ent(g: &Game, child: u64, a: Attach) -> Result<Attach, String> {
     let (kid, links, parent_ped) = {
         let s = STATE.lock().unwrap();
-        let kid = s.items.iter().find(|i| i.ent == child).cloned().ok_or("not a placed item")?;
+        let kid = s.items.iter().find(|i| i.ent == child).cloned().ok_or(tr("not a placed item"))?;
         let links: Vec<(u64, u64)> = s.items.iter().filter(|i| i.ent != child).filter_map(|i| match i.att.as_ref()?.parent {
             Parent::Ent(p) => Some((i.ent, p)),
             Parent::Me => None,
@@ -838,18 +839,18 @@ fn attach_ent(g: &Game, child: u64, a: Attach) -> Result<Attach, String> {
         (kid, links, pp)
     };
     let parent = match a.parent {
-        Parent::Me => player_ped(g).ok().ok_or("no player")?,
+        Parent::Me => player_ped(g).ok().ok_or(tr("no player"))?,
         Parent::Ent(e) => e,
     };
     if !ent_ok(parent) || !ent_ok(child) {
-        return Err("the item or its attach target is gone".into());
+        return Err(tr("the item or its attach target is gone").into());
     }
     if makes_cycle(child, parent, &links) {
-        return Err("that would attach the item to itself (through a chain)".into());
+        return Err(tr("that would attach the item to itself (through a chain)").into());
     }
-    let bone = parse_bone(&a.bone).ok_or_else(|| format!("bad bone {}", a.bone))?;
+    let bone = parse_bone(&a.bone).ok_or_else(|| format!("{} {}", tr("bad bone"), a.bone))?;
     if matches!(bone, BoneRef::Id(_)) && !parent_ped {
-        return Err("bones by name are for people: leave the bone out (root) or give =<index>".into());
+        return Err(tr("bones by name are for people: leave the bone out (root) or give =<index>").into());
     }
     if kid.frozen {
         // a frozen entity does not follow its parent
@@ -860,7 +861,7 @@ fn attach_ent(g: &Game, child: u64, a: Attach) -> Result<Attach, String> {
     let r = st::call(move || -> Result<(i32, bool), String> {
         let (c, p) = (st::handle_of(base, child), st::handle_of(base, parent));
         if c[0] == 0 || p[0] == 0 {
-            return Err("no script handle".into());
+            return Err(tr("no script handle").into());
         }
         let idx = match bone {
             BoneRef::Root => 0,
@@ -868,12 +869,12 @@ fn attach_ent(g: &Game, child: u64, a: Attach) -> Result<Attach, String> {
             BoneRef::Id(id) => native(GET_PED_BONE_INDEX, &[p[0], p[1], u64::from(id)]).map_or(-1, |r| r[0] as u32 as i32),
         };
         if idx < 0 {
-            return Err("no such bone on this person (try another, or =<index>)".into());
+            return Err(tr("no such bone on this person (try another, or =<index>)").into());
         }
         native(ATTACH_ENTITY_TO_ENTITY, &[c[0], c[1], p[0], p[1], u64::from(idx as u32), off[0], off[1], rot[0], rot[1], 0, 0, 0, u64::from(is_ped), 2]).ok_or("ATTACH_ENTITY_TO_ENTITY is not in this build")?;
         Ok((idx, native(IS_ENTITY_ATTACHED, &[c[0], c[1]]).is_some_and(|r| r[0] & 0xff != 0)))
     })
-    .ok_or("the script thread did not answer")??;
+    .ok_or(tr("the script thread did not answer"))??;
     if !r.1 {
         log!("director: attach {} (bone index {}): IS_ENTITY_ATTACHED says no", kid.name, r.0);
     }
@@ -899,29 +900,29 @@ fn detach(g: &Game) -> String {
         Err(e) => return e,
     };
     if it.att.is_none() {
-        return format!("{} is not attached", it.name);
+        return tr("{name} is not attached").replacen("{name}", &it.name, 1);
     }
-    if detach_item(g, &it) { format!("{} detached", it.name) } else { "detach failed".into() }
+    if detach_item(g, &it) { tr("{name} detached").replacen("{name}", &it.name, 1) } else { tr("detach failed").into() }
 }
 
 /// `prev` (the item selected before), `near` (the placed item nearest the selected one), `me`,
 /// or a 1-based item number.
 fn target_of(which: &str) -> Result<Parent, String> {
     let s = STATE.lock().unwrap();
-    let me = s.items.get(s.sel).ok_or("nothing placed")?;
+    let me = s.items.get(s.sel).ok_or(tr("nothing placed"))?;
     let pick = |e: u64| (e != me.ent && s.items.iter().any(|i| i.ent == e) && ent_ok(e)).then_some(Parent::Ent(e));
     match which {
         "me" | "you" | "player" => Ok(Parent::Me),
-        "prev" | "previous" => pick(s.prev).ok_or_else(|| "no previous selection: select the target, then the item to attach".into()),
+        "prev" | "previous" => pick(s.prev).ok_or_else(|| tr("no previous selection: select the target, then the item to attach").into()),
         "near" | "nearest" => {
-            let at = world_position(me.ent).ok_or("the selected item is gone")?;
+            let at = world_position(me.ent).ok_or(tr("the selected item is gone"))?;
             s.items
                 .iter()
                 .filter(|i| i.ent != me.ent)
                 .filter_map(|i| world_position(i.ent).map(|p| (i.ent, (p[0] - at[0]).powi(2) + (p[1] - at[1]).powi(2) + (p[2] - at[2]).powi(2))))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|b| Parent::Ent(b.0))
-                .ok_or_else(|| "no other placed item".into())
+                .ok_or_else(|| tr("no other placed item").into())
         }
         n => {
             let k: usize = n.parse().map_err(|_| format!("attach to what? {n}: use a number, prev, near or me"))?;
@@ -957,7 +958,7 @@ fn set_offset(g: &Game, off: [f32; 3], rot: Option<[f32; 3]>) -> String {
         Ok(i) => i,
         Err(e) => return e,
     };
-    let Some(mut a) = it.att.clone() else { return format!("{} is not attached", it.name) };
+    let Some(mut a) = it.att.clone() else { return tr("{name} is not attached").replacen("{name}", &it.name, 1) };
     a.off = off;
     if let Some(r) = rot {
         a.rot = r;
@@ -1001,11 +1002,11 @@ fn marked_count() -> usize {
 fn mark(n: Option<usize>) -> String {
     let mut s = STATE.lock().unwrap();
     let k = n.map_or(s.sel, |n| n.wrapping_sub(1));
-    let Some(it) = s.items.get_mut(k) else { return "pick a placed item".into() };
+    let Some(it) = s.items.get_mut(k) else { return tr("pick a placed item").into() };
     it.marked = !it.marked;
-    let r = format!("#{} {} {}", k + 1, it.name, if it.marked { "marked" } else { "unmarked" });
+    let r = format!("#{} {} {}", k + 1, it.name, if it.marked { tr("marked") } else { tr("unmarked") });
     let n = s.items.iter().filter(|i| i.marked).count();
-    format!("{r} ({n} marked)")
+    format!("{r} ({n} {})", tr("marked"))
 }
 
 fn mark_all(on: bool) -> String {
@@ -1013,23 +1014,23 @@ fn mark_all(on: bool) -> String {
     for it in &mut s.items {
         it.marked = on;
     }
-    format!("{} marked", if on { s.items.len() } else { 0 })
+    format!("{} {}", if on { s.items.len() } else { 0 }, tr("marked"))
 }
 
 fn group_move(g: &Game, d: [f32; 3]) -> String {
     let items = group();
     if items.is_empty() {
-        return "no marked free items (dir mark <n>)".into();
+        return tr("no marked free items (dir mark <n>)").into();
     }
     remember("group move", &items.iter().map(|i| i.ent).collect::<Vec<_>>());
     let moved = items.iter().filter(|it| move_item(g, it, d).is_some()).count();
-    format!("moved {moved}/{} by ({:.2}, {:.2}, {:.2})", items.len(), d[0], d[1], d[2])
+    tr("moved {n}/{total} by {v}").replacen("{n}", &moved.to_string(), 1).replacen("{total}", &items.len().to_string(), 1).replacen("{v}", &format!("({:.2}, {:.2}, {:.2})", d[0], d[1], d[2]), 1)
 }
 
 fn group_rot(g: &Game, deg: f32) -> String {
     let items = group();
     let at: Vec<[f32; 3]> = items.iter().filter_map(|i| world_position(i.ent)).collect();
-    let Some(c) = centre(&at) else { return "no marked free items (dir mark <n>)".into() };
+    let Some(c) = centre(&at) else { return tr("no marked free items (dir mark <n>)").into() };
     remember("group turn", &items.iter().map(|i| i.ent).collect::<Vec<_>>());
     let mut n = 0;
     for it in &items {
@@ -1041,7 +1042,7 @@ fn group_rot(g: &Game, deg: f32) -> String {
         }
         update(it.ent, |i| i.rot = r);
     }
-    format!("turned {n}/{} by {deg:.0} about ({:.2}, {:.2}, {:.2})", items.len(), c[0], c[1], c[2])
+    tr("turned {n}/{total} by {deg} about {v}").replacen("{n}", &n.to_string(), 1).replacen("{total}", &items.len().to_string(), 1).replacen("{deg}", &format!("{deg:.0}"), 1).replacen("{v}", &format!("({:.2}, {:.2}, {:.2})", c[0], c[1], c[2]), 1)
 }
 
 fn group_active() -> bool {
@@ -1136,7 +1137,7 @@ fn undo_count() -> usize {
 
 /// Puts the items of the last step back. Items deleted since, or attached / detached since, are skipped.
 fn undo(g: &Game) -> String {
-    let Some(u) = UNDO_STACK.lock().unwrap().pop() else { return "nothing to undo".into() };
+    let Some(u) = UNDO_STACK.lock().unwrap().pop() else { return tr("nothing to undo").into() };
     let mut n = 0;
     for s in &u.snaps {
         let Some(it) = STATE.lock().unwrap().items.iter().find(|i| i.ent == s.ent).cloned() else { continue };
@@ -1153,7 +1154,7 @@ fn undo(g: &Game) -> String {
         };
         n += usize::from(ok);
     }
-    format!("undid {} ({n}/{} items, {} steps left)", u.what, u.snaps.len(), undo_count())
+    tr("undid {what} ({n}/{total} items, {left} steps left)").replacen("{what}", u.what, 1).replacen("{n}", &n.to_string(), 1).replacen("{total}", &u.snaps.len().to_string(), 1).replacen("{left}", &undo_count().to_string(), 1)
 }
 
 /// Heading (degrees, the game's: forward = (-sin, cos)) that looks from `from` to `to`; None when
@@ -1180,11 +1181,11 @@ fn duplicate(g: &Game, count: usize, gap: Option<f32>) -> String {
         Ok(i) => i,
         Err(e) => return e,
     };
-    let Some(p) = world_position(it.ent) else { return "the selected item is gone".into() };
+    let Some(p) = world_position(it.ent) else { return tr("the selected item is gone").into() };
     let room = MAX_ITEMS.saturating_sub(item_count());
     let count = count.clamp(1, MAX_COPIES).min(room);
     if count == 0 {
-        return format!("the scene holds {MAX_ITEMS} items already");
+        return tr("the scene holds {n} items already").replacen("{n}", &MAX_ITEMS.to_string(), 1);
     }
     // an attached item is copied free, where it hangs
     let rot = if it.att.is_some() { [0.0, 0.0, yaw_of(it.ent)] } else { it.rot };
@@ -1197,7 +1198,7 @@ fn duplicate(g: &Game, count: usize, gap: Option<f32>) -> String {
         })
         .collect();
     let (ok, _, bad) = place_all(g, recs, Vec::new(), 0, "duplicate");
-    format!("{ok} copies of {}{}", it.name, if bad > 0 { format!(", {bad} failed (see log)") } else { String::new() })
+    format!("{}{}", tr("{n} copies of {name}").replacen("{n}", &ok.to_string(), 1).replacen("{name}", &it.name, 1), if bad > 0 { tr(", {n} failed (see log)").replacen("{n}", &bad.to_string(), 1) } else { String::new() })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1268,11 +1269,11 @@ fn layout(shape: Shape, pts: &[[f32; 3]], heading: f32, size: Option<f32>) -> Ve
 fn arrange(g: &Game, shape: Shape, size: Option<f32>, ground: bool) -> String {
     let items = group();
     if items.len() < 2 {
-        return "mark 2 or more free items first (dir mark <n>)".into();
+        return tr("mark 2 or more free items first (dir mark <n>)").into();
     }
     let pts: Vec<[f32; 3]> = items.iter().filter_map(|i| world_position(i.ent)).collect();
     if pts.len() != items.len() {
-        return "a marked item is gone".into();
+        return tr("a marked item is gone").into();
     }
     let size = size.map(|v| v.clamp(0.2, 50.0));
     // the line faces the way the selected item faces (if it is marked), else the first marked
@@ -1307,15 +1308,15 @@ fn face_label(k: usize) -> &'static str {
 /// `cam`, `me`, `prev` (the item selected before), `centre` (of the marked group) or an item number.
 fn face_point(g: &Game, which: &str) -> Result<[f32; 3], String> {
     match which {
-        "cam" | "camera" => st::call(|| native(GET_GAMEPLAY_CAM_COORD, &[]).map(|r| st::to_v3(&r))).flatten().ok_or_else(|| "no camera position".into()),
-        "me" | "you" | "player" => player_ped(g).ok().and_then(world_position).ok_or_else(|| "no player".into()),
+        "cam" | "camera" => st::call(|| native(GET_GAMEPLAY_CAM_COORD, &[]).map(|r| st::to_v3(&r))).flatten().ok_or_else(|| tr("no camera position").into()),
+        "me" | "you" | "player" => player_ped(g).ok().and_then(world_position).ok_or_else(|| tr("no player").into()),
         "centre" | "center" => {
             let at: Vec<[f32; 3]> = group().iter().filter_map(|i| world_position(i.ent)).collect();
-            centre(&at).ok_or_else(|| "no marked free items".into())
+            centre(&at).ok_or_else(|| tr("no marked free items").into())
         }
         "prev" | "previous" => {
             let e = STATE.lock().unwrap().prev;
-            (e != 0 && ent_ok(e)).then(|| world_position(e)).flatten().ok_or_else(|| "no previous selection".into())
+            (e != 0 && ent_ok(e)).then(|| world_position(e)).flatten().ok_or_else(|| tr("no previous selection").into())
         }
         n => {
             let k: usize = n.parse().map_err(|_| format!("face what? {n}: cam, me, prev, centre or a number"))?;
@@ -1335,13 +1336,13 @@ fn face(g: &Game, which: &str, grp: bool) -> String {
         group()
     } else {
         match selected() {
-            Ok(i) if i.att.is_some() => return "attached: use dir offset / dir rot".into(),
+            Ok(i) if i.att.is_some() => return tr("attached: use dir offset / dir rot").into(),
             Ok(i) => vec![i],
             Err(e) => return e,
         }
     };
     if items.is_empty() {
-        return "no marked free items (dir mark <n>)".into();
+        return tr("no marked free items (dir mark <n>)").into();
     }
     remember("face", &items.iter().map(|i| i.ent).collect::<Vec<_>>());
     let mut n = 0;
@@ -1354,7 +1355,7 @@ fn face(g: &Game, which: &str, grp: bool) -> String {
             n += 1;
         }
     }
-    format!("{n}/{} turned to face {which}", items.len())
+    tr("{n}/{total} turned to face {what}").replacen("{n}", &n.to_string(), 1).replacen("{total}", &items.len().to_string(), 1).replacen("{what}", which, 1)
 }
 
 // ---------------------------------------------------------------- people: actions, scenes, poses
@@ -1367,10 +1368,10 @@ pub fn selected_ped() -> Option<u64> {
 fn ped_selected() -> Result<Item, String> {
     let it = selected()?;
     if it.kind != Kind::Ped {
-        return Err(format!("{} is not a person", it.name));
+        return Err(tr("{name} is not a person").replacen("{name}", &it.name, 1));
     }
     if !ent_ok(it.ent) {
-        return Err("the selected person is gone".into());
+        return Err(tr("the selected person is gone").into());
     }
     Ok(it)
 }
@@ -1408,7 +1409,7 @@ fn pose(g: &Game, name: &str) -> String {
     match crate::moves::pose_start(g, it.ent, name, 1.0) {
         Ok(()) => {
             update(it.ent, |i| i.task = format!("pose:{name}"));
-            format!("{}: pose {name}", it.name)
+            tr("{who}: pose {name}").replacen("{who}", &it.name, 1).replacen("{name}", name, 1)
         }
         Err(e) => e,
     }
@@ -1550,7 +1551,7 @@ fn parse_scene(text: &str) -> (Vec<Rec>, Vec<AttRec>, usize) {
 }
 
 fn save(name: &str) -> String {
-    let Some(path) = file(name) else { return "bad name".into() };
+    let Some(path) = file(name) else { return tr("bad name").into() };
     let s = STATE.lock().unwrap();
     let kept: Vec<(&Item, [f32; 3])> = s.items.iter().filter(|i| ent_ok(i.ent)).filter_map(|i| world_position(i.ent).map(|p| (i, p))).collect();
     let recs: Vec<Rec> = kept.iter().map(|(it, p)| Rec { kind: it.kind, hash: it.hash, variant: it.variant, pos: *p, rot: it.rot, frozen: it.frozen, collision: it.collision, task: it.task.clone(), name: it.name.clone() }).collect();
@@ -1568,18 +1569,18 @@ fn save(name: &str) -> String {
         .collect();
     drop(s);
     match std::fs::write(&path, format_scene(&recs, &atts)) {
-        Ok(()) => format!("saved {} items, {} attachments to {}", recs.len(), atts.len(), path.display()),
-        Err(e) => format!("could not save: {e}"),
+        Ok(()) => tr("saved {n} items, {a} attachments to {path}").replacen("{n}", &recs.len().to_string(), 1).replacen("{a}", &atts.len().to_string(), 1).replacen("{path}", &path.display().to_string(), 1),
+        Err(e) => tr("could not save: {e}").replacen("{e}", &e.to_string(), 1),
     }
 }
 
 fn load(g: &Game, name: &str) -> String {
-    let Some(path) = file(name) else { return "bad name".into() };
-    let Ok(text) = std::fs::read_to_string(&path) else { return format!("no {}", path.display()) };
+    let Some(path) = file(name) else { return tr("bad name").into() };
+    let Ok(text) = std::fs::read_to_string(&path) else { return tr("no {name}").replacen("{name}", &path.display().to_string(), 1) };
     clear(g);
     let (recs, atts, bad) = parse_scene(&text);
     let (ok, hung, bad) = place_all(g, recs, atts, bad, "load");
-    format!("loaded {ok} items{}{}", if hung > 0 { format!(", {hung} attachments") } else { String::new() }, if bad > 0 { format!(", {bad} failed (see log)") } else { String::new() })
+    format!("{}{}{}", tr("loaded {n} items").replacen("{n}", &ok.to_string(), 1), if hung > 0 { tr(", {n} attachments").replacen("{n}", &hung.to_string(), 1) } else { String::new() }, if bad > 0 { tr(", {n} failed (see log)").replacen("{n}", &bad.to_string(), 1) } else { String::new() })
 }
 
 /// Places item records and then their attachments (load and Menyoo import): (placed, attached,
@@ -1677,12 +1678,12 @@ fn bone_index(g: &Game, parent: Parent, bone: &str) -> i32 {
 
 /// devcmd `dir export <name>`: the scene as Menyoo SpoonerPlacements.
 fn export_xml(g: &Game, name: &str) -> String {
-    let Some(path) = xml_file(name) else { return "bad name".into() };
+    let Some(path) = xml_file(name) else { return tr("bad name").into() };
     let ps = placements(g);
     let atts = ps.iter().filter(|p| p.attach.is_some()).count();
     match std::fs::write(&path, director_xml::write_placements(&ps)) {
-        Ok(()) => format!("exported {} items, {atts} attachments to {}", ps.len(), path.display()),
-        Err(e) => format!("could not export: {e}"),
+        Ok(()) => tr("exported {n} items, {a} attachments to {path}").replacen("{n}", &ps.len().to_string(), 1).replacen("{a}", &atts.to_string(), 1).replacen("{path}", &path.display().to_string(), 1),
+        Err(e) => tr("could not export: {e}").replacen("{e}", &e.to_string(), 1),
     }
 }
 
@@ -1788,15 +1789,15 @@ fn import_recs(im: &director_xml::Import, resolve: &mut Resolver) -> (Vec<Rec>, 
 /// devcmd `dir import <name>`: places director-<name>.xml (or <name>.xml) beside the log.
 fn import_xml(g: &Game, name: &str) -> String {
     let name = name.strip_suffix(".xml").unwrap_or(name);
-    let Some(ours) = xml_file(name) else { return "bad name".into() };
+    let Some(ours) = xml_file(name) else { return tr("bad name").into() };
     // a Menyoo file dropped in as is: <name>.xml beside director-<name>.xml
     let theirs = ours.file_name().and_then(|f| f.to_str()).and_then(|f| f.strip_prefix("director-")).map(|f| ours.with_file_name(f));
-    let Some(path) = [Some(ours), theirs].into_iter().flatten().find(|p| p.exists()) else { return format!("no director-{name}.xml or {name}.xml in the mod folder") };
+    let Some(path) = [Some(ours), theirs].into_iter().flatten().find(|p| p.exists()) else { return tr("no director-{name}.xml or {name}.xml in the mod folder").replace("{name}", name) };
     if std::fs::metadata(&path).map_or(true, |m| m.len() > director_xml::MAX_BYTES) {
-        return format!("{}: missing or larger than {} MB", path.display(), director_xml::MAX_BYTES >> 20);
+        return tr("{path}: missing or larger than {n} MB").replacen("{path}", &path.display().to_string(), 1).replacen("{n}", &(director_xml::MAX_BYTES >> 20).to_string(), 1);
     }
-    let Ok(bytes) = std::fs::read(&path) else { return format!("could not read {}", path.display()) };
-    import_text(g, &director_xml::decode(&bytes), &path.display().to_string(), "imported")
+    let Ok(bytes) = std::fs::read(&path) else { return tr("could not read {path}").replacen("{path}", &path.display().to_string(), 1) };
+    import_text(g, &director_xml::decode(&bytes), &path.display().to_string(), tr("imported {n} items"))
 }
 
 /// Places a SpoonerPlacements document (`what` names it in the log). A scene preset
@@ -1813,7 +1814,7 @@ fn import_text(g: &Game, xml: &str, what: &str, verb: &str) -> String {
         clear(g);
     }
     if im.preset {
-        let Some((me, heading)) = my_frame(g) else { return "no player".into() };
+        let Some((me, heading)) = my_frame(g) else { return tr("no player").into() };
         for p in &mut im.placements {
             preset_to_world(g, p, me, heading);
         }
@@ -1829,10 +1830,11 @@ fn import_text(g: &Game, xml: &str, what: &str, verb: &str) -> String {
     let (ok, hung, bad) = place_all(g, recs, atts, im.bad, "import");
     log!("director: import {what}: {ok} placed, {hung} attached, {skipped} skipped, {bad} failed, {} over the limit", im.over);
     format!(
-        "{verb} {ok} items{}{}{}",
-        if hung > 0 { format!(", {hung} attachments") } else { String::new() },
-        if skipped + bad > 0 { format!(", {} skipped or failed (see log)", skipped + bad) } else { String::new() },
-        if im.over > 0 { format!(", {} over the {} limit", im.over, director_xml::MAX_PLACEMENTS) } else { String::new() }
+        "{}{}{}{}",
+        verb.replacen("{n}", &ok.to_string(), 1),
+        if hung > 0 { tr(", {n} attachments").replacen("{n}", &hung.to_string(), 1) } else { String::new() },
+        if skipped + bad > 0 { tr(", {n} skipped or failed (see log)").replacen("{n}", &(skipped + bad).to_string(), 1) } else { String::new() },
+        if im.over > 0 { tr(", {n} over the {max} limit").replacen("{n}", &im.over.to_string(), 1).replacen("{max}", &director_xml::MAX_PLACEMENTS.to_string(), 1) } else { String::new() }
     )
 }
 
@@ -1980,9 +1982,9 @@ fn preset_to_world(g: &Game, p: &mut director_xml::Placement, me: [f32; 3], head
 /// Places a catalog prop `dist()` metres in front of you, on the ground, facing you.
 fn place_prop(g: &Game, p: &CatProp) -> String {
     if full() {
-        return format!("the scene holds {MAX_ITEMS} items already");
+        return tr("the scene holds {n} items already").replacen("{n}", &MAX_ITEMS.to_string(), 1);
     }
-    let Some((at, yaw)) = ahead(g, dist()) else { return "no player".into() };
+    let Some((at, yaw)) = ahead(g, dist()) else { return tr("no player").into() };
     match place_model(g, Kind::Prop, &p.name, p.hash, at, yaw, true) {
         Ok(it) => add(it),
         Err(e) => e,
@@ -1992,7 +1994,7 @@ fn place_prop(g: &Game, p: &CatProp) -> String {
 fn place_picked(g: &Game) -> String {
     match cat_pick() {
         Some((_, _, Some(p))) => place_prop(g, &p),
-        _ => "no director-catalog.tsv (the catalog data file is missing)".into(),
+        _ => tr("no director-catalog.tsv (the catalog data file is missing)").into(),
     }
 }
 
@@ -2003,13 +2005,13 @@ fn bring(g: &Game) -> String {
         Err(e) => return e,
     };
     if it.att.is_some() {
-        return "attached: detach first".into();
+        return tr("attached: detach first").into();
     }
-    let Some((at, yaw)) = ahead(g, dist()) else { return "no player".into() };
+    let Some((at, yaw)) = ahead(g, dist()) else { return tr("no player").into() };
     remember("bring", &[it.ent]);
     let rot = [it.rot[0], it.rot[1], yaw];
     if !crate::spawn::teleport(g, it.ent, at) || !set_rot(g, &it, rot) {
-        return "move failed".into();
+        return tr("move failed").into();
     }
     update(it.ent, |i| i.rot = rot);
     let it = Item { rot, ..it };
@@ -2060,11 +2062,11 @@ fn preset_file(name: &str) -> Option<std::path::PathBuf> {
 /// The scene as a preset: every placed item relative to you (X right, Y ahead, Z above the ground
 /// below it, Yaw from your heading), with outfit and action; attachments as in the XML export.
 fn save_preset(g: &Game, name: &str) -> String {
-    let Some(path) = preset_file(name) else { return "bad name".into() };
-    let Some((me, heading)) = my_frame(g) else { return "no player".into() };
+    let Some(path) = preset_file(name) else { return tr("bad name").into() };
+    let Some((me, heading)) = my_frame(g) else { return tr("no player").into() };
     let mut ps = placements(g);
     if ps.is_empty() {
-        return "nothing placed".into();
+        return tr("nothing placed").into();
     }
     for p in &mut ps {
         let gz = crate::spawn::ground_z(g, p.pos[0], p.pos[1], p.pos[2] + 2.0).unwrap_or(me[2] - 1.0);
@@ -2075,24 +2077,24 @@ fn save_preset(g: &Game, name: &str) -> String {
     match std::fs::write(&path, director_xml::write_doc(&ps, true)) {
         Ok(()) => {
             scan_presets();
-            format!("saved preset {} ({} items) to {}", path.file_stem().and_then(|s| s.to_str()).unwrap_or(name), ps.len(), path.display())
+            tr("saved preset {name} ({n} items) to {path}").replacen("{name}", path.file_stem().and_then(|s| s.to_str()).unwrap_or(name), 1).replacen("{n}", &ps.len().to_string(), 1).replacen("{path}", &path.display().to_string(), 1)
         }
-        Err(e) => format!("could not save: {e}"),
+        Err(e) => tr("could not save: {e}").replacen("{e}", &e.to_string(), 1),
     }
 }
 
 /// Places a preset around you (adds to the scene; Clear first for a fresh one). A file beside the
 /// log wins over the shipped starter of the same name.
 fn load_preset(g: &Game, name: &str) -> String {
-    let Some(path) = preset_file(name) else { return "bad name".into() };
+    let Some(path) = preset_file(name) else { return tr("bad name").into() };
     let file_name = path.file_name().and_then(|f| f.to_str()).unwrap_or_default().to_string();
     let text = match std::fs::metadata(&path) {
-        Ok(m) if m.len() > director_xml::MAX_BYTES => return format!("{}: larger than {} MB", path.display(), director_xml::MAX_BYTES >> 20),
+        Ok(m) if m.len() > director_xml::MAX_BYTES => return tr("{path}: larger than {n} MB").replacen("{path}", &path.display().to_string(), 1).replacen("{n}", &(director_xml::MAX_BYTES >> 20).to_string(), 1),
         Ok(_) => std::fs::read(&path).ok().map(|b| director_xml::decode(&b)),
         Err(_) => crate::props::data_text(&file_name),
     };
-    let Some(text) = text else { return format!("no {file_name}") };
-    import_text(g, &text, &file_name, "preset: placed")
+    let Some(text) = text else { return tr("no {name}").replacen("{name}", &file_name, 1) };
+    import_text(g, &text, &file_name, tr("preset: placed {n} items"))
 }
 
 // ---------------------------------------------------------------- move mode (keys / pad)
@@ -2171,32 +2173,32 @@ pub fn tick(g: &Game) {
 
 pub fn label(i: usize) -> String {
     let (var, prop, _, pz) = *PICK.lock().unwrap();
-    let onoff = |b: bool| if b { "on" } else { "off" };
-    let sel = || selected().map_or("none".to_string(), |it| format!("{} {}", it.kind.word(), it.name));
+    let onoff = |b: bool| if b { tr("on") } else { tr("off") };
+    let sel = || selected().map_or(tr("none").to_string(), |it| format!("{} {}", it.kind.word(), it.name));
     match i {
-        SPAWN_PERSON => format!("Spawn person: {} (outfit {})", crate::people::model_name(), if var == 0 { "default".into() } else { var.to_string() }),
-        SPAWN_PROP => format!("Spawn prop: {}", crate::props::list().get(prop % crate::props::list().len().max(1)).map_or("(props.txt)", |p| p.0.as_str())),
-        SPAWN_VEHICLE => "Spawn the last spawned vehicle model".into(),
-        CAPTURE => format!("Place catalog picks in the scene: {}", onoff(capturing())),
+        SPAWN_PERSON => format!("{}: {} ({} {})", tr("Spawn person"), crate::people::model_name(), tr("outfit"), if var == 0 { tr("default").into() } else { var.to_string() }),
+        SPAWN_PROP => format!("{}: {}", tr("Spawn prop"), crate::props::list().get(prop % crate::props::list().len().max(1)).map_or("(props.txt)", |p| p.0.as_str())),
+        SPAWN_VEHICLE => tr("Spawn the last spawned vehicle model").into(),
+        CAPTURE => format!("{}: {}", tr("Place catalog picks in the scene"), onoff(capturing())),
         SELECT => {
             let s = STATE.lock().unwrap();
-            format!("Selected: {}/{}  {}", (s.sel + 1).min(s.items.len()), s.items.len(), drop_then(s, sel))
+            format!("{}: {}/{}  {}", tr("Selected"), (s.sel + 1).min(s.items.len()), s.items.len(), drop_then(s, sel))
         }
-        NEAREST => "Select nearest to the camera".into(),
-        MOVE => format!("Move mode (arrows, PgUp/PgDn, Q/E; pad D-pad, LT/RT, LB/RB): {}", onoff(MOVING.load(Ordering::Relaxed))),
-        STEP => format!("Step: {}", STEPS[STEP_AT.load(Ordering::Relaxed) % STEPS.len()].0),
-        GROUND => "Snap to ground".into(),
-        FREEZE => format!("Frozen: {}", selected().map_or("-", |i| onoff(i.frozen))),
-        COLLISION => format!("Collision: {}", selected().map_or("-", |i| onoff(i.collision))),
-        DELETE => "Delete selected".into(),
-        ACT => format!("Action: {}", crate::actions::names().get(PICK.lock().unwrap().1 % crate::actions::names().len().max(1)).copied().unwrap_or("-")),
-        SCENE => format!("Scene: {}", scene_names().get(PICK.lock().unwrap().2 % scene_names().len().max(1)).copied().unwrap_or("-")),
-        POSE => format!("Pose: {}", pose_names().get(pz % pose_names().len().max(1)).copied().unwrap_or("-")),
-        STOP => "Stop the selected person's action".into(),
-        CAMERA => format!("Free camera: {}", onoff(crate::toggles::is_on(crate::toggles::NAMES.iter().position(|n| n.eq_ignore_ascii_case("Free camera")).unwrap_or(35)))),
-        SAVE => "Save scene (director-quick.txt)".into(),
-        LOAD => "Load scene (director-quick.txt)".into(),
-        CLEAR => "Clear the scene".into(),
+        NEAREST => tr("Select nearest to the camera").into(),
+        MOVE => format!("{}: {}", tr("Move mode (arrows, PgUp/PgDn, Q/E; pad D-pad, LT/RT, LB/RB)"), onoff(MOVING.load(Ordering::Relaxed))),
+        STEP => format!("{}: {}", tr("Step"), STEPS[STEP_AT.load(Ordering::Relaxed) % STEPS.len()].0),
+        GROUND => tr("Snap to ground").into(),
+        FREEZE => format!("{}: {}", tr("Frozen"), selected().map_or("-", |i| onoff(i.frozen))),
+        COLLISION => format!("{}: {}", tr("Collision"), selected().map_or("-", |i| onoff(i.collision))),
+        DELETE => tr("Delete selected").into(),
+        ACT => format!("{}: {}", tr("Action"), crate::actions::names().get(PICK.lock().unwrap().1 % crate::actions::names().len().max(1)).copied().unwrap_or("-")),
+        SCENE => format!("{}: {}", tr("Scene"), scene_names().get(PICK.lock().unwrap().2 % scene_names().len().max(1)).copied().unwrap_or("-")),
+        POSE => format!("{}: {}", tr("Pose"), pose_names().get(pz % pose_names().len().max(1)).copied().unwrap_or("-")),
+        STOP => tr("Stop the selected person's action").into(),
+        CAMERA => format!("{}: {}", tr("Free camera"), onoff(crate::toggles::is_on(crate::toggles::NAMES.iter().position(|n| n.eq_ignore_ascii_case("Free camera")).unwrap_or(35)))),
+        SAVE => tr("Save scene (director-quick.txt)").into(),
+        LOAD => tr("Load scene (director-quick.txt)").into(),
+        CLEAR => tr("Clear the scene").into(),
         ATTACH => format!("{}: {}", tr("Attach selected to"), [tr("previous selection"), tr("nearest placed"), tr("you")][ATT_PICK.lock().unwrap().0 % TARGETS.len()]),
         BONE => format!("{}: {}", tr("Attach bone"), bone_name(ATT_PICK.lock().unwrap().1)),
         DETACH => match selected().ok().and_then(|i| i.att) {
@@ -2266,16 +2268,16 @@ fn drop_then(s: std::sync::MutexGuard<State>, f: impl FnOnce() -> String) -> Str
 
 pub fn help(i: usize) -> &'static str {
     match i {
-        SPAWN_PERSON => "Places the person picked in People (Left / Right: outfit variant)",
-        SPAWN_PROP => "Places a prop of props.txt (Left / Right: which)",
-        SPAWN_VEHICLE => "Places another of the last vehicle model you spawned",
-        CAPTURE => "On: picking a prop, building, vehicle or person in the catalogs places it in the scene",
-        SELECT => "Left / Right: previous / next placed item",
-        MOVE => "Menu closed: arrows / D-pad move X / Y, PgUp / PgDn or RT / LT height, Q / E or LB / RB rotate",
-        STEP => "1 cm / 1 degree, 10 cm / 15 degrees, 1 m / 15 degrees",
-        ACT => "Left / Right: which action; Enter plays it on the selected person",
-        POSE => "Left / Right: which held pose (moves.rs); Enter starts it on the selected person",
-        SCENE => "Left / Right: which scene; it casts the people nearest you, so stand by the selected person",
+        SPAWN_PERSON => tr("Places the person picked in People (Left / Right: outfit variant)"),
+        SPAWN_PROP => tr("Places a prop of props.txt (Left / Right: which)"),
+        SPAWN_VEHICLE => tr("Places another of the last vehicle model you spawned"),
+        CAPTURE => tr("On: picking a prop, building, vehicle or person in the catalogs places it in the scene"),
+        SELECT => tr("Left / Right: previous / next placed item"),
+        MOVE => tr("Menu closed: arrows / D-pad move X / Y, PgUp / PgDn or RT / LT height, Q / E or LB / RB rotate"),
+        STEP => tr("1 cm / 1 degree, 10 cm / 15 degrees, 1 m / 15 degrees"),
+        ACT => tr("Left / Right: which action; Enter plays it on the selected person"),
+        POSE => tr("Left / Right: which held pose (moves.rs); Enter starts it on the selected person"),
+        SCENE => tr("Left / Right: which scene; it casts the people nearest you, so stand by the selected person"),
         SAVE | LOAD => "mods\\worldsmith\\director-quick.txt; devcmd dir save / load <name> for others",
         ATTACH => tr("Left / Right: attach to the item selected before, the nearest placed item, or you; Enter attaches. Move mode then moves the offset"),
         BONE => tr("Left / Right: which bone when the target is a person (root for props and vehicles); Enter attaches"),
@@ -2298,7 +2300,7 @@ pub fn help(i: usize) -> &'static str {
         TURN => tr("Left / Right: step size; Enter turns the selected item by it (undo puts it back)"),
         PRESET => tr("Left / Right: which preset; Enter places it around you, added to the scene (Clear first for a fresh one)"),
         PRESET_SAVE => tr("Saves every placed item relative to you, with outfits and actions; devcmd dir preset save <name> for other names"),
-        _ => "Director: build and frame a scene",
+        _ => tr("Director: build and frame a scene"),
     }
 }
 
@@ -2409,9 +2411,9 @@ pub fn activate(g: &Game, i: usize) -> String {
         FREEZE => set_freeze(g, None),
         COLLISION => set_collision(g, None),
         DELETE => delete_selected(g),
-        ACT => crate::actions::names().get(p.1 % crate::actions::names().len().max(1)).map_or("no actions".into(), |n| act(g, n)),
-        SCENE => scene_names().get(p.2 % scene_names().len().max(1)).map_or("no scenes".into(), |n| scene(g, n)),
-        POSE => pose_names().get(p.3 % pose_names().len().max(1)).map_or("no poses".into(), |n| pose(g, n)),
+        ACT => crate::actions::names().get(p.1 % crate::actions::names().len().max(1)).map_or(tr("no actions").into(), |n| act(g, n)),
+        SCENE => scene_names().get(p.2 % scene_names().len().max(1)).map_or(tr("no scenes").into(), |n| scene(g, n)),
+        POSE => pose_names().get(p.3 % pose_names().len().max(1)).map_or(tr("no poses").into(), |n| pose(g, n)),
         STOP => stop(g),
         CAMERA => camera(),
         SAVE => save("quick"),
