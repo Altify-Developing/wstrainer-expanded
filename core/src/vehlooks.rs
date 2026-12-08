@@ -3,7 +3,7 @@
 //! Vehicle looks: neon, plates, wheels and window tint for the car you are in or next to. GTA VI
 //! has no neon, plate or tint commands; these are the model's own catalog items in the slots
 //! named neon, plate(s), wheels / rims / tyres and windows, installed like the other tuning items.
-//! Plate text has no known command. Experimental.
+//! Tyres is the tyre slots alone. Plate text has no known command. Experimental.
 
 use crate::lang::tr;
 use crate::locate::Game;
@@ -14,20 +14,24 @@ const NEON: &[u32] = &[0x91CA_96EE];
 const PLATES: &[u32] = &[0x1187_E851, 0xA195_3647];
 const WHEELS: &[u32] = &[0x975A_C445, 0x5473_80DF, 0x5FBD_8E4D, 0x85BE_39BE];
 const WINDOWS: &[u32] = &[0xBF7D_CC43];
-const KINDS: [&[u32]; 4] = [NEON, PLATES, WHEELS, WINDOWS];
+/// Tyres only: the slots named tyres, tyre and tire (Wheels above also includes tyres). GTA VI
+/// has no wheel-type, custom-tyre or tyre-smoke command, so tyre types are catalog items too.
+const TYRES: &[u32] = &[0x85BE_39BE, 0x6D3A_1CE5, 0xE8A4_BB1E];
+const KINDS: [&[u32]; 5] = [NEON, PLATES, WHEELS, WINDOWS, TYRES];
 
 pub const BASE: usize = 4200;
 pub const END: usize = BASE + KINDS.len();
-pub const IDS: [usize; 4] = [BASE, BASE + 1, BASE + 2, BASE + 3];
+pub const IDS: [usize; 5] = [BASE, BASE + 1, BASE + 2, BASE + 3, BASE + 4];
 
-static AT: [AtomicUsize; 4] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+static AT: [AtomicUsize; 5] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
 
 fn name(k: usize) -> &'static str {
     match k {
         0 => tr("Neon"),
         1 => tr("Plate style"),
         2 => tr("Wheels"),
-        _ => tr("Window tint"),
+        3 => tr("Window tint"),
+        _ => tr("Tyres"),
     }
 }
 
@@ -70,4 +74,16 @@ pub fn step(g: &Game, i: usize, fwd: bool) -> String {
     let ok = crate::spawn::install_item(g, v, items[next - 1]);
     crate::log!("vehlooks: {} {next}/{n} item {:#x} on {v:#x}: {ok}", name(k), items[next - 1]);
     if ok { format!("{} {next} / {n}", name(k)) } else { format!("{} {next} / {n}: {}", name(k), tr("not installed")) }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::actions::joaat;
+
+    #[test]
+    fn tyre_slots_are_the_named_hashes() {
+        assert_eq!(super::TYRES, &[joaat("tyres"), joaat("tyre"), joaat("tire")]);
+        assert!(super::TYRES.iter().all(|t| !super::NEON.contains(t) && !super::WINDOWS.contains(t)));
+        assert_eq!(super::IDS.len(), super::KINDS.len());
+    }
 }
