@@ -558,8 +558,13 @@ pub const VIGNETTES: [(&str, [f32; 4]); 8] = [
 ];
 pub static VIGNETTE: AtomicU32 = AtomicU32::new(0);
 const SLOT: usize = 0x80;
+/// Threads inside the vignette stub (lock inc on entry, lock dec before ret), so vignette_off
+/// knows when its page may be retired.
+const BUSY: usize = 0x88;
 const PRESETS: usize = 0x90;
 static VIGNETTE_AT: AtomicU64 = AtomicU64::new(0);
+/// The vignette stub page (kept after vignette_off, for retiring it).
+static VIGNETTE_PAGE: AtomicU64 = AtomicU64::new(0);
 static VIGNETTE_SLOT: AtomicU64 = AtomicU64::new(0);
 static VIGNETTE_FAILED: AtomicBool = AtomicBool::new(false);
 
@@ -590,6 +595,7 @@ fn vignette(on: bool) {
         let ok = crate::mem::read::<[u8; 16]>(site) == Some(TC_TASK_CODE)
             && crate::vmhook::patch_with(site, u64::from_le_bytes(TC_TASK_CODE[..8].try_into().unwrap()), |t, _| {
                 VIGNETTE_SLOT.store(t + SLOT as u64, Ordering::SeqCst);
+                VIGNETTE_PAGE.store(t, Ordering::SeqCst);
                 vignette_stub(b, t, k)
             }, 3);
         if ok {
@@ -608,16 +614,28 @@ fn vignette(on: bool) {
     }
 }
 
+/// `lock inc` (0x05) / `lock dec` (0x0d) qword [rip + to BUSY], appended to `c`.
+fn busy_count(c: &mut Vec<u8>, op: u8) {
+    c.extend([0xf0, 0x48, 0xff, op]);
+    let next = c.len() + 4;
+    c.extend(((BUSY as i64 - next as i64) as i32).to_le_bytes());
+}
+
 fn vignette_stub(b: u64, t: u64, k: usize) -> Vec<u8> {
-    let mut c = vec![0x48, 0x83, 0xec, 0x28, 0x48, 0xb8];
+    let mut c = vec![];
+    busy_count(&mut c, 0x05);
+    c.extend([0x48, 0x83, 0xec, 0x28, 0x48, 0xb8]);
     c.extend((b + TC_UPDATE).to_le_bytes());
     c.extend([0xff, 0xd0, 0x48, 0xb8]);
     c.extend((t + SLOT as u64).to_le_bytes());
     c.extend([0x48, 0x8b, 0x00, 0x0f, 0x10, 0x00, 0x48, 0xb8]);
     c.extend((b + TC_VIGNETTE).to_le_bytes());
-    c.extend([0x0f, 0x11, 0x00, 0xb0, 0x01, 0x48, 0x83, 0xc4, 0x28, 0xc3]);
+    c.extend([0x0f, 0x11, 0x00, 0xb0, 0x01]);
+    busy_count(&mut c, 0x0d);
+    c.extend([0x48, 0x83, 0xc4, 0x28, 0xc3]);
     c.resize(SLOT, 0xcc);
     c.extend((t + (PRESETS + 16 * k) as u64).to_le_bytes());
+    // BUSY starts at 0
     c.resize(PRESETS, 0);
     c.extend(VIGNETTES.iter().flat_map(|p| p.1).flat_map(f32::to_le_bytes));
     c
@@ -629,7 +647,31 @@ pub fn vignette_off() {
         VIGNETTE_SLOT.store(0, Ordering::SeqCst);
         unsafe { crate::vmhook::store_code(site, u64::from_le_bytes(TC_TASK_CODE[..8].try_into().unwrap())) };
         crate::log!("toggles: vignette back to the game's (timecycle task restored)");
+        // the script thread must not wait here (the timecycle task may wait on it); the page is
+        // then left unretired and the next vignette gets a fresh one if its code differs
+        if !crate::scriptthread::on_script_thread() {
+            retire_vignette(site);
+        }
     }
+}
+
+/// Waits (up to 1 s) until no thread is inside the vignette stub, then retires its page.
+fn retire_vignette(site: u64) {
+    let page = VIGNETTE_PAGE.load(Ordering::SeqCst);
+    if page == 0 {
+        return;
+    }
+    // a thread that has just taken the jump has not counted itself yet
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let busy = unsafe { &*((page + BUSY as u64) as *const AtomicU64) };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while busy.load(Ordering::SeqCst) != 0 {
+        if std::time::Instant::now() > end {
+            return crate::log!("toggles: vignette stub still busy after 1 s; its page is kept");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    crate::vmhook::retire(site);
 }
 
 fn restore(i: usize, c: &Ctx) {
@@ -1106,19 +1148,42 @@ fn cam_off() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn vignette_stub_counts_threads_in_and_out() {
+        let c = super::vignette_stub(0x1_4000_0000, 0x1_3000_0000, 2);
+        assert_eq!(c.len(), super::PRESETS + 16 * super::VIGNETTES.len());
+        // both lock inc / lock dec address BUSY, relative to the next instruction
+        let locks: Vec<usize> = (0..super::SLOT - 8).filter(|&i| c[i..i + 3] == [0xf0, 0x48, 0xff]).collect();
+        assert_eq!(locks.len(), 2);
+        assert_eq!((c[locks[0] + 3], c[locks[1] + 3]), (0x05, 0x0d));
+        for i in locks {
+            let disp = i32::from_le_bytes(c[i + 4..i + 8].try_into().unwrap()) as i64;
+            assert_eq!(i as i64 + 8 + disp, super::BUSY as i64);
+        }
+        // returns 1 in al after the count goes down, as the game's own code does
+        let ret = c.iter().position(|&b| b == 0xc3).unwrap();
+        assert_eq!(c[ret - 14..ret - 9], [0xb0, 0x01, 0xf0, 0x48, 0xff]);
+        assert_eq!(c[ret - 4..=ret], [0x48, 0x83, 0xc4, 0x28, 0xc3]);
+        assert!(ret < super::SLOT);
+        assert_eq!(c[super::BUSY..super::BUSY + 8], [0; 8]);
+    }
+
+    #[test]
     fn vignette_stub_layout() {
         use super::{PRESETS, SLOT, VIGNETTES};
         let (b, t) = (0x7ff0_0000_0000, 0x7fef_0000_0000);
         let c = super::vignette_stub(b, t, 5);
         let q = |at: usize| u64::from_le_bytes(c[at..at + 8].try_into().unwrap());
-        assert_eq!(c[..6], [0x48, 0x83, 0xec, 0x28, 0x48, 0xb8]);
-        assert_eq!(q(6), b + 0x052a_9590);
-        assert_eq!(c[14..18], [0xff, 0xd0, 0x48, 0xb8]);
-        assert_eq!(q(18), t + SLOT as u64);
-        assert_eq!(c[26..34], [0x48, 0x8b, 0x00, 0x0f, 0x10, 0x00, 0x48, 0xb8]);
-        assert_eq!(q(34), b + 0x0ab4_98c8);
-        assert_eq!(c[42..52], [0x0f, 0x11, 0x00, 0xb0, 0x01, 0x48, 0x83, 0xc4, 0x28, 0xc3]);
-        assert!(c[52..SLOT].iter().all(|&x| x == 0xcc));
+        assert_eq!(c[..8], [0xf0, 0x48, 0xff, 0x05, 0x80, 0, 0, 0], "lock inc qword [rip + 0x80] = BUSY");
+        assert_eq!(c[8..14], [0x48, 0x83, 0xec, 0x28, 0x48, 0xb8]);
+        assert_eq!(q(14), b + 0x052a_9590);
+        assert_eq!(c[22..26], [0xff, 0xd0, 0x48, 0xb8]);
+        assert_eq!(q(26), t + SLOT as u64);
+        assert_eq!(c[34..42], [0x48, 0x8b, 0x00, 0x0f, 0x10, 0x00, 0x48, 0xb8]);
+        assert_eq!(q(42), b + 0x0ab4_98c8);
+        assert_eq!(c[50..55], [0x0f, 0x11, 0x00, 0xb0, 0x01]);
+        assert_eq!(c[55..63], [0xf0, 0x48, 0xff, 0x0d, 0x49, 0, 0, 0], "lock dec qword [rip + 0x49] = BUSY");
+        assert_eq!(c[63..68], [0x48, 0x83, 0xc4, 0x28, 0xc3]);
+        assert!(c[68..SLOT].iter().all(|&x| x == 0xcc));
         assert_eq!(q(SLOT), t + PRESETS as u64 + 16 * 5);
         assert_eq!(c.len(), PRESETS + 16 * VIGNETTES.len());
         let f = |at: usize| f32::from_le_bytes(c[at..at + 4].try_into().unwrap());

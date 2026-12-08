@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualProtect,
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -45,18 +45,48 @@ fn entry_trampoline(back: u64) -> Vec<u8> {
     c
 }
 
-pub(crate) fn patch(site: u64, expect: u64, code: impl FnOnce(u64) -> Vec<u8>, nops: usize) -> bool {
+pub(crate) fn patch(site: u64, expect: u64, code: impl Fn(u64) -> Vec<u8>, nops: usize) -> bool {
     patch_with(site, expect, |_, back| code(back), nops)
 }
 
-pub(crate) fn patch_with(site: u64, expect: u64, code: impl FnOnce(u64, u64) -> Vec<u8>, nops: usize) -> bool {
+/// Hooks `site` (which must hold `expect`) with a jump to a stub page near it holding
+/// `code(page, back)`. A page this site had before is used again when it is retired (no thread
+/// can be in it) or already holds exactly this code (then it is not written at all, so a thread
+/// still running it, or data the stub keeps in it, is untouched); otherwise a new page.
+pub(crate) fn patch_with(site: u64, expect: u64, code: impl Fn(u64, u64) -> Vec<u8>, nops: usize) -> bool {
     if read::<u64>(site) != Some(expect) {
         log!("vmhook: unexpected bytes at {site:#x}; not hooking");
         return false;
     }
-    let Some(t) = alloc_near(site) else { log!("vmhook: no memory near {site:#x}"); return false };
-    let c = code(t, site + 5 + nops as u64);
-    unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), t as *mut u8, c.len()) };
+    let back = site + 5 + nops as u64;
+    let reuse = {
+        let pages = pages();
+        pages.iter().filter(|p| p.site == site).find_map(|p| {
+            let c = code(p.at, back);
+            match reuse_kind(p, &c) {
+                Reuse::Same => Some((p.at, None)),
+                Reuse::Rewrite => Some((p.at, Some(c))),
+                Reuse::No => None,
+            }
+        })
+    };
+    let (t, write) = match reuse {
+        Some(r) => r,
+        None => {
+            let Some(t) = alloc_near(site) else { log!("vmhook: no memory near {site:#x}"); return false };
+            (t, Some(code(t, back)))
+        }
+    };
+    if let Some(c) = write {
+        unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), t as *mut u8, c.len()) };
+        unsafe { FlushInstructionCache(GetCurrentProcess(), t as *const _, c.len()) };
+        if let Some(p) = pages().iter_mut().find(|p| p.at == t) {
+            p.code = c;
+        }
+    }
+    if let Some(p) = pages().iter_mut().find(|p| p.at == t) {
+        p.retired = false;
+    }
     let Ok(rel) = i32::try_from(t as i64 - (site as i64 + 5)) else { return false };
     let mut b = expect.to_le_bytes();
     b[0] = 0xe9;
@@ -66,6 +96,85 @@ pub(crate) fn patch_with(site: u64, expect: u64, code: impl FnOnce(u64, u64) -> 
     }
     unsafe { store_code(site, u64::from_le_bytes(b)) }
 }
+
+/// A stub page from alloc_near: the game code site it serves, the code last written to it, and
+/// whether its owner has said no thread can be inside it any more (`retire`).
+struct Page {
+    at: u64,
+    site: u64,
+    code: Vec<u8>,
+    retired: bool,
+}
+
+static PAGES: Mutex<Vec<Page>> = Mutex::new(Vec::new());
+const PAGE: u64 = 0x1000;
+
+fn pages() -> std::sync::MutexGuard<'static, Vec<Page>> {
+    PAGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Reuse {
+    /// the page already holds this code: link it again, write nothing
+    Same,
+    /// retired: no thread can be inside, so it may be rewritten
+    Rewrite,
+    No,
+}
+
+fn reuse_kind(p: &Page, code: &[u8]) -> Reuse {
+    if code.len() as u64 > PAGE {
+        Reuse::No
+    } else if !p.code.is_empty() && p.code == code {
+        Reuse::Same
+    } else if p.retired {
+        Reuse::Rewrite
+    } else {
+        Reuse::No
+    }
+}
+
+/// The owner of the hook at `site` has put the game's bytes back and waited until no thread
+/// is inside its stub or detour: its pages may be freed (free_retired) or rewritten.
+pub(crate) fn retire(site: u64) {
+    for p in pages().iter_mut().filter(|p| p.site == site) {
+        p.retired = true;
+    }
+}
+
+/// Where a 5-byte jmp (e9) or call (e8) at `site` goes, if that is what it holds.
+fn branch_target(site: u64, bytes: [u8; 5]) -> Option<u64> {
+    matches!(bytes[0], 0xe8 | 0xe9).then(|| (site + 5).wrapping_add(i32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as i64 as u64))
+}
+
+/// Pages to free: retired, and their site does not branch into them any more (a restore that
+/// failed leaves the hook in: that page is kept).
+fn freeable(at: u64, retired: bool, site: u64, site_bytes: Option<[u8; 5]>) -> bool {
+    retired && site_bytes.and_then(|b| branch_target(site, b)).is_none_or(|t| !(at..at + PAGE).contains(&t))
+}
+
+/// Unload, last step (lib.rs ws_stop, after every hook is removed and drained): frees the
+/// retired stub pages, so a hot reload no longer leaks them. Pages not retired stay (logged).
+pub fn free_retired() {
+    // a thread that took a jump into a stub just before its site was restored has only a few
+    // instructions left in it; every remove already waited 200 ms, this is a last margin
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut pages = pages();
+    let (mut freed, mut kept) = (0, 0);
+    pages.retain(|p| {
+        if freeable(p.at, p.retired, p.site, read::<[u8; 5]>(p.site)) && unsafe { VirtualFree(p.at as *mut _, 0, MEM_RELEASE) } != 0 {
+            freed += 1;
+            false
+        } else {
+            kept += 1;
+            true
+        }
+    });
+    if freed + kept > 0 {
+        log!("vmhook: freed {freed} stub pages, kept {kept} (still in use or not retired)");
+    }
+}
+
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 static SEEN: Mutex<Option<HashMap<u64, (u64, [u64; 4], u64)>>> = Mutex::new(None);
 
@@ -84,8 +193,9 @@ pub(crate) fn alloc_near(target: u64) -> Option<u64> {
     let start = target & !0xffff;
     for k in 1..16_000u64 {
         let at = start.checked_sub(k * 0x1_0000)?;
-        let p = unsafe { VirtualAlloc(at as *const _, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) };
+        let p = unsafe { VirtualAlloc(at as *const _, PAGE as usize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) };
         if !p.is_null() {
+            pages().push(Page { at: p as u64, site: target, code: Vec::new(), retired: false });
             return Some(p as u64);
         }
     }
@@ -148,6 +258,8 @@ pub fn remove() {
     while IN_FLIGHT.load(Ordering::SeqCst) != 0 {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    retire(site);
+    retire(entry);
     log!("vmhook: removed");
 }
 
@@ -178,4 +290,52 @@ pub fn report(g: &Game, out: &std::path::Path) -> (usize, usize) {
     let _ = std::fs::write(out, s);
     let vts: std::collections::HashSet<u64> = m.values().map(|e| e.0).collect();
     (m.len(), vts.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(code: &[u8], retired: bool) -> Page {
+        Page { at: 0x1000, site: 0x9000, code: code.to_vec(), retired }
+    }
+
+    #[test]
+    fn a_page_is_reused_only_when_safe() {
+        assert_eq!(reuse_kind(&page(&[1, 2], false), &[1, 2]), Reuse::Same, "same code: relink, no write");
+        assert_eq!(reuse_kind(&page(&[1, 2], true), &[1, 2]), Reuse::Same);
+        assert_eq!(reuse_kind(&page(&[1, 2], false), &[1, 3]), Reuse::No, "other code while a thread may be inside");
+        assert_eq!(reuse_kind(&page(&[1, 2], true), &[1, 3]), Reuse::Rewrite);
+        assert_eq!(reuse_kind(&page(&[], false), &[]), Reuse::No, "never written (padmenu's own page)");
+        assert_eq!(reuse_kind(&page(&[], true), &vec![0; 0x1001]), Reuse::No, "does not fit");
+    }
+
+    #[test]
+    fn branch_targets() {
+        assert_eq!(branch_target(0x1000, [0xe9, 0xfb, 0x0f, 0, 0]), Some(0x2000));
+        assert_eq!(branch_target(0x2000, [0xe8, 0xfb, 0xef, 0xff, 0xff]), Some(0x1000));
+        assert_eq!(branch_target(0x1000, [0x41, 0x57, 0, 0, 0]), None);
+    }
+
+    #[test]
+    fn only_retired_pages_no_site_jumps_into_are_freed() {
+        let into = [0xe9, 0xfb, 0x0f, 0, 0]; // 0x1000 -> 0x2000
+        assert!(!freeable(0x2000, true, 0x1000, Some(into)), "hook still in");
+        assert!(!freeable(0x2000, false, 0x1000, Some([0x41, 0x57, 0x41, 0x56, 0x41])), "not retired");
+        assert!(freeable(0x2000, true, 0x1000, Some([0x41, 0x57, 0x41, 0x56, 0x41])));
+        assert!(freeable(0x3000, true, 0x1000, Some(into)), "jumps elsewhere");
+        assert!(freeable(0x2000, true, 0x1000, None), "site unreadable");
+    }
+
+    #[test]
+    fn alloc_retire_free_round_trip() {
+        // a real page near a local static, retired and freed
+        static HERE: u8 = 0;
+        let site = &HERE as *const u8 as u64;
+        let Some(at) = alloc_near(site) else { return };
+        assert!(pages().iter().any(|p| p.at == at && !p.retired));
+        retire(site);
+        free_retired();
+        assert!(!pages().iter().any(|p| p.at == at));
+    }
 }

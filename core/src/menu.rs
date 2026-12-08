@@ -2724,6 +2724,8 @@ pub fn install() {
         let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         let h = CreateWindowExW(ex, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 640, 480, std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null());
         if h.is_null() {
+            // the class's window procedure is in this DLL: it must not outlive an unload
+            UnregisterClassW(class.as_ptr(), inst);
             return log!("menu: overlay window not created");
         }
         SetTimer(h, 1, 50, None);

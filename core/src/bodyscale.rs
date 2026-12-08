@@ -246,6 +246,8 @@ pub const HIDDEN: [usize; 0] = [];
 
 
 static AT: AtomicU64 = AtomicU64::new(0);
+/// The site last hooked (kept after unhook): remove retires its stub page.
+static SITE: AtomicU64 = AtomicU64::new(0);
 static GATEWAY: AtomicU64 = AtomicU64::new(0);
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
@@ -1018,6 +1020,7 @@ fn ensure_hook(g: &Game) {
     );
     if ok {
         AT.store(site, Ordering::SeqCst);
+        SITE.store(site, Ordering::SeqCst);
         log!("body sizes: hooked");
     } else {
         log!("body sizes: not hooked");
@@ -1045,6 +1048,7 @@ pub fn remove() {
     while IN_FLIGHT.load(Ordering::SeqCst) != 0 {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    crate::vmhook::retire(SITE.load(Ordering::SeqCst));
     // Scale lanes are refilled every frame, but shift and turn lanes persist: write every
     // recorded original back so a reload or unload does not leave (and later compound) offsets.
     if let Some(mut h) = HOOK.lock().unwrap().take() {

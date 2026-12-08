@@ -184,6 +184,9 @@ pub fn start(i: usize, stack: u64) -> String {
         }
         let mut ok = false;
         for _ in 0..100 {
+            if crate::stopping() {
+                return format!("{name}: unloading, not started");
+            }
             if loaded(h) == Some(true) {
                 ok = true;
                 break;
@@ -277,11 +280,17 @@ pub fn activate(_g: &Game, t: usize) -> String {
     }
 }
 
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
+
 /// On unload, after lib's STOP is set (`crate::nap` then returns false) and scriptthread::remove
-/// has closed the queue (pending calls return at once): wait up to 3 s for our start threads.
+/// has closed the queue (pending calls return at once): wait up to SHUTDOWN_WAIT for our start
+/// threads.
 pub fn shutdown() {
     let v = std::mem::take(&mut *THREADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-    let end = Instant::now() + Duration::from_secs(3);
+    // the script thread is closed by now, so each script call returns at once and a start
+    // thread ends within a step; a thread still running when the DLL goes crashes the game,
+    // so the wait is generous (it is only long when something is really stuck)
+    let end = Instant::now() + SHUTDOWN_WAIT;
     while v.iter().any(|h| !h.is_finished()) && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(10));
     }
