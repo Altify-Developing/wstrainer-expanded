@@ -355,39 +355,39 @@ pub fn worn_dump(g: &Game, me: bool) -> String {
     format!("{} ({:016x}): {} kits: {}", label(g, e, player), model_of(e), l.len(), l.iter().map(|(k, v, i)| format!("{k:08x}:{v:08x}:{i:08x}")).collect::<Vec<_>>().join(" "))
 }
 
-/// Temporary test (Body sizes > Hide worn piece): takes off one worn piece at a time, putting the
-/// previous one back, to find which piece is the floating skin patch.
-static HIDE: Mutex<(usize, Vec<(u32, u32)>, Option<(u32, u32)>)> = Mutex::new((0, Vec::new(), None));
-
-pub fn hide_label() -> String {
-    let h = HIDE.lock().unwrap();
-    match h.2 {
-        Some((k, _)) => format!("Hide worn piece: {} of {} ({k:08x})", h.0, h.1.len()),
-        None => "Hide worn piece: off".into(),
-    }
+/// How many pieces the ped wears (0: an invisible body, which body sizes leaves alone).
+pub fn worn_count(g: &Game, e: u64) -> usize {
+    worn(g, e, true).len()
 }
 
-pub fn hide_step(g: &Game, up: bool) -> String {
+/// Body sizes > "Restore all worn pieces": puts back every piece the player wore before the
+/// (removed) hide-piece test. The list comes from the fullest "worn on player" line in the log
+/// for the current model, so it survives a core reload.
+pub fn restore_all(g: &Game) -> String {
     let Some((e, ped, _)) = target(g, true) else { return "no player".into() };
-    let mut h = HIDE.lock().unwrap();
-    if let Some(prev) = h.2.take() {
-        dress(g, ped, &[prev]);
+    let Some(text) = crate::log::beside("worldsmith.log").and_then(|p| std::fs::read_to_string(p).ok()) else { return "no log".into() };
+    let best = text
+        .lines()
+        .filter_map(|l| l.split_once("body sizes: worn on player: ").map(|x| x.1))
+        .filter_map(|l| l.split_once("; all: ").map(|x| x.1))
+        .map(|all| {
+            all.split_whitespace()
+                .filter_map(|t| {
+                    let mut it = t.split(':');
+                    Some((u32::from_str_radix(it.next()?, 16).ok()?, u32::from_str_radix(it.next()?, 16).ok()?))
+                })
+                .collect::<Vec<(u32, u32)>>()
+        })
+        .max_by_key(Vec::len)
+        .unwrap_or_default();
+    let now: Vec<u32> = worn(g, e, true).into_iter().map(|x| x.0).collect();
+    let missing: Vec<(u32, u32)> = best.into_iter().filter(|x| !now.contains(&x.0)).collect();
+    let n = dress(g, ped, &missing);
+    if now.is_empty() && n == 0 {
+        dress_default(g, ped, model_of(e));
     }
-    if h.0 == 0 {
-        h.1 = worn(g, e, true).into_iter().map(|x| (x.0, x.1)).collect();
-    }
-    let n = h.1.len() + 1;
-    h.0 = (h.0 + if up { 1 } else { n - 1 }) % n;
-    if h.0 > 0 {
-        let (k, v) = h.1[h.0 - 1];
-        crate::scriptthread::call(move || {
-            native(REMOVE_OUTFIT_KIT_FROM_PED, &[ped[0], ped[1], u64::from(k)]);
-        });
-        h.2 = Some((k, v));
-        crate::log!("outfit: hide test {} of {}: kit {k:08x} var {v:08x}", h.0, h.1.len());
-    }
-    drop(h);
-    hide_label()
+    crate::log!("outfit: restore all: {} of {} missing pieces back", n, missing.len());
+    format!("{n} of {} pieces back", missing.len())
 }
 
 /// Diagnostic for body sizes: the player's worn kits, marking the skin detail kits the

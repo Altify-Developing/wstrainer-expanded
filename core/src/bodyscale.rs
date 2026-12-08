@@ -516,7 +516,8 @@ fn tick_now(g: &Game) {
     }
     for who in 0..2 {
         let (ped, ctx) = peds[who];
-        let want = ped != 0 && FACTOR[who].iter().any(|f| f.load(Ordering::Relaxed) != 1.0f32.to_bits());
+        let visible = ped == 0 || crate::outfit::worn_count(g, ped) > 0;
+        let want = visible && ped != 0 && FACTOR[who].iter().any(|f| f.load(Ordering::Relaxed) != 1.0f32.to_bits());
         if !want {
             TARGET[who].store(if ped != 0 { ped + 0x40 } else { 0 }, Ordering::SeqCst);
             continue;
@@ -804,7 +805,8 @@ fn lift(pool: u64, bone: &Bone, size: f32, steps: f32, extra: [f32; 3], turn: [f
                 Some(&(o, w)) if w == cur => o,
                 _ => cur,
             };
-            let base: [f32; 3] = std::array::from_fn(|i| if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) });
+            let base: [f32; 3] = std::array::from_fn(|i| f32::from_bits(orig[i]));
+            let _ = def;
             if d == [0.0; 3] {
                 if wrote.get(&slot).is_some_and(|&(_, w)| w == cur) {
                     let _ = put(slot, cur, orig);
@@ -829,7 +831,11 @@ fn lift(pool: u64, bone: &Bone, size: f32, steps: f32, extra: [f32; 3], turn: [f
             _ => cur3,
         };
         let orig = if orig3 == cur3 { cur } else { [orig3[0], orig3[1], orig3[2], cur[3]] };
-        let mut q: [f32; 4] = std::array::from_fn(|i| if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) });
+        let mut q: [f32; 4] = std::array::from_fn(|i| f32::from_bits(orig[i]));
+        let _ = def;
+        if q.iter().any(|x| !x.is_finite()) {
+            return;
+        }
         if steps == 0.0 && turn == QI {
             if wrote.get(&key).is_some_and(|&(_, w)| w == cur3) {
                 let _ = put(slot, cur3, orig3);
@@ -1191,7 +1197,9 @@ fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 
 fn scaled(orig: [u32; 3], def: [f32; 3], f: [f32; 3]) -> Option<[u32; 3]> {
     let mut out = [0u32; 3];
     for i in 0..3 {
-        let base = if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) };
+        let _ = (MARK, def);
+        // never write over a non-finite lane (NaN marks "bone default"; a crash followed such writes)
+        let base = f32::from_bits(orig[i]);
         if !sane(base) {
             return None;
         }
@@ -1243,7 +1251,10 @@ fn build(ctx: u64) -> Option<Cache> {
     let tracks = read::<u64>(ctx + 0xc0).filter(|&p| ptr_ok(p))?;
     let s = read::<u64>(ctx + 0xc8).filter(|&p| ptr_ok(p))?;
     let pool = read::<u64>(ctx + 0xd8).filter(|&p| ptr_ok(p))?;
-    let total = bone_count(s)?.min(MAX_BONES);
+    let total = bone_count(s)?;
+    if !(100..=MAX_BONES).contains(&total) {
+        return None;
+    }
     // This build keeps one track record per bone, in bone order (record n is bone n).
     let track = |b: u32| b as u16;
     let mut uses: HashMap<u16, u32> = HashMap::new();
@@ -1414,7 +1425,7 @@ mod tests {
     fn scale_math() {
         let one = 1.0f32.to_bits();
         assert_eq!(scaled([one, one, one], [1.0; 3], [2.0; 3]), Some([2.0f32.to_bits(); 3]));
-        assert_eq!(scaled([MARK, MARK, MARK], [1.0; 3], [0.5; 3]), Some([0.5f32.to_bits(); 3]));
+        assert_eq!(scaled([MARK, MARK, MARK], [1.0; 3], [0.5; 3]), None);
         assert_eq!(scaled([f32::NAN.to_bits(), one, one], [1.0; 3], [2.0; 3]), None);
         assert_eq!(scaled([0.0f32.to_bits(), one, one], [1.0; 3], [2.0; 3]), None);
         assert_eq!(scaled([one, one, one], [1.0; 3], [100.0; 3]), Some([10.0f32.to_bits(); 3]));
