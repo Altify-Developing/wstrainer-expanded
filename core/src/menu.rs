@@ -243,7 +243,7 @@ const TOP: usize = 13;
 const SECTIONS: [(&str, &str, &[usize]); 48] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, SUB + 46, SUB + 47]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::weaponmods::TINT, crate::weaponmods::LIGHT]),
-    ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID]),
+    ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD]),
     ("Character & body", "Switch character, play as someone else, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, 48, 61, 54]),
     ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT]),
@@ -256,8 +256,8 @@ const SECTIONS: [(&str, &str, &[usize]); 48] = [
     ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
     ("Bullets", "Fire bullets, explosive bullets", &[TOGGLE + 37, TOGGLE + 10]),
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot", &[71, 22, 34, 20, 21, 32, 72]),
-    ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous", &[30, 36, 33, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7]),
-    ("Vehicle looks", "Clean or filthy, random looks, paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, 19, 14, 15, 18, 16, 17, 12, crate::vehlooks::IDS[0], crate::vehlooks::IDS[1], crate::vehlooks::IDS[2], crate::vehlooks::IDS[3]]),
+    ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous, drift, seat belt, drive on water, horn boost", &[30, 36, 33, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7, crate::vehx::DRIFT, crate::vehx::BELT, crate::vehx::WATER, crate::vehx::HORN]),
+    ("Vehicle looks", "Clean or filthy, random looks, paint, rainbow paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, 19, 14, crate::vehx::RAINBOW, 15, 18, 16, 17, 12, crate::vehlooks::IDS[0], crate::vehlooks::IDS[1], crate::vehlooks::IDS[2], crate::vehlooks::IDS[3]]),
     ("Controls", "Engine, lights, doors, hazard lights, speedometer", &[67, 68, 69, 70, TOGGLE + 31]),
     ("Playable characters", "Play as Vicki, Mandy, or back to yourself", &[81, 82, 78]),
     ("Clothes", "Take off / put back; outfit next, remove piece, put piece back", &[60, 90, 57, 58, 59, 144]),
@@ -368,7 +368,7 @@ fn chain(k: usize) -> Vec<usize> {
 
 fn item_row(i: usize) -> Row {
     // Only SUB..SUB + SECTIONS.len() are sections; the module ids above (actions 2000, moves 2700,
-    // height 2900, robbery 3200, events 3400, combat 3600, extras 4000..4400 incl. playerx 4240) are actions.
+    // height 2900, robbery 3200, events 3400, combat 3600, extras 4000..4400 incl. playerx 4240, vehx 4260) are actions.
     if (SUB..SUB + SECTIONS.len()).contains(&i) { Row::Section(i - SUB) } else { Row::Action(i) }
 }
 

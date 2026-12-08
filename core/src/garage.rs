@@ -328,7 +328,7 @@ pub fn copy_look(g: &Game, from: u64, to: u64) -> usize {
     crate::spawn::install_items(g, to, &hashes)
 }
 
-fn look_of(g: &Game, veh: u64) -> Vec<u32> {
+pub fn look_of(g: &Game, veh: u64) -> Vec<u32> {
     let (base, id) = (g.base, read::<u32>(veh + 0x9c).unwrap_or(0));
     crate::gamethread::call(move || unsafe {
         let comp_of: unsafe extern "system" fn(u32) -> u64 = std::mem::transmute(base + 0x04e6_8150);

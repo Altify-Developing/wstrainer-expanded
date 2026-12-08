@@ -1,7 +1,7 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
 //! World extras (wind, wind direction, blackout) and the menu dispatch for the extra modules:
-//! worldx, hud, camerafov, walk, teleports, vehlooks, weaponmods, playerx, cheats (ids 4000..4400).
+//! worldx, hud, camerafov, walk, teleports, vehlooks, weaponmods, playerx, vehx, cheats (ids 4000..4400).
 //! Freeze time already exists (toggles "Freeze time of day", World section).
 
 use crate::lang::tr;
@@ -126,6 +126,7 @@ pub fn slide_back(i: usize) -> String {
 /// Worker tick: reapply wind and blackout every 2 s (weather changes reset them), sample the HUD.
 pub fn tick(g: &Game) {
     crate::hud::tick(g);
+    crate::vehx::tick(g);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     if now < NEXT.load(Ordering::Relaxed) {
         return;
@@ -162,7 +163,7 @@ fn apply(w: usize, d: usize, dark: bool, undo: usize) {
 
 /// Menu > Reset everything: wind and distant lights back to the game's (undone by the next tick),
 /// HUD box off, FOV and shake back, walk styles and the drunk cheat cleared, player extras off
-/// (playerx undoes them on the next script frame).
+/// and vehicle extras off (playerx and vehx undo them on the next script frame / worker tick).
 pub fn reset_all() {
     WIND_K.store(0, Ordering::Relaxed);
     if DIR_K.swap(0, Ordering::Relaxed) != 0 {
@@ -177,12 +178,14 @@ pub fn reset_all() {
     crate::walk::reset();
     crate::cheats::reset();
     crate::playerx::reset();
+    crate::vehx::reset();
 }
 
 /// Unload (worker stopped, script thread still open): reset and undo now, not on a later tick.
 pub fn shutdown() {
     reset_all();
     crate::playerx::shutdown();
+    crate::vehx::shutdown();
     let undo = UNDO.swap(0, Ordering::Relaxed);
     if undo != 0 {
         crate::scriptthread::call(move || {
@@ -202,6 +205,7 @@ pub fn frame() {
     crate::camerafov::frame();
     crate::walk::frame();
     crate::playerx::frame();
+    crate::vehx::frame();
 }
 
 pub fn ext_label(i: usize) -> String {
@@ -214,6 +218,7 @@ pub fn ext_label(i: usize) -> String {
         t @ crate::vehlooks::BASE..crate::vehlooks::END => crate::vehlooks::label(t),
         t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::label(t),
         t @ crate::playerx::BASE..crate::playerx::END => crate::playerx::label(t),
+        t @ crate::vehx::BASE..crate::vehx::END => crate::vehx::label(t),
         t @ crate::cheats::BASE..crate::cheats::END => crate::cheats::label(t),
         _ => String::new(),
     }
@@ -229,6 +234,7 @@ pub fn ext_help(i: usize) -> &'static str {
         t @ crate::vehlooks::BASE..crate::vehlooks::END => crate::vehlooks::help(t),
         t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::help(t),
         t @ crate::playerx::BASE..crate::playerx::END => crate::playerx::help(t),
+        t @ crate::vehx::BASE..crate::vehx::END => crate::vehx::help(t),
         t @ crate::cheats::BASE..crate::cheats::END => crate::cheats::help(t),
         _ => "",
     }
@@ -244,6 +250,7 @@ pub fn ext_activate(g: &Game, i: usize) -> String {
         t @ crate::vehlooks::BASE..crate::vehlooks::END => crate::vehlooks::step(g, t, true),
         t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::activate(g, t, true),
         t @ crate::playerx::BASE..crate::playerx::END => crate::playerx::activate(t, true),
+        t @ crate::vehx::BASE..crate::vehx::END => crate::vehx::activate(g, t, true),
         t @ crate::cheats::BASE..crate::cheats::END => crate::cheats::activate(g, t),
         _ => String::new(),
     }
@@ -258,6 +265,7 @@ pub fn ext_slider(i: usize) -> Option<(Option<usize>, usize)> {
         t @ crate::vehlooks::BASE..crate::vehlooks::END => crate::vehlooks::slider(t),
         t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::slider(t),
         t @ crate::playerx::BASE..crate::playerx::END => crate::playerx::slider(t),
+        t @ crate::vehx::BASE..crate::vehx::END => crate::vehx::slider(t),
         _ => None,
     }
 }
@@ -271,6 +279,7 @@ pub fn ext_slide_back(g: &Game, i: usize) -> String {
         t @ crate::vehlooks::BASE..crate::vehlooks::END => crate::vehlooks::step(g, t, false),
         t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::activate(g, t, false),
         t @ crate::playerx::BASE..crate::playerx::END => crate::playerx::activate(t, false),
+        t @ crate::vehx::BASE..crate::vehx::END => crate::vehx::activate(g, t, false),
         _ => String::new(),
     }
 }
@@ -296,6 +305,7 @@ mod tests {
             (crate::vehlooks::BASE, crate::vehlooks::END),
             (crate::weaponmods::BASE, crate::weaponmods::END),
             (crate::playerx::BASE, crate::playerx::END),
+            (crate::vehx::BASE, crate::vehx::END),
             (crate::cheats::BASE, crate::cheats::END),
         ];
         for w in r.windows(2) {

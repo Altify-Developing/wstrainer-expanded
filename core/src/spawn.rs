@@ -1624,6 +1624,51 @@ pub fn set_finish(g: &Game, veh: u64, hash: Option<u32>) -> Option<u32> {
     respray(g, veh, 0x20, hash)
 }
 
+/// The paint (vs 0x38) or finish (vs 0x20) the car has now, as set_paint / set_finish take it.
+pub fn paint_now(g: &Game, veh: u64, vs: u64) -> Option<u32> {
+    let g = *g;
+    crate::gamethread::call(move || unsafe {
+        let comp_of: unsafe extern "system" fn(u32) -> u64 = std::mem::transmute(g.base + 0x04e6_8150);
+        let comp = comp_of(read::<u32>(veh + 0x9c).unwrap_or(0));
+        if !ptr_ok(comp) {
+            return None;
+        }
+        let &(_, _, v0, _) = paint_entries(comp, vs).first()?;
+        read::<u32>(v0 + 0x14)
+    })
+    .flatten()
+}
+
+fn paint_value(d: u64, j: u64) -> Option<u64> {
+    read::<u64>(d + 0x30).and_then(|s| read::<u64>(s + 8 * j)).and_then(|it| read::<u64>(it + 0x10)).filter(|&v| ptr_ok(v))
+}
+
+/// The run of same-kind colour records around v (stride vs).
+fn paint_table(v: u64, vs: u64) -> (u64, u64) {
+    let same = |x: u64| read::<u64>(x) == read::<u64>(v) && read::<u32>(x + 0x10) == read::<u32>(v + 0x10);
+    let mut lo = v;
+    while v - lo < vs * 4096 && same(lo - vs) { lo -= vs; }
+    let mut hi = v;
+    while hi - v < vs * 4096 && same(hi + vs) { hi += vs; }
+    (lo, hi)
+}
+
+/// (list slot, def, colour record, value index) of each paint entry in the look list.
+fn paint_entries(comp: u64, vs: u64) -> Vec<(u64, u64, u64, u64)> {
+    let (n, list) = (read::<u32>(comp + 0x304).unwrap_or(0), read::<u64>(comp + 0x308).unwrap_or(0));
+    (0..u64::from(n.min(512)))
+        .filter_map(|i| {
+            let d = read::<u64>(list + 8 * i).filter(|&d| ptr_ok(d))?;
+            (0..u64::from(read::<u32>(d + 0x2c)?.min(8))).find_map(|j| {
+                let v = paint_value(d, j)?;
+                let slot_ok = matches!(read::<u32>(v + 0x10), Some(0xa161_30b6 | 0x7ed7_6b9f | 0x4c44_0679));
+                let (lo, hi) = paint_table(v, vs);
+                (slot_ok && hi - lo >= vs * 16).then_some((list + 8 * i, d, v, j))
+            })
+        })
+        .collect()
+}
+
 fn respray(g: &Game, veh: u64, vs: u64, hash: Option<u32>) -> Option<u32> {
     let g = *g;
     crate::gamethread::call(move || unsafe {
@@ -1632,27 +1677,9 @@ fn respray(g: &Game, veh: u64, vs: u64, hash: Option<u32>) -> Option<u32> {
         if !ptr_ok(comp) {
             return None;
         }
-        let (n, list) = (read::<u32>(comp + 0x304).unwrap_or(0), read::<u64>(comp + 0x308).unwrap_or(0));
-        let value_of = |d: u64, j: u64| read::<u64>(d + 0x30).and_then(|s| read::<u64>(s + 8 * j)).and_then(|it| read::<u64>(it + 0x10)).filter(|&v| ptr_ok(v));
-        let table = |v: u64| {
-            let same = |x: u64| read::<u64>(x) == read::<u64>(v) && read::<u32>(x + 0x10) == read::<u32>(v + 0x10);
-            let mut lo = v;
-            while v - lo < vs * 4096 && same(lo - vs) { lo -= vs; }
-            let mut hi = v;
-            while hi - v < vs * 4096 && same(hi + vs) { hi += vs; }
-            (lo, hi)
-        };
-        let entries: Vec<(u64, u64, u64, u64)> = (0..u64::from(n.min(512)))
-            .filter_map(|i| {
-                let d = read::<u64>(list + 8 * i).filter(|&d| ptr_ok(d))?;
-                (0..u64::from(read::<u32>(d + 0x2c)?.min(8))).find_map(|j| {
-                    let v = value_of(d, j)?;
-                    let slot_ok = matches!(read::<u32>(v + 0x10), Some(0xa161_30b6 | 0x7ed7_6b9f | 0x4c44_0679));
-                    let (lo, hi) = table(v);
-                    (slot_ok && hi - lo >= vs * 16).then_some((list + 8 * i, d, v, j))
-                })
-            })
-            .collect();
+        let value_of = paint_value;
+        let table = |v: u64| paint_table(v, vs);
+        let entries = paint_entries(comp, vs);
         let &(_, _, v0, _) = entries.first()?;
         let has = |v: u64, c: u32| {
             let (lo, hi) = table(v);
