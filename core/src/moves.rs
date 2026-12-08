@@ -1032,7 +1032,12 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
     match w {
         ["stop"] => stop_me(g, me),
         ["list"] => WORKOUT.iter().map(|e| e.0).collect::<Vec<_>>().join(" "),
-        ["probe"] => format!("{} | runs {:?}", REPORT.lock().unwrap(), pose_of(me)),
+        ["probe"] => {
+            // copy REPORT out before pose_of takes RUNS: the skeleton hook holds RUNS while it
+            // writes REPORT, so holding both here in the other order deadlocked the game thread
+            let report = REPORT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            format!("{report} | runs {:?}", pose_of(me))
+        }
         [n, rest @ ..] => {
             let Some(i) = WORKOUT.iter().position(|e| e.0 == *n) else { return format!("no move {n} (move list)") };
             if let Some(s) = rest.first().and_then(|s| s.parse::<f32>().ok()).filter(|s| s.is_finite()) {
@@ -1100,12 +1105,15 @@ pub fn on_pose(ctx: u64, mat: u64) {
             lay.clear();
         }
         let Some(l) = build(tracks, skel) else { return };
-        *REPORT.lock().unwrap() = NAMES
+        // game thread: never block on REPORT (the probe devcmd reads it on the worker)
+        if let Ok(mut r) = REPORT.try_lock() {
+            *r = NAMES
             .iter()
             .zip(l.bones.iter())
             .map(|(n, b)| format!("{n}:{}", b.as_ref().map_or("-".into(), |b| format!("{}{}", if b.rot.is_some() { "R" } else { "" }, if b.pos.is_some() { "T" } else { "" }))))
             .collect::<Vec<_>>()
             .join(" ");
+        }
         lay.insert(key, l);
     }
     let Some(l) = lay.get(&key) else { return };
