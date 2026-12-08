@@ -280,7 +280,31 @@ const LIST: &[(&str, &str, usize, Kind)] = &[
     ("scene_crawl3", "Scene: crawling ped", 5, Scene(50)),
     ("scene_bedped", "Scene: lying in bed", 5, Scene(51)),
     ("scene_bedroom", "Scene: bedroom (two)", 5, Scene(52)),
+    // Ground lying clips played directly. "sunbathe" above is a beach-chair scenario: started in place
+    // without a chair it never begins, so the ped stays standing. These need no surface or prop.
+    ("lie_up", "Lie face up (sunbathe on the ground)", 5, a("ambient@scenarios@lying@ground@sunbathe@faceup@female_a@average@base", "base", LOOP)),
+    ("lie_down", "Lie face down (sunbathe on the ground)", 5, a("ambient@scenarios@lying@ground@sunbathe@facedown@female_a@average@base", "base", LOOP)),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_unique() {
+        for (i, x) in LIST.iter().enumerate() {
+            assert!(LIST[i + 1..].iter().all(|y| y.0 != x.0), "duplicate action {}", x.0);
+        }
+    }
+
+    #[test]
+    fn ground_lying_poses_are_clips() {
+        for n in ["lie_up", "lie_down"] {
+            let k = &LIST.iter().find(|x| x.0 == n).unwrap().3;
+            assert!(matches!(k, Anim(..)), "{n} must play a clip, not a scenario that needs a chair");
+        }
+    }
+}
 
 /// Menu item ids: STOP and TARGET, then one per action.
 pub const BASE: usize = 2000;
