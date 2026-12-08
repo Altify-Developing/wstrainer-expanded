@@ -2950,6 +2950,10 @@ mod tests {
         v.extend(crate::handling::names());
         v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "D-pad down"]));
         v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS).chain(&crate::bodyscale::PARTS).chain(&crate::bodyscale::WHO));
+        // Labels picked at run time and passed to tr as a variable, so the tr("...") scan misses them.
+        v.extend(["natural", "implant", "between", "Weight", "Muscle", "Body type"]);
+        v.extend(crate::hotkey::PAD_CHOICES.iter().flat_map(|p| [p.1, p.2]).filter(|s| !s.is_empty()));
+        v.extend(crate::bodyscale::SKIN.iter().map(|&i| crate::bodyscale::skin_label(i)).filter(|s| !s.contains(':')).map(|s| &*s.leak()));
         v.extend(TIMES.iter().map(|t| t.1).chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
         v.extend(toggles::WEATHERS.iter().map(|w| w.0).chain(toggles::VIGNETTES.iter().map(|w| w.0)).chain(toggles::FLY.iter().map(|w| w.0)).chain(esp::MODES.iter().map(|m| m.0)));
         {
@@ -2957,6 +2961,10 @@ mod tests {
             let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).chain(crate::bodyscale::ACTIONS..=crate::bodyscale::RESET).map(Row::Action));
             for r in rows.chain([Row::Search, Row::Slot(0), Row::Saved(0), Row::Pick(0, 0), Row::Pick(0, 1)]) {
                 v.push(help_en(&m, &r));
+            }
+            // Every action id a module can own (the module ranges go up to the 4000s), not only the root rows.
+            for i in TOGGLE + toggles::NAMES.len()..8000 {
+                v.push(help_en(&m, &Row::Action(i)));
             }
             TRACKED.store(true, Ordering::Relaxed);
             v.push(help_en(&m, &Row::Action(32)));
@@ -3003,8 +3011,8 @@ mod tests {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
-            let have: std::collections::BTreeSet<&str> = text.lines().filter(|l| l.starts_with('"') && !l.trim_end().ends_with("= \"\"")).filter_map(|l| l[1..].split('"').next()).collect();
-            let gone: Vec<&str> = keys.iter().map(String::as_str).filter(|k| !k.contains('"') && !have.contains(k)).collect();
+            let have: std::collections::BTreeSet<String> = text.lines().filter_map(toml_pair).filter(|(_, v)| !v.trim().is_empty()).map(|(k, _)| k).collect();
+            let gone: Vec<&str> = keys.iter().map(String::as_str).filter(|k| !have.contains(*k)).collect();
             if !gone.is_empty() {
                 missing.push(format!("{name}: {} missing: {gone:?}", gone.len()));
             }
@@ -3012,6 +3020,77 @@ mod tests {
         assert!(missing.is_empty(), "translate every new string into every language:
 {}", missing.join("
 "));
+    }
+
+    /// One `"key" = "value"` line of a translations file, with the \\ and \" escapes undone.
+    fn toml_pair(line: &str) -> Option<(String, String)> {
+        fn quoted(it: &mut std::str::Chars) -> Option<String> {
+            let mut s = String::new();
+            loop {
+                match it.next()? {
+                    '"' => return Some(s),
+                    '\\' => s.push(it.next()?),
+                    c => s.push(c),
+                }
+            }
+        }
+        let mut it = line.strip_prefix('"')?.chars();
+        let k = quoted(&mut it)?;
+        let mut it = it.as_str().trim_start().strip_prefix('=')?.trim_start().strip_prefix('"')?.chars();
+        Some((k, quoted(&mut it)?))
+    }
+
+    /// `{0}`, `{name}`, `{}` and similar: they must survive translation unchanged.
+    fn placeholders(s: &str) -> Vec<&str> {
+        let mut v: Vec<&str> = s.match_indices('{').filter_map(|(i, _)| s[i..].find('}').map(|j| &s[i..=i + j])).collect();
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn translation_files_are_clean() {
+        let keys = english_keys();
+        let mut bad = Vec::new();
+        for e in std::fs::read_dir(translations_dir()).into_iter().flatten().flatten() {
+            let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            if !name.ends_with(".toml") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let crlf = text.matches("\r\n").count();
+            if crlf != 0 && crlf != text.matches('\n').count() {
+                bad.push(format!("{name}: mixed CRLF and LF line endings"));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for (n, line) in text.lines().enumerate() {
+                if ["<<<<<<<", "=======", ">>>>>>>", "|||||||"].iter().any(|m| line.starts_with(m)) {
+                    bad.push(format!("{name}:{}: git conflict marker", n + 1));
+                }
+                if !line.starts_with('"') {
+                    continue;
+                }
+                let Some((k, v)) = toml_pair(line) else {
+                    bad.push(format!("{name}:{}: not a \"key\" = \"value\" line", n + 1));
+                    continue;
+                };
+                if !seen.insert(k.clone()) {
+                    bad.push(format!("{name}:{}: {k:?} twice", n + 1));
+                }
+                if !keys.contains(&k) {
+                    bad.push(format!("{name}:{}: {k:?} is no longer in the menu (remove it)", n + 1));
+                } else if !v.is_empty() && placeholders(&k) != placeholders(&v) {
+                    bad.push(format!("{name}:{}: {k:?} placeholders {:?} became {:?}", n + 1, placeholders(&k), placeholders(&v)));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "translation files:\n{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn placeholder_check_works() {
+        assert_eq!(toml_pair(r#""a {0} \"b\" \\ c" = "x {0}""#), Some(("a {0} \"b\" \\ c".into(), "x {0}".into())));
+        assert_eq!(placeholders("{name} and {0}"), ["{0}", "{name}"]);
+        assert_ne!(placeholders("{name}"), placeholders("{имя}"));
     }
 
     #[test]
