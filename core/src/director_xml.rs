@@ -253,6 +253,8 @@ pub struct Placement {
     pub variant: usize,
     pub task: String,
     pub ground: bool,
+    /// director7: `<WorldsmithWalk>` walk style word (walk.rs key; empty = the game's own walk).
+    pub walk: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -353,6 +355,7 @@ fn placement(p: &Node) -> Option<Placement> {
         variant: p.text_of("WorldsmithVariant").and_then(|t| t.trim().parse().ok()).unwrap_or(0),
         task: p.text_of("WorldsmithTask").unwrap_or("").trim().to_string(),
         ground: truthy(p.text_of("WorldsmithGround")),
+        walk: p.text_of("WorldsmithWalk").unwrap_or("").trim().to_string(),
     })
 }
 
@@ -418,6 +421,9 @@ pub fn write_doc(ps: &[Placement], preset: bool) -> String {
         }
         if p.ground {
             out += "\t\t<WorldsmithGround>true</WorldsmithGround>\n";
+        }
+        if !p.walk.is_empty() {
+            out += &format!("\t\t<WorldsmithWalk>{}</WorldsmithWalk>\n", escape(&p.walk));
         }
         out += "\t\t<OpacityLevel>255</OpacityLevel>\n\t\t<IsVisible>true</IsVisible>\n\t\t<HasGravity>true</HasGravity>\n";
         out += "\t\t<PositionRotation>\n";
@@ -621,7 +627,7 @@ mod tests {
     #[test]
     fn write_then_read_round_trip() {
         let ps = vec![
-            Placement { kind: Kind::Ped, model: Some(0x1234_5678_9abc_def0), hash_name: "a_m_y_beach_01".into(), handle: "1".into(), pos: [100.25, -2000.5, 30.125], rot: [0.0, 0.0, -45.5], frozen: false, attach: None, variant: 3, task: "pose:Sit".into(), ground: false },
+            Placement { kind: Kind::Ped, model: Some(0x1234_5678_9abc_def0), hash_name: "a_m_y_beach_01".into(), handle: "1".into(), pos: [100.25, -2000.5, 30.125], rot: [0.0, 0.0, -45.5], frozen: false, attach: None, variant: 3, task: "pose:Sit".into(), ground: false, walk: "drunk".into() },
             Placement {
                 kind: Kind::Prop,
                 model: Some(0xdead_beef),
@@ -633,9 +639,10 @@ mod tests {
                 variant: 0,
                 task: String::new(),
                 ground: false,
+                walk: String::new(),
                 attach: Some(PAttach { to: "1".into(), bone_index: 0, bone: "SKEL_R_Hand".into(), off: [0.1, -0.025, 0.3], rot: [0.0, 90.0, -15.5] }),
             },
-            Placement { kind: Kind::Vehicle, model: Some(0x0bad_f00d), hash_name: "caf\u{e9}".into(), handle: "3".into(), pos: [-5.5, 6.5, 7.0], rot: [0.0, 0.0, 179.9], frozen: true, attach: Some(PAttach { to: "PLAYER".into(), bone_index: 4, bone: String::new(), off: [0.0, 1.0, 0.0], rot: [0.0; 3] }), variant: 0, task: String::new(), ground: true },
+            Placement { kind: Kind::Vehicle, model: Some(0x0bad_f00d), hash_name: "caf\u{e9}".into(), handle: "3".into(), pos: [-5.5, 6.5, 7.0], rot: [0.0, 0.0, 179.9], frozen: true, attach: Some(PAttach { to: "PLAYER".into(), bone_index: 4, bone: String::new(), off: [0.0, 1.0, 0.0], rot: [0.0; 3] }), variant: 0, task: String::new(), ground: true, walk: String::new() },
         ];
         let xml = write_placements(&ps);
         assert!(xml.is_ascii(), "ISO-8859-1 header: non-ASCII goes out as character references");

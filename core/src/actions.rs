@@ -727,14 +727,13 @@ pub fn label(id: usize) -> String {
     match id {
         STOP => "Stop actions".into(),
         TARGET => format!("Play on: {}", if ALL.load(Ordering::Relaxed) { "all nearby people" } else { "you" }),
-        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SceneCast) => format!("Scenes played by: {}", crate::scene::CAST.lock().unwrap().label()),
-        // Paired respawn scenes have translated labels (scene::tr_labels); tr leaves the rest as they are.
-        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Scene(_)) => crate::lang::tr(LIST[i - FIRST].1).into(),
-        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SpotGo(_)) => match LIST[i - FIRST].3 {
+        i if (FIRST..END).contains(&i) => match LIST[i - FIRST].3 {
+            SceneCast => format!("Scenes played by: {}", crate::scene::CAST.lock().unwrap().label()),
+            // Paired respawn scenes have translated labels (scene::tr_labels); tr leaves the rest as they are.
+            Scene(_) => crate::lang::tr(LIST[i - FIRST].1).into(),
             SpotGo(k) => format!("{}: {}", crate::lang::tr("Go to scene spot"), crate::lang::tr(crate::scenespot::spots()[k].label)),
-            _ => String::new(),
+            _ => LIST[i - FIRST].1.into(),
         },
-        i if (FIRST..END).contains(&i) => LIST[i - FIRST].1.into(),
         _ => String::new(),
     }
 }
@@ -743,13 +742,13 @@ pub fn help(id: usize) -> &'static str {
     match id {
         STOP => "Ends the action on you and on the people you made act",
         TARGET => "Enter / Left / Right: you, or up to 10 people within 15 m",
-        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SceneCast) => "Enter: you + nearest, nearest people, or the two nearest",
-        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Scene(_)) => match LIST[i - FIRST].3 {
+        i if (FIRST..END).contains(&i) => match LIST[i - FIRST].3 {
+            SceneCast => "Enter: you + nearest, nearest people, or the two nearest",
             Scene(k) => crate::scenespot::hint(crate::scene::LIST[k].name).unwrap_or("Plays the game's own multi-person scene; Stop actions ends it"),
-            _ => "",
+            SpotGo(_) => "Teleports the player you control now to this spot (ground probe, else the script's z); the scenes listed for it only play there",
+            Group(_) => "You and the 1 to 3 nearest people, placed around you, each playing a game animation; Stop actions ends it",
+            _ => "Plays this game animation; loops or holds where it can",
         },
-        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SpotGo(_)) => "Teleports the player you control now to this spot (ground probe, else the script's z); the scenes listed for it only play there",
-        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Group(_)) => "You and the 1 to 3 nearest people, placed around you, each playing a game animation; Stop actions ends it",
         _ => "Plays this game animation; loops or holds where it can",
     }
 }

@@ -1835,7 +1835,7 @@ fn placements(g: &Game) -> Vec<director_xml::Placement> {
             let bone = if matches!(parse_bone(&a.bone), Some(BoneRef::Root) | None) { String::new() } else { a.bone.clone() };
             Some(director_xml::PAttach { to, bone_index: bone_index(g, a.parent, &a.bone), bone, off: a.off, rot: a.rot })
         });
-        ps.push(director_xml::Placement { kind: it.kind, model: Some(it.hash), hash_name: it.name.clone(), handle: (k + 1).to_string(), pos: *p, rot: it.rot, frozen: it.frozen, attach, variant: it.variant, task: it.task.clone(), ground: false });
+        ps.push(director_xml::Placement { kind: it.kind, model: Some(it.hash), hash_name: it.name.clone(), handle: (k + 1).to_string(), pos: *p, rot: it.rot, frozen: it.frozen, attach, variant: it.variant, task: it.task.clone(), ground: false, walk: if it.kind == Kind::Ped && it.walk != 0 { crate::walk::key(it.walk).to_string() } else { String::new() } });
     }
     ps
 }
@@ -1869,9 +1869,10 @@ fn catalog(kind: Kind) -> director_xml::Catalog {
 type Resolver<'a> = dyn FnMut(Kind, &str, Option<u64>) -> Option<(String, u64)> + 'a;
 
 /// Placements as scene records: models resolved through the catalogs (unknown ones skipped and
-/// logged), attachments by InitialHandle ("PLAYER" = you). Returns (records, attachments, skipped).
-fn import_recs(im: &director_xml::Import, resolve: &mut Resolver) -> (Vec<Rec>, Vec<AttRec>, usize) {
-    let (mut recs, mut atts, mut skipped) = (Vec::new(), Vec::new(), 0);
+/// logged), attachments by InitialHandle ("PLAYER" = you). Returns (records, attachments, skipped,
+/// walk styles as (record#, walk.rs index); director7: unknown style words are ignored).
+fn import_recs(im: &director_xml::Import, resolve: &mut Resolver) -> (Vec<Rec>, Vec<AttRec>, usize, Vec<(usize, usize)>) {
+    let (mut recs, mut atts, mut skipped, mut walks) = (Vec::new(), Vec::new(), 0, Vec::new());
     // placement index -> 1-based record number
     let mut num: Vec<Option<usize>> = Vec::new();
     for (k, p) in im.placements.iter().enumerate() {
@@ -1879,6 +1880,11 @@ fn import_recs(im: &director_xml::Import, resolve: &mut Resolver) -> (Vec<Rec>, 
             Some((name, hash)) => {
                 recs.push(Rec { kind: p.kind, hash, variant: p.variant, pos: p.pos, rot: p.rot, frozen: p.frozen, collision: true, task: p.task.clone(), name });
                 num.push(Some(recs.len()));
+                if p.kind == Kind::Ped {
+                    if let Some(w) = crate::walk::parse_key(&p.walk).filter(|&w| w != 0) {
+                        walks.push((recs.len(), w));
+                    }
+                }
             }
             None => {
                 log!("director: import #{} {} {} '{}': unknown model, skipped", k + 1, p.kind.word(), p.model.map_or("-".into(), |h| format!("{h:#x}")), p.hash_name);
@@ -1915,7 +1921,7 @@ fn import_recs(im: &director_xml::Import, resolve: &mut Resolver) -> (Vec<Rec>, 
             }
         }
     }
-    (recs, atts, skipped)
+    (recs, atts, skipped, walks)
 }
 
 /// devcmd `dir import <name>`: places director-<name>.xml (or <name>.xml) beside the log.
@@ -1958,8 +1964,8 @@ fn import_text(g: &Game, xml: &str, what: &str, verb: &str) -> String {
         }
         cats.iter().find(|c| c.0 == kind).and_then(|c| c.1.resolve(n, h))
     };
-    let (recs, atts, skipped) = import_recs(&im, &mut resolve);
-    let (ok, hung, bad) = place_all(g, recs, atts, &[], im.bad, "import");
+    let (recs, atts, skipped, walks) = import_recs(&im, &mut resolve);
+    let (ok, hung, bad) = place_all(g, recs, atts, &walks, im.bad, "import");
     log!("director: import {what}: {ok} placed, {hung} attached, {skipped} skipped, {bad} failed, {} over the limit", im.over);
     format!(
         "{verb} {ok} items{}{}{}",
@@ -2865,13 +2871,14 @@ Beach	00000000000000cc	p_cool	cooler
             variant: 2,
             task: "act:dance".into(),
             ground: true,
+            walk: String::new(),
         }];
         let im = director_xml::read_placements(&director_xml::write_doc(&ps, true)).unwrap();
         assert!(im.preset);
         assert_eq!(im.placements, ps);
         assert!(!director_xml::read_placements(&director_xml::write_placements(&ps)).unwrap().preset);
         let mut resolve = |_: Kind, n: &str, h: Option<u64>| Some((n.to_string(), h.unwrap_or(0)));
-        let (recs, _, skipped) = import_recs(&im, &mut resolve);
+        let (recs, _, skipped, _) = import_recs(&im, &mut resolve);
         assert_eq!((recs[0].variant, recs[0].task.as_str(), skipped), (2, "act:dance", 0));
     }
 
@@ -2970,6 +2977,46 @@ Beach	00000000000000cc	p_cool	cooler
     }
 
     #[test]
+    fn director7_walk_styles_round_trip_in_xml_and_presets() {
+        let ped = |h: &str, walk: &str| director_xml::Placement {
+            kind: Kind::Ped,
+            model: Some(0x1234),
+            hash_name: "someone".into(),
+            handle: h.into(),
+            pos: [1.0, 2.0, 1.0],
+            rot: [0.0; 3],
+            frozen: false,
+            attach: None,
+            variant: 0,
+            task: String::new(),
+            ground: false,
+            walk: walk.into(),
+        };
+        let injured = crate::walk::parse_key("injured").unwrap();
+        let drunk = crate::walk::parse_key("drunk").unwrap();
+        let mut prop = ped("3", "drunk");
+        prop.kind = Kind::Prop;
+        let ps = vec![ped("1", crate::walk::key(injured)), ped("2", ""), prop, ped("4", "drunk"), ped("5", "no_such_style")];
+        for preset in [false, true] {
+            let xml = director_xml::write_doc(&ps, preset);
+            assert_eq!(xml.matches("<WorldsmithWalk>").count(), 4, "{xml}");
+            let im = director_xml::read_placements(&xml).unwrap();
+            assert_eq!((im.preset, &im.placements), (preset, &ps));
+            let mut resolve = |_: Kind, n: &str, h: Option<u64>| Some((n.to_string(), h.unwrap_or(0)));
+            let (recs, _, skipped, walks) = import_recs(&im, &mut resolve);
+            // props and unknown words carry nothing; record numbers count every placed item
+            assert_eq!((recs.len(), skipped), (5, 0));
+            assert_eq!(walks, [(1, injured), (4, drunk)]);
+        }
+        // older files (no <WorldsmithWalk>) still read, with no walk styles
+        let old = director_xml::write_doc(&[ped("1", "")], true);
+        assert!(!old.contains("WorldsmithWalk"));
+        let im = director_xml::read_placements(&old).unwrap();
+        let mut resolve = |_: Kind, n: &str, h: Option<u64>| Some((n.to_string(), h.unwrap_or(0)));
+        assert!(import_recs(&im, &mut resolve).3.is_empty());
+    }
+
+    #[test]
     fn menyoo_import_maps_models_and_attachments() {
         let xml = "<SpoonerPlacements>            <Placement><ModelHash>0x10</ModelHash><Type>3</Type><HashName>table</HashName><InitialHandle>7</InitialHandle><FrozenPos>true</FrozenPos>              <PositionRotation><X>1</X><Y>2</Y><Z>3</Z><Yaw>90</Yaw></PositionRotation></Placement>            <Placement><ModelHash>0x99</ModelHash><Type>3</Type><HashName>unknown</HashName><InitialHandle>8</InitialHandle>              <PositionRotation><X>0</X></PositionRotation></Placement>            <Placement><Type>3</Type><HashName>cup</HashName><InitialHandle>9</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>7</AttachedTo><BoneIndex>0</BoneIndex><Z>0.8</Z></Attachment></Placement>            <Placement><Type>3</Type><HashName>cup</HashName><InitialHandle>10</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>8</AttachedTo><BoneIndex>3</BoneIndex></Attachment></Placement>            <Placement><Type>1</Type><HashName>guy</HashName><InitialHandle>11</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>PLAYER</AttachedTo><BoneIndex>5</BoneIndex><BoneName>SKEL_Head</BoneName></Attachment></Placement>            <Placement><Type>2</Type><HashName>cup</HashName><InitialHandle>12</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>9</AttachedTo><BoneIndex>2</BoneIndex></Attachment></Placement>            </SpoonerPlacements>";
         let im = director_xml::read_placements(xml).unwrap();
@@ -2982,7 +3029,8 @@ Beach	00000000000000cc	p_cool	cooler
             Kind::Prop => props.resolve(n, h),
             Kind::Vehicle => vehs.resolve(n, h),
         };
-        let (recs, atts, skipped) = import_recs(&im, &mut resolve);
+        let (recs, atts, skipped, walks) = import_recs(&im, &mut resolve);
+        assert!(walks.is_empty(), "Menyoo files carry no walk styles");
         // the unknown prop is skipped, and so is the attachment to it (the cup stays, free)
         assert_eq!(skipped, 2);
         assert_eq!(recs.iter().map(|r| (r.kind, r.hash, r.name.as_str())).collect::<Vec<_>>(), [(Kind::Prop, 0x1000, "table"), (Kind::Prop, 0x2000, "cup"), (Kind::Prop, 0x2000, "cup"), (Kind::Ped, 0x3000, "guy"), (Kind::Vehicle, 0x4000, "cup")]);
