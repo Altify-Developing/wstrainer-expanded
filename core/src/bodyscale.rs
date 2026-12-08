@@ -805,8 +805,7 @@ fn lift(pool: u64, bone: &Bone, size: f32, steps: f32, extra: [f32; 3], turn: [f
                 Some(&(o, w)) if w == cur => o,
                 _ => cur,
             };
-            let base: [f32; 3] = std::array::from_fn(|i| f32::from_bits(orig[i]));
-            let _ = def;
+            let base: [f32; 3] = std::array::from_fn(|i| if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) });
             if d == [0.0; 3] {
                 if wrote.get(&slot).is_some_and(|&(_, w)| w == cur) {
                     let _ = put(slot, cur, orig);
@@ -831,8 +830,7 @@ fn lift(pool: u64, bone: &Bone, size: f32, steps: f32, extra: [f32; 3], turn: [f
             _ => cur3,
         };
         let orig = if orig3 == cur3 { cur } else { [orig3[0], orig3[1], orig3[2], cur[3]] };
-        let mut q: [f32; 4] = std::array::from_fn(|i| f32::from_bits(orig[i]));
-        let _ = def;
+        let mut q: [f32; 4] = std::array::from_fn(|i| if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) });
         if q.iter().any(|x| !x.is_finite()) {
             return;
         }
@@ -1197,9 +1195,9 @@ fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 
 fn scaled(orig: [u32; 3], def: [f32; 3], f: [f32; 3]) -> Option<[u32; 3]> {
     let mut out = [0u32; 3];
     for i in 0..3 {
-        let _ = (MARK, def);
-        // never write over a non-finite lane (NaN marks "bone default"; a crash followed such writes)
-        let base = f32::from_bits(orig[i]);
+        // the all-ones NaN marks "bone default": use the skeleton's default; any other
+        // non-finite value is refused (sane() below)
+        let base = if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) };
         if !sane(base) {
             return None;
         }
@@ -1425,7 +1423,8 @@ mod tests {
     fn scale_math() {
         let one = 1.0f32.to_bits();
         assert_eq!(scaled([one, one, one], [1.0; 3], [2.0; 3]), Some([2.0f32.to_bits(); 3]));
-        assert_eq!(scaled([MARK, MARK, MARK], [1.0; 3], [0.5; 3]), None);
+        assert_eq!(scaled([MARK, MARK, MARK], [1.0; 3], [0.5; 3]), Some([0.5f32.to_bits(); 3]));
+        assert_eq!(scaled([0x7fc0_0000, MARK, MARK], [1.0; 3], [0.5; 3]), None);
         assert_eq!(scaled([f32::NAN.to_bits(), one, one], [1.0; 3], [2.0; 3]), None);
         assert_eq!(scaled([0.0f32.to_bits(), one, one], [1.0; 3], [2.0; 3]), None);
         assert_eq!(scaled([one, one, one], [1.0; 3], [100.0; 3]), Some([10.0f32.to_bits(); 3]));
