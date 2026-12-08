@@ -484,34 +484,6 @@ static HWND_: AtomicUsize = AtomicUsize::new(0);
 /// The picture the overlay window last had uploaded, and where: the same picture in the same place
 /// is left alone on the ticks in between (see `render_prompt`).
 static UPLOADED: Mutex<Option<(Arc<Vec<u32>>, POINT, SIZE)>> = Mutex::new(None);
-/// How often the overlay window looks at the game while it has something to show, and how often
-/// while it has not: in between those slower ticks the game thread wakes it (see `wake`).
-const TICK: u32 = 50;
-const IDLE_TICK: u32 = 100;
-/// The message `wake` posts to the overlay window.
-const WM_WAKE: u32 = WM_APP + 1;
-/// Whether the overlay window is on [`TICK`]; it drops to [`IDLE_TICK`] on the first tick with nothing to show.
-static FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether the overlay window has anything to show: the menu, a prompt or the speedometer.
-fn showing(open: bool) -> bool {
-    open || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()
-}
-
-/// Wakes the overlay window the moment there is something to show: at [`IDLE_TICK`] it would
-/// notice an opened menu or a new prompt up to that late, which is too slow for a key press.
-/// Posted once per stretch of having something to show, not on every tick.
-fn wake(open: bool) {
-    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !showing(open) {
-        ASKED.store(false, Ordering::Relaxed);
-    } else if !ASKED.swap(true, Ordering::Relaxed) {
-        let h = HWND_.load(Ordering::Relaxed);
-        if h != 0 {
-            unsafe { PostMessageW(h as HWND, WM_WAKE, 0, 0) };
-        }
-    }
-}
 
 pub(crate) fn is_overlay(h: HWND) -> bool {
     h as usize == HWND_.load(Ordering::Relaxed)
@@ -2880,6 +2852,35 @@ pub fn remote(what: &str) -> String {
     what.into()
 }
 
+/// How often the overlay window looks at the game while it has something to show, and how often
+/// while it has not: in between those slower ticks the game thread wakes it (see `wake`).
+const TICK: u32 = 50;
+const IDLE_TICK: u32 = 100;
+/// The message `wake` posts to the overlay window.
+const WM_WAKE: u32 = WM_APP + 1;
+/// Whether the overlay window is on [`TICK`]; it drops to [`IDLE_TICK`] on the first tick with nothing to show.
+static FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the overlay window has anything to show: the menu, a prompt or the speedometer.
+fn showing(open: bool) -> bool {
+    open || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()
+}
+
+/// Wakes the overlay window the moment there is something to show: at [`IDLE_TICK`] it would
+/// notice an opened menu or a new prompt up to that late, which is too slow for a key press.
+/// Posted once per stretch of having something to show, not on every tick.
+fn wake(open: bool) {
+    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !showing(open) {
+        ASKED.store(false, Ordering::Relaxed);
+    } else if !ASKED.swap(true, Ordering::Relaxed) {
+        let h = HWND_.load(Ordering::Relaxed);
+        if h != 0 {
+            unsafe { PostMessageW(h as HWND, WM_WAKE, 0, 0) };
+        }
+    }
+}
+
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     crate::guard("menu window", || unsafe { wndproc_inner(h, msg, wp, lp) })
 }
@@ -2900,12 +2901,14 @@ unsafe fn wndproc_inner(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
                     draw(h, o, r.right, r.bottom);
                     ShowWindow(h, SW_SHOWNOACTIVATE);
-                } else if FAST.swap(false, Ordering::Relaxed) {
-                    // Nothing to show any more: hide once and look at the game less often until
-                    // `wake` is posted or one of those ticks finds something again.
+                } else {
+                    // Nothing to show any more: look at the game less often until `wake` is
+                    // posted or one of those ticks finds something again.
+                    if FAST.swap(false, Ordering::Relaxed) {
+                        SetTimer(h, 1, IDLE_TICK, None);
+                    }
                     ShowWindow(h, SW_HIDE);
                     *UPLOADED.lock().unwrap() = None;
-                    SetTimer(h, 1, IDLE_TICK, None);
                 }
                 0
             }
