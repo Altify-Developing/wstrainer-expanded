@@ -121,8 +121,11 @@ const SAG_MAX_M: f32 = 0.03;
 const SAG_DEG: f32 = 1.5;
 const SAG_MAX_DEG: f32 = 14.0;
 /// Inward yaw of each breast per unit of growth (they splay outward in the rest pose), capped.
-const YAW_DEG: f32 = 5.0;
-const YAW_MAX_DEG: f32 = 16.0;
+const YAW_DEG: f32 = 14.0;
+const YAW_MAX_DEG: f32 = 25.0;
+/// Each cheek turns outward about the vertical so the inner surfaces part (a cleft).
+const BUTT_YAW_DEG: f32 = 8.0;
+const BUTT_YAW_MAX_DEG: f32 = 15.0;
 const BREAST: [f32; 3] = [0.95, 0.95, 0.9];
 /// Butt: down (x) nearly as much as back (y), a little sideways, so it rounds instead of shelving.
 const BUTT: [f32; 3] = [0.8, 0.7, 0.85];
@@ -1051,6 +1054,11 @@ fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, m: &[f32; 
         }
         // yaw about local x (up): turns +y (out of the chest) toward -z * zout, i.e. inward
         let yaw = -(YAW_DEG * grow).min(YAW_MAX_DEG).to_radians() / 2.0 * bone.zout;
+        turn = qmul([yaw.sin(), 0.0, 0.0, yaw.cos()], turn);
+    }
+    if part == 2 && grow > 0.0 {
+        // local x is down for the cheek bones: turning about it moves the back (-y) sideways
+        let yaw = (BUTT_YAW_DEG * grow).min(BUTT_YAW_MAX_DEG).to_radians() / 2.0 * -bone.zout;
         turn = qmul([yaw.sin(), 0.0, 0.0, yaw.cos()], turn);
     }
     if bone.spring && size > 1.0 {
