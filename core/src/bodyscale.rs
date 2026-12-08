@@ -106,15 +106,30 @@ const BREAST: [f32; 3] = [0.85, 0.9, 0.7];
 const BUTT: [f32; 3] = [0.8, 0.7, 0.85];
 /// Outer hip helpers: mostly sideways, for fuller hips and outer cheeks.
 const HIP: [f32; 3] = [0.7, 0.6, 1.3];
-const HIP_SHARE: f32 = 1.2;
-/// Outward shift of the outer hip helpers per unit of growth (metres), for a wider silhouette.
-const HIP_OUT_M: f32 = 0.015;
+const HIP_SHARE: f32 = 1.4;
+/// Outward shift of the outer hip helpers per unit of growth (a 0.15 test was too wide and
+/// pushed skin out at the waistband).
+const HIP_OUT_M: f32 = 0.05;
+const LOW_HIPS: [u32; 2] = [0x5705_BDD7, 0x948E_8A84];
 /// Tuck bones: no scale, a shift in skeleton root space per unit of growth (x outward on the
 /// bone's side, y backward, z up), to pull low edges in under clothing hems.
 /// 497 / 504: the lower breast child; 81: the low centre bone between the cheeks.
 const TUCKS: [(u32, [f32; 3]); 3] = [(0x15B4_A0CF, [-0.004, 0.006, 0.004]), (0x5E8B_E823, [-0.004, 0.006, 0.004]), (0x8F1A_A0F9, [0.0, -0.004, 0.008])];
 /// Outer hip helpers of the butt (78 / 84 on Lucia's rig).
-const OUTER_HIPS: [u32; 2] = [0xDC0A_C9BD, 0xFDC3_79BB];
+/// Outer hip helpers (78 / 84) and upper-thigh helpers (29 / 65): grown mostly sideways.
+const OUTER_HIPS: [u32; 4] = [0xDC0A_C9BD, 0xFDC3_79BB, 0x5705_BDD7, 0x948E_8A84];
+/// Shift and turn writes (translation / rotation lanes). They persist through the update and the
+/// chest turn is visible (a +20 lift test tore the top), but the 15 cm shift on the outer hip
+/// helper showed nothing, so the hips are widened by scale instead.
+const OFFSETS: bool = true;
+/// Shrink per unit of growth for bones under clothing hems (floor 0.6): lower breast 497 / 504,
+/// the low centre between the cheeks 81, and the pelvis centre helpers 79 / 80.
+const SHRINK: f32 = -0.25;
+const SHRINK_MIN: f32 = 0.6;
+/// Chest lift without rotation: each step shrinks (positive) or grows (negative) the lower
+/// breast bone by this much, so the volume sits higher.
+const LIFT_LOWER: f32 = 0.015;
+const LOWER_BREAST: [u32; 2] = [0x15B4_A0CF, 0x5E8B_E823];
 /// Nipple bones at the breast tip (496 / 503): counter-scaled so the areola stays near its
 /// natural size; they inherit the breast's scale, so they get 1 / that, but never below 0.6.
 const NIPPLES: [u32; 2] = [0x357C_CAC0, 0xC20A_F69B];
@@ -132,7 +147,7 @@ const BONES: [Part; N] = [
     NONE,
     // MH_L_Butt (77) and its mirror 83; soft: RB_L_Hip 36 / 72 and outer hip helpers 78 / 84.
     // Local x points down, y forward, z sideways: the centre moves down and back.
-    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB, 0x5705_BDD7, 0x948E_8A84, 0x8F1A_A0F9], BUTT, 0.85, 0.55, [0.0, -0.008, 0.004], -0.8, None),
+    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB, 0x5705_BDD7, 0x948E_8A84, 0x8F1A_A0F9, 0x4FE9_3649, 0x3AC8_C682], BUTT, 0.85, 0.55, [0.0, -0.008, 0.01], -0.8, None),
     // thigh twist helpers at mid thigh: L 33, 35 / R 69, 71 (the roll bones at the hip barely skin)
     part(&[0x15D3_296B, 0x84AF_C49B, 0x953F_F967, 0xA716_77D5], &[], EVEN, 1.0, 0.6, [0.0; 3], 1.5, Some([0.03, 0.013, -0.417])),
     // calf muscle helpers behind the shin: L 25, 26 / R 61, 62 (22 / 58 carry the foot: stumps)
@@ -160,6 +175,27 @@ static CALLS: AtomicU64 = AtomicU64::new(0);
 static TARGET_HITS: AtomicU64 = AtomicU64::new(0);
 static APPLIED: AtomicU64 = AtomicU64::new(0);
 static SAMPLE: AtomicU64 = AtomicU64::new(0);
+/// Writes made during the current call, checked after the game's update: (slot, value, kind 0 scale 1 pos 2 rot).
+static PROBE: Mutex<Vec<(u64, [u32; 3], u8)>> = Mutex::new(Vec::new());
+/// Per kind: writes still in place after the update, and writes the update replaced.
+static KEPT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static LOST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+fn note(slot: u64, v: [u32; 3], kind: u8) {
+    if let Ok(mut p) = PROBE.try_lock()
+        && p.len() < 64
+    {
+        p.push((slot, v, kind));
+    }
+}
+
+fn check_probe() {
+    let v = std::mem::take(&mut *PROBE.lock().unwrap());
+    for (slot, want, kind) in v {
+        let ok = read::<[u32; 3]>(slot) == Some(want);
+        if ok { &KEPT[kind as usize] } else { &LOST[kind as usize] }.fetch_add(1, Ordering::Relaxed);
+    }
+}
 static TARGET: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static MODEL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static FACTOR: [[AtomicU32; N]; 2] = [const { [const { AtomicU32::new(0x3f80_0000) }; N] }; 2];
@@ -170,6 +206,8 @@ static PEDS: Mutex<[(u64, u64); 2]> = Mutex::new([(0, 0); 2]);
 
 struct Bone {
     soft: bool,
+    /// Lower breast bone: carries the chest lift.
+    lower: bool,
     /// Counter-scale against the parent breast (nipples).
     counter: bool,
     /// Rotation lanes (or rest rotation) from the root bone down to the parent, for gravity and motion.
@@ -407,7 +445,13 @@ fn tick_now(g: &Game) {
     if diag {
         let f: Vec<Vec<f32>> = (0..2).map(|w| FACTOR[w].iter().map(|x| f32::from_bits(x.load(Ordering::Relaxed))).collect()).collect();
         log!(
-            "body sizes: diag hooked={} calls={} target_hits={} scale_writes={} last_x={}->{} distinct_ctx_last_500ms={} peds=[{:#x},{:#x}] models=[{:08x},{:08x}] targets=[{:#x},{:#x}] factors_you={:?} factors_partner={:?}",
+            "body sizes: diag kept/lost scale {}/{} pos {}/{} rot {}/{} hooked={} calls={} target_hits={} scale_writes={} last_x={}->{} distinct_ctx_last_500ms={} peds=[{:#x},{:#x}] models=[{:08x},{:08x}] targets=[{:#x},{:#x}] factors_you={:?} factors_partner={:?}",
+            KEPT[0].load(Ordering::Relaxed),
+            LOST[0].load(Ordering::Relaxed),
+            KEPT[1].load(Ordering::Relaxed),
+            LOST[1].load(Ordering::Relaxed),
+            KEPT[2].load(Ordering::Relaxed),
+            LOST[2].load(Ordering::Relaxed),
             AT.load(Ordering::Relaxed) != 0,
             CALLS.load(Ordering::Relaxed),
             TARGET_HITS.load(Ordering::Relaxed),
@@ -603,6 +647,7 @@ extern "system" fn detour(a: u64, b: u64, t: f32, d: u64, pose: u64) -> u64 {
     crate::guard("body sizes", || if ptr_ok(pose) { before(pose - 0xc0, [a, b, d]) });
     let original: extern "system" fn(u64, u64, f32, u64, u64) -> u64 = unsafe { std::mem::transmute(GATEWAY.load(Ordering::SeqCst) as usize) };
     let r = original(a, b, t, d, pose);
+    crate::guard("body sizes probe", check_probe);
     IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
     r
 }
@@ -680,9 +725,14 @@ fn before(ctx: u64, args: [u64; 3]) {
                 if wrote.len() > 4096 {
                     wrote.clear();
                 }
-                apply(slot, bone.def, axes(f[p], bone), wrote);
+                let mut a = axes(f[p], bone);
+                if p == 0 && bone.lower && !OFFSETS {
+                    let l = (1.0 - LIFT_LOWER * (f[LIFT] - 1.0)).clamp(0.6, 1.4);
+                    a = a.map(|x| x * l);
+                }
+                apply(slot, bone.def, a, wrote);
             }
-            if (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
+            if OFFSETS && (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
                 let steps = if p == 0 && !bone.soft { f[LIFT] - 1.0 } else { 0.0 };
                 let (d, r) = if bone.soft { ([0.0; 3], QI) } else { mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() }))) };
                 lift(pool, bone, f[p], steps, d, r, wrote);
@@ -712,6 +762,7 @@ fn lift(pool: u64, bone: &Bone, size: f32, steps: f32, extra: [f32; 3], turn: [f
             } else if base.iter().all(|x| x.is_finite() && x.abs() < 2.0) {
                 let new: [u32; 3] = std::array::from_fn(|i| (base[i] + d[i]).to_bits());
                 if put(slot, cur, new) {
+                    note(slot, new, 1);
                     wrote.insert(slot, (orig, new));
                 }
             }
@@ -748,6 +799,7 @@ fn lift(pool: u64, bone: &Bone, size: f32, steps: f32, extra: [f32; 3], turn: [f
         let new3 = [new4[0], new4[1], new4[2]];
         // the w lane is written first-hand: only when x, y, z went through
         if put(slot, cur3, new3) {
+            note(slot, new3, 2);
             let at = unsafe { &*((slot + 12) as *const AtomicU32) };
             let _ = at.compare_exchange(cur[3], new4[3], Ordering::SeqCst, Ordering::SeqCst);
             wrote.insert(key, (orig3, new3));
@@ -963,6 +1015,9 @@ fn axes(f: f32, b: &Bone) -> [f32; 3] {
     if b.counter {
         return b.shape.map(|e| (1.0 / f.powf(e)).clamp(NIPPLE_MIN, 1.0));
     }
+    if b.share < 0.0 {
+        return [(1.0 + b.share * (f - 1.0).max(0.0)).max(SHRINK_MIN); 3];
+    }
     let g = if b.soft { 1.0 + b.share * (f - 1.0) } else { f.powf(b.gain) };
     b.shape.map(|e| g.powf(e))
 }
@@ -989,6 +1044,7 @@ fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 
     let f = if orig[1] != MARK && base.is_finite() && base > 1.0 { f.map(|x| 1.0 + (x - 1.0) / (base * base)) } else { f };
     let Some(new) = scaled(orig, def, f) else { return };
     if put(slot, cur, new) {
+        note(slot, new, 0);
         APPLIED.fetch_add(1, Ordering::Relaxed);
         SAMPLE.store(u64::from(orig[0]) | (u64::from(new[0]) << 32), Ordering::Relaxed);
         wrote.insert(slot, (orig, new));
@@ -1103,7 +1159,7 @@ fn build(ctx: u64) -> Option<Cache> {
         let lane_of = |i: u16| (i & 0x8000 == 0 && uses_any.get(&(i & 0x7fff)) == Some(&1)).then(|| 4 * u64::from(i & 0x7fff)).filter(|l| l % 16 == 0);
         let rot = lane_of(w[1]).filter(|_| q.iter().all(|x| x.is_finite()) && (q.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 0.01).map(|l| (l, q));
         let pos = lane_of(w[0]).filter(|_| t[..3].iter().all(|x| x.is_finite() && x.abs() < 2.0)).map(|l| (l, [t[0], t[1], t[2]]));
-        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { soft: false, counter: false, zout: 1.0, chain, own, rest, spring: false, gain: 1.0, share: 0.6, push: [0.0; 3], rot, pos, shape: EVEN, slot: lane, def })
+        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { soft: false, lower: false, counter: false, zout: 1.0, chain, own, rest, spring: false, gain: 1.0, share: 0.6, push: [0.0; 3], rot, pos, shape: EVEN, slot: lane, def })
     };
     let parts = BONES
         .iter()
@@ -1121,12 +1177,18 @@ fn build(ctx: u64) -> Option<Cache> {
                 if NIPPLES.contains(&h) {
                     bone.counter = true;
                 }
+                bone.lower = LOWER_BREAST.contains(&h);
+                // outer hip (78 / 84, waistband height) less, upper thigh (29 / 65) more: growth
+                // tapers toward the waistband and sits low on the outer cheek
                 if OUTER_HIPS.contains(&h) {
-                    bone.push = outward([0.0, 0.0, HIP_OUT_M], bone);
+                    let low = LOW_HIPS.contains(&h);
+                    bone.share = if low { HIP_SHARE } else { HIP_SHARE * 0.6 };
+                    bone.push = outward([0.0, 0.0, if low { HIP_OUT_M * 0.6 } else { HIP_OUT_M }], bone);
                 }
-                if let Some(&(_, t)) = TUCKS.iter().find(|t| t.0 == h) {
-                    bone.share = 0.0;
-                    bone.push = tuck(t, bone);
+                if TUCKS.iter().any(|t| t.0 == h) || [0x4FE9_3649_u32, 0x3AC8_C682].contains(&h) {
+                    bone.share = SHRINK;
+                    bone.push = [0.0; 3];
+                    bone.shape = EVEN;
                 }
             }
             v
