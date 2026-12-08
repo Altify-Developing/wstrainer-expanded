@@ -239,6 +239,17 @@ pub fn dress_default(g: &Game, ped: [u64; 2], model: u64) {
     }
 }
 
+/// The outfit a partner-bodied player should wear: `saved` if set, else the model's first (default) outfit.
+pub fn default_of(g: &Game, model: u64, saved: u32) -> u32 {
+    if saved != 0 { saved } else { outfits(g, model).first().copied().unwrap_or(0) }
+}
+
+/// Worn items (body parts left out) whose set is neither 0 nor `keep`: a look not from that outfit
+/// (VI-Patch cave 2's "foreign set" rule, as used inside its loaded-save window).
+pub fn foreign_items(g: &Game, e: u64, keep: u32) -> usize {
+    worn(g, e, false).iter().filter(|x| x.2 != 0 && x.2 != keep).count()
+}
+
 pub fn equipped(ped: [u64; 2]) -> u32 {
     crate::scriptthread::call(move || native(GET_EQUIPPED_OUTFIT_FOR_PED, &ped).map_or(0, |r| r[0] as u32)).unwrap_or(0)
 }

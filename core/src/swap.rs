@@ -452,17 +452,35 @@ pub fn tick(g: &Game) {
             }
         }
     }
-    let Some((_, outfit)) = partner else { return };
-    if outfit == 0 || is_borrowed() || !wearing_partner(g) {
+    let Some((model, saved)) = partner else { return };
+    if is_borrowed() || !wearing_partner(g) {
         return;
     }
     let Ok(ped) = crate::game::player_ped(g) else { return };
-    if DRESSED.swap(ped, Ordering::Relaxed) == ped {
+    // Loaded-save look fix (port of VI-Patch cave 2 + swapstream): the scripts dress a new player ped
+    // in the SAVED look (Lucia's head, hair, body, clothes) 0.5..4 s after creation. For WINDOW after
+    // the player ped changes, any worn item whose set is not the partner's outfit re-dresses her in it.
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
+    static SINCE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if DRESSED.swap(ped, Ordering::Relaxed) != ped {
+        *SINCE.lock().unwrap() = Some(std::time::Instant::now());
+    }
+    let Some(t) = *SINCE.lock().unwrap() else { return };
+    if t.elapsed() > WINDOW {
+        *SINCE.lock().unwrap() = None;
+        return;
+    }
+    let outfit = crate::outfit::default_of(g, model, saved);
+    if outfit == 0 {
+        return;
+    }
+    let foreign = crate::outfit::foreign_items(g, ped, outfit);
+    if foreign == 0 {
         return;
     }
     if let Some(me) = crate::scriptthread::call(|| native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])).flatten() {
         let ok = crate::outfit::wear_hash(g, me, outfit);
-        log!("swap: partner-bodied Lucia dressed in {outfit:08x}: {ok}");
+        log!("swap: partner-bodied Lucia wore {foreign} foreign item(s), dressed in {outfit:08x}: {ok}");
     }
 }
 
