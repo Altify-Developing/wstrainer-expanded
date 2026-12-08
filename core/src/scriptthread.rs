@@ -248,6 +248,12 @@ pub fn on_script_thread() -> bool {
     ON_SCRIPT.with(Cell::get)
 }
 
+/// Tests: act as if on (or off) the script thread on this thread.
+#[cfg(test)]
+pub(crate) fn pretend_script_thread(on: bool) {
+    ON_SCRIPT.with(|c| c.set(on));
+}
+
 /// As `call`, but runs `f` at once when already on the script thread instead of queueing it and
 /// waiting (up to 5 s) for a frame that cannot come while this one is still running.
 pub fn run<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
