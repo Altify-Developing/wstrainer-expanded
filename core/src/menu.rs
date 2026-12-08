@@ -297,10 +297,14 @@ const SECTIONS: [(&str, &str, &[usize]); 48] = [
 ];
 
 // Director (director.rs): the catalogs, then its own rows.
-const DIRECTOR: [usize; 25] = {
-    let mut a = [0, 1, 2, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, crate::height::SELECTED];
+const DIRECTOR: [usize; 5 + crate::director::ITEMS.len()] = {
+    let mut a = [0; 5 + crate::director::ITEMS.len()];
+    a[1] = 1;
+    a[2] = 2;
+    a[3] = 45;
+    a[4 + crate::director::ITEMS.len()] = crate::height::SELECTED;
     let mut i = 0;
-    while i < 20 {
+    while i < crate::director::ITEMS.len() {
         a[4 + i] = crate::director::ITEMS[i];
         i += 1;
     }
