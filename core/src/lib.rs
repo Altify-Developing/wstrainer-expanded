@@ -136,6 +136,9 @@ fn run() {
     esp::install(&g);
     let mut steady = 0;
     while steady < 10 {
+        if log::dev() {
+            guard("devcmd", || bodyscale::devcmd(&g));
+        }
         steady = if game::player_ped(&g).ok().and_then(game::world_position).is_some_and(|p| p[0] != 0.0) { steady + 1 } else { 0 };
         if !nap(Duration::from_secs(1)) {
             return;
@@ -175,6 +178,7 @@ fn run() {
         f11 = n11;
         if dev {
             guard("body sizes keys", bodyscale::iso_keys);
+            guard("devcmd", || bodyscale::devcmd(&g));
         }
         let n12 = dev && pressed(VK_F12);
         if n12 && !f12 {

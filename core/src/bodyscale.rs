@@ -442,9 +442,6 @@ pub fn tick(g: &Game) {
 
 fn tick_now(g: &Game) {
     flush_pending();
-    if crate::log::dev() {
-        crate::guard("devcmd", || devcmd(g));
-    }
     let has_store = STORE.lock().unwrap().as_ref().is_some_and(|s| !s.is_empty());
     let Ok(me) = crate::game::player_ped(g) else {
         clear_targets();
@@ -536,7 +533,7 @@ fn tick_now(g: &Game) {
 
 /// Dev command channel (dev builds only): each line of devcmd.txt beside the log runs once, then
 /// the file is cleared. size <part> <k> | undress | restore | heading <deg> | playas <key hex> <name> | mark <text>
-fn devcmd(g: &Game) {
+pub fn devcmd(g: &Game) {
     let Some(path) = crate::log::beside("devcmd.txt") else { return };
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     if text.trim().is_empty() {
@@ -573,11 +570,91 @@ fn devcmd(g: &Game) {
                 Ok(k) => crate::swap::play_as(g, k, name),
                 Err(_) => "bad key".into(),
             },
+            ["press", b, ms] => {
+                let mask = match *b {
+                    "a" => 0x4,
+                    "b" => 0x8,
+                    "x" => 0x10,
+                    "y" => 0x20,
+                    "menu" => 0x1,
+                    "view" => 0x2,
+                    "up" => 0x40,
+                    "down" => 0x80,
+                    "left" => 0x100,
+                    "right" => 0x200,
+                    _ => 0,
+                };
+                format!("{}", crate::larp::press(mask, ms.parse().unwrap_or(150)))
+            }
+            ["cam", "off"] => dev_cam(g, None),
+            ["cam", a, d, z, pitch] => dev_cam(g, Some([a.parse().unwrap_or(0.0), d.parse().unwrap_or(2.0), z.parse().unwrap_or(0.3), pitch.parse().unwrap_or(0.0)])),
+            ["camrot"] => {
+                let r = crate::scriptthread::call(|| crate::scriptthread::native(0xA7D6_A859_FDAD_2D4A, &[2]).map(|r| crate::scriptthread::to_v3(&r))).flatten();
+                let c = crate::scriptthread::call(|| crate::scriptthread::native(0xF467_A691_A6AC_DFDF, &[]).map(|r| crate::scriptthread::to_v3(&r))).flatten();
+                let me = crate::game::player_ped(g).ok();
+                format!("rot {r:?} coord {c:?} ped {:?} heading {:?}", me.and_then(crate::game::world_position), me.and_then(|m| crate::scriptthread::entity_cmd(g.base, m, 0x91D0_AAF8_3DCF_226A, &[])))
+            }
+            ["toggle", i] => i.parse::<usize>().map_or("bad".into(), |i| format!("{} {}", crate::toggles::NAMES.get(i).unwrap_or(&"?"), crate::toggles::toggle(i))),
+            ["level", k, n] => match (k.parse::<usize>(), n.parse::<u32>()) {
+                (Ok(k), Ok(n)) if k < 2 => {
+                    crate::toggles::set_level(k, n);
+                    crate::toggles::level_label(k)
+                }
+                _ => "bad".into(),
+            },
+            ["tp", x, y, z] => match (crate::game::player_ped(g), x.parse::<f32>(), y.parse::<f32>(), z.parse::<f32>()) {
+                (Ok(me), Ok(x), Ok(y), Ok(z)) => format!("{}", crate::spawn::teleport(g, me, [x, y, z])),
+                _ => "bad".into(),
+            },
+            ["hour", h] => {
+                crate::player::set_time(g, h.parse().unwrap_or(12));
+                "set".into()
+            }
             ["mark", ..] => String::new(),
             _ => "unknown".into(),
         };
         log!("devcmd: {line} -> {out}");
     }
+}
+
+/// Dev: a scripted camera around the player: angle from her facing (0 = in front, 90 = her
+/// left side, 180 = behind), distance, height above her origin and pitch; None turns it off.
+fn dev_cam(g: &Game, v: Option<[f32; 4]>) -> String {
+    use crate::scriptthread::{native, v3};
+    static CAM: AtomicU64 = AtomicU64::new(0);
+    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    let Some(p) = crate::game::world_position(me) else { return "no position".into() };
+    // facing from the ped's matrix (forward row at + 0x50): heading = atan2(-fx, fy)
+    let h = read::<[f32; 2]>(me + 0x50).map_or(0.0, |f| (-f[0]).atan2(f[1]).to_degrees());
+    crate::scriptthread::call(move || {
+        let mut cam = CAM.load(Ordering::Relaxed);
+        let Some([a, d, z, pitch]) = v else {
+            if cam != 0 {
+                native(0x1B6B_D1B0_CCD7_EE98, &[0, 0, 0, 1, 0, 0]);
+                native(0x2802_AEBA_B198_1F49, &[cam, 0]);
+                CAM.store(0, Ordering::Relaxed);
+            }
+            return "camera off".to_string();
+        };
+        if cam == 0 {
+            cam = native(0x15B9_93B9_A832_0786, &[0x0192_86A9, 0]).map_or(0, |r| r[0] & 0xffff_ffff);
+            if cam == 0 || cam == 0xffff_ffff {
+                return "no camera".into();
+            }
+            CAM.store(cam, Ordering::Relaxed);
+        }
+        let dir = (h + a).to_radians();
+        let at = [p[0] - dir.sin() * d, p[1] + dir.cos() * d, p[2] + z];
+        let c = v3(at);
+        native(0x611B_6219_0611_82BE, &[cam, c[0], c[1], 0]);
+        // camera rotation is in radians
+        let r = v3([pitch.to_radians(), 0.0, (h + a + 180.0).to_radians()]);
+        native(0xF528_78E6_9C20_597E, &[cam, r[0], r[1], 2, 0]);
+        native(0x9EC7_FF37_78D6_A435, &[cam, 1]);
+        native(0x1B6B_D1B0_CCD7_EE98, &[1, 0, 0, 1, 0, 0]);
+        format!("camera {cam:#x} at {at:?} heading {h}")
+    })
+    .unwrap_or_else(|| "script thread busy".into())
 }
 
 fn clear_targets() {

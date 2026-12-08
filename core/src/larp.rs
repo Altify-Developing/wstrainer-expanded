@@ -16,6 +16,15 @@ fn export(name: &std::ffi::CStr) -> Option<usize> {
     unsafe { GetProcAddress(exe, name.as_ptr().cast()) }.map(|f| f as usize)
 }
 
+/// Holds pad buttons (A = 0x4, B = 0x8, Menu = 0x1, ...) for `ms` ms through the host's
+/// `larp_inject_buttons`; false when the host has no such export.
+pub fn press(mask: u32, ms: u32) -> bool {
+    let Some(f) = export(c"larp_inject_buttons") else { return false };
+    let f: unsafe extern "C" fn(u32, u32) = unsafe { std::mem::transmute(f) };
+    unsafe { f(mask, ms) };
+    true
+}
+
 /// Mouse and keyboard on (Some(true)), off, or None when the host cannot say.
 pub fn mnk() -> Option<bool> {
     let f: MnkEnabled = unsafe { std::mem::transmute(export(c"larp_mnk_enabled")?) };
