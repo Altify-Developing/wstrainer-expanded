@@ -324,9 +324,9 @@ pub fn set_weather(i: usize) -> String {
             native(SET_WEATHER_TYPE_FROZEN, &[1]);
         }
         let now = native(0x09D5_557C_AEFD_E2C9, &[]).map_or(0, |r| r[0] as u32);
-        if ty.is_empty() || now == crate::garage::joaat(ty) || (ty == "thunderstorm" && now == 0xfa4d_667f) { format!("weather: {name}") } else { format!("weather: {name} did not take ({now:#x})") }
+        if ty.is_empty() || now == crate::garage::joaat(ty) || (ty == "thunderstorm" && now == 0xfa4d_667f) { format!("{}: {name}", tr("weather")) } else { tr("weather: {name} did not take ({now})").replacen("{name}", name, 1).replacen("{now}", &format!("{now:#x}"), 1) }
     })
-    .unwrap_or_else(|| "script thread not ready".into())
+    .unwrap_or_else(|| tr("script thread not ready").into())
 }
 
 pub fn gauge() -> Option<(f32, f32)> {

@@ -1,5 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
+use crate::lang::tr;
 use crate::log;
 use crate::mem::read;
 use crate::scriptthread::{self as st, native};
@@ -19,10 +20,10 @@ pub fn send(code: u32) -> String {
     match submit(EVENT_TYPE, owns_event, code) {
         Some((Ok(s), t)) => {
             log!("mission: event {code} sent from thread {t}: {s}");
-            if code == SKIP_STAGE { "skip sent (mission stages only)".into() } else { format!("mission event {code} sent") }
+            if code == SKIP_STAGE { tr("skip sent (mission stages only)").into() } else { tr("mission event {code} sent").replacen("{code}", &code.to_string(), 1) }
         }
-        Some((Err(e), _)) => format!("skip failed: {e}"),
-        None => "skip failed: no script thread with the mission event type".into(),
+        Some((Err(e), _)) => format!("{}: {e}", tr("skip failed")),
+        None => tr("skip failed: no script thread with the mission event type").into(),
     }
 }
 
@@ -30,7 +31,7 @@ pub fn submit(ty: u64, want: fn() -> bool, code: u32) -> Option<(Result<String, 
     st::call_in(0, want, Duration::from_secs(5), move || {
         let rec = crate::scriptspawn::type_record(ty);
         if rec == 0 {
-            return Err("no event type in this script program".to_string());
+            return Err(tr("no event type in this script program").to_string());
         }
         let size = read::<u16>(rec + 0x70).unwrap_or(0);
         let id = read::<u32>(rec + 0x18).unwrap_or(0);
@@ -39,7 +40,7 @@ pub fn submit(ty: u64, want: fn() -> bool, code: u32) -> Option<(Result<String, 
         let tyo = [0u64, 0, rec];
         let player = native(GET_PLAYER_INDEX, &[]).map_or(0, |r| r[0]);
         let mut bits = 1u64 << (player & 63);
-        native(SUBMIT_SCRIPT_EVENT, &[payload.as_ptr() as u64, tyo.as_ptr() as u64, &mut bits as *mut u64 as u64]).ok_or("command not bound")?;
+        native(SUBMIT_SCRIPT_EVENT, &[payload.as_ptr() as u64, tyo.as_ptr() as u64, &mut bits as *mut u64 as u64]).ok_or(tr("command not bound"))?;
         Ok(format!("record {rec:#x} id {id:#x} size {size}"))
     })
 }

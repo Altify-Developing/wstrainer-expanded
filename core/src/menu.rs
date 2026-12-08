@@ -21,16 +21,16 @@ fn key_name(vk: u16) -> String {
 }
 
 fn request_unload() -> String {
-    let Some(p) = crate::log::beside("unload.request") else { return "no folder to write the request".into() };
+    let Some(p) = crate::log::beside("unload.request") else { return tr("no folder to write the request").into() };
     if std::fs::write(&p, b"").is_err() {
-        return "could not write the request".into();
+        return tr("could not write the request").into();
     }
     log!("menu: unload requested");
     if crate::nap(std::time::Duration::from_secs(4)) {
         let _ = std::fs::remove_file(&p);
-        return "this loader cannot unload: restart the game once with this build's loader".into();
+        return tr("this loader cannot unload: restart the game once with this build's loader").into();
     }
-    "unloading".into()
+    tr("unloading").into()
 }
 
 fn next_key(key: &std::sync::atomic::AtomicU16, other: &std::sync::atomic::AtomicU16) -> u16 {
@@ -551,20 +551,20 @@ fn load_all(m: &mut Menu) {
     log!("menu: {} props, {} buildings, {} vehicles, {} people", m.cats[0].len(), m.cats[1].len(), m.cats[2].len(), m.cats[3].len());
 }
 
+const PEOPLE_GROUPS: [(&str, &str); 6] = [("cs_", "Story characters"), ("s_", "Service people"), ("a_", "Ambient"), ("g_", "Gangs"), ("cr", "Animals"), ("", "Other")];
+
 fn people() -> Vec<Entry> {
-    const GROUPS: [(&str, &str); 6] = [("cs_", "Story characters"), ("s_", "Service"), ("a_", "Ambient"), ("g_", "Gangs"), ("cr", "Animals"), ("", "Other")];
     let mut v: Vec<(usize, Entry)> = crate::people::models()
         .iter()
         .map(|(k, n)| {
             let (gi, rest, name) = if n == "?" {
-                (GROUPS.len(), format!("{k:016x}"), format!("{k:016x}"))
+                (PEOPLE_GROUPS.len(), format!("{k:016x}"), format!("{k:016x}"))
             } else {
-                let gi = GROUPS.iter().position(|g| n.starts_with(g.0)).unwrap_or(GROUPS.len() - 1);
-                (gi, n[GROUPS[gi].0.len()..].to_string(), n.clone())
+                let gi = PEOPLE_GROUPS.iter().position(|g| n.starts_with(g.0)).unwrap_or(PEOPLE_GROUPS.len() - 1);
+                (gi, n[PEOPLE_GROUPS[gi].0.len()..].to_string(), n.clone())
             };
-            let group = GROUPS.get(gi).map_or("Unnamed", |g| g.1);
             let letter = rest.split('_').find(|t| t.len() > 1).and_then(|t| t.chars().next()).unwrap_or('?').to_ascii_uppercase().to_string();
-            (gi, Entry { path: vec![group.into(), letter, name.clone()], name, hash: *k, size: 0.0 })
+            (gi, Entry { path: vec![group_label(PEOPLE_GROUPS.get(gi).map_or("Unnamed", |g| g.1)), letter, name.clone()], name, hash: *k, size: 0.0 })
         })
         .collect();
     v.sort_by(|a, b| (a.0, &a.1.path).cmp(&(b.0, &b.1.path)));
@@ -637,12 +637,14 @@ fn rebuild(m: &mut Menu) {
     m.rows = groups.into_iter().map(|(t, n, i)| if n == 1 { Row::Leaf(i) } else { Row::Group(t, n) }).chain(leaves.into_iter().map(Row::Leaf)).collect();
 }
 
+/// Path components that name a group (vehicle class, people group, "Other") are translated; model names stay as they are.
+fn group_label(t: &str) -> String {
+    VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other"]).chain(PEOPLE_GROUPS.iter().map(|g| g.1)).find(|c| c == &t).map_or_else(|| t.to_string(), |c| tr(c).to_string())
+}
+
 fn row_label(m: &Menu, r: &Row) -> String {
     match r {
-        Row::Group(t, n) => {
-            let t: &str = match VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other"]).find(|&c| c == t) { Some(c) => tr(c), None => t };
-            format!("{t}  \u{25b8}  ({n})")
-        }
+        Row::Group(t, n) => format!("{}  \u{25b8}  ({n})", group_label(t)),
         Row::Leaf(i) => m.at.and_then(|k| m.cats[k as usize].get(*i)).map_or(String::new(), |e| {
             if m.at == Some(Kind::Vehicle) && crate::spawn::has_unique_variants(e.hash) { format!("{}  +", e.name) } else { e.name.clone() }
         }),
@@ -661,7 +663,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
                 (0, Some(s)) => (if s == 1 && h.partners { "Partners in Crime" } else { crate::character::STATES[s] }, crate::character::BOND.load(Ordering::Relaxed) == *k),
                 (_, Some(t)) => (crate::character::TEMPERS[t], crate::character::TEMPER[*w - 1].load(Ordering::Relaxed) == *k),
             };
-            if active { format!("{name}: on") } else { name.into() }
+            if active { format!("{name}: {}", tr("on")) } else { name.into() }
         }
         Row::Action(i) => match *i {
             0..=2 => format!("{}  \u{25b8}  ({})", tr(ROOT[*i]), m.cats[*i].len()),
@@ -750,7 +752,7 @@ fn owned_cars(g: &Game) -> Vec<(u64, String)> {
         .into_iter()
         .map(|c| {
             let model = models.get(&c.hash).cloned().unwrap_or_else(|| format!("{:08x}", c.hash));
-            let place = garages.iter().find(|gr| gr.item == c.parent).map_or("active car".to_string(), |gr| places.get(&gr.property).cloned().unwrap_or_else(|| format!("garage {:08x}", gr.property)));
+            let place = garages.iter().find(|gr| gr.item == c.parent).map_or_else(|| tr("active car").to_string(), |gr| places.get(&gr.property).cloned().unwrap_or_else(|| format!("{} {:08x}", tr("garage"), gr.property)));
             (c.ptr, format!("{model}  @ {place}"))
         })
         .collect()
@@ -767,15 +769,15 @@ pub(crate) fn spawn_unique(g: &Game, name: &str, hash: u64, size: f32, set: &str
     if preset {
         let v = crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed);
         let n = if v != 0 { crate::spawn::apply_vehicle_preset(g, v, item) } else { 0 };
-        return if n > 0 { format!("{r}, {set}") } else { format!("{r} ({set} not applied)") };
+        return if n > 0 { format!("{r}, {set}") } else { format!("{r} ({set} {})", tr("not applied")) };
     }
     let v = crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed);
-    if v != 0 && crate::spawn::install_item(g, v, item) { format!("{r}, {set}") } else { format!("{r} ({set} not installed)") }
+    if v != 0 && crate::spawn::install_item(g, v, item) { format!("{r}, {set}") } else { format!("{r} ({set} {})", tr("not installed")) }
 }
 
 pub(crate) fn spawn_entry(g: &Game, kind: Kind, name: &str, hash: u64, size: f32) -> String {
-    let Some((_, p, f)) = me(g) else { return "no player".into() };
-    let Some(model) = crate::spawn::model_by_hash(g, hash) else { return format!("{name}: not in this build") };
+    let Some((_, p, f)) = me(g) else { return tr("no player").into() };
+    let Some(model) = crate::spawn::model_by_hash(g, hash) else { return tr("{name}: not in this build").replacen("{name}", name, 1) };
     let ahead = match kind {
         Kind::Prop => 1.5 + size / 2.0,
         Kind::Building => 6.0 + size / 2.0,
@@ -789,16 +791,16 @@ pub(crate) fn spawn_entry(g: &Game, kind: Kind, name: &str, hash: u64, size: f32
         if let Some(v) = crate::spawn::spawn_vehicle_real(g, model, at, dir) {
             crate::nap(std::time::Duration::from_millis(1500));
             crate::spawn::vehicle_to_world(g, v, at, dir);
-            return format!("spawned {name} (drivable)");
+            return tr("spawned {name} (drivable)").replacen("{name}", name, 1);
         }
     }
     let dir = if kind == Kind::Vehicle { [-f[1], f[0]] } else { [-f[0], -f[1]] };
     match crate::spawn::spawn_centered(g, model, centre, p[2] - 1.0, dir) {
         Some(o) => {
             crate::props::remember(o);
-            if kind == Kind::Vehicle { format!("spawned {name} (static: the real spawn failed)") } else { format!("spawned {name}") }
+            if kind == Kind::Vehicle { tr("spawned {name} (static: the real spawn failed)").replacen("{name}", name, 1) } else { tr("spawned {name}").replacen("{name}", name, 1) }
         }
-        None => format!("{name}: spawn failed (see log)"),
+        None => tr("{name}: spawn failed (see log)").replacen("{name}", name, 1),
     }
 }
 
@@ -814,20 +816,20 @@ fn bring_nearest_vehicle(g: &Game, ped: u64, p: [f32; 3], f: [f32; 2]) -> String
         let d = (q[0] - p[0]).hypot(q[1] - p[1]);
         if (3.0..400.0).contains(&d) && best.is_none_or(|b| d < b.0) { best = Some((d, v)) }
     }
-    let Some((d, v)) = best else { return "no vehicle within 400 m".into() };
+    let Some((d, v)) = best else { return tr("no vehicle within 400 m").into() };
     let name = read::<u64>(ptr(v + 0x20) + 0x60).unwrap_or(0);
     let to = [p[0] + f[0] * 4.0, p[1] + f[1] * 4.0, p[2] + 0.3];
     let ok = crate::spawn::teleport(g, v, to);
     let _ = ped;
     log!("menu: brought vehicle {v:#x} (model {name:016x}) from {d:.0} m: {ok}");
-    if ok { format!("brought a vehicle from {d:.0} m (F to enter)") } else { "teleport failed".into() }
+    if ok { tr("brought a vehicle from {d} m (F to enter)").replacen("{d}", &format!("{d:.0}"), 1) } else { tr("teleport failed").into() }
 }
 
 pub(crate) fn run_action(g: &Game, i: usize) -> String {
     if i == 98 {
         return crate::lang::step(true);
     }
-    let Some((ped, p, f)) = me(g) else { return "no player".into() };
+    let Some((ped, p, f)) = me(g) else { return tr("no player").into() };
     match i {
         h @ 150..=159 => crate::handling::step(g, h, true),
         t @ (105 | 106) => crate::toggles::cycle_level(t - 105),
@@ -847,7 +849,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         t if t == crate::bodyscale::CLIP[2] => crate::outfit::restore_all(g),
         t if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_step(t, true),
         t if crate::bodyscale::SKIN.contains(&t) => crate::bodyscale::skin_run(g, t),
-        t if t == TOGGLE + crate::toggles::JETPACK && !crate::toggles::is_on(crate::toggles::JETPACK) && crate::toggles::in_vehicle() => "get out of the car first".into(),
+        t if t == TOGGLE + crate::toggles::JETPACK && !crate::toggles::is_on(crate::toggles::JETPACK) && crate::toggles::in_vehicle() => tr("get out of the car first").into(),
         PARTNER_SET => crate::swap::set_partner(g),
         PARTNER_CLEAR => crate::swap::clear_partner(),
         k @ TOGGLE.. => format!("{} {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::toggle(k - TOGGLE) { tr("on") } else { tr("off") }),
@@ -865,12 +867,12 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
                 match r {
                     Some(s) => {
                         HERE.lock().unwrap().locked = s > 1;
-                        if s > 1 { format!("car locked ({s})") } else { format!("car unlocked ({s})") }
+                        if s > 1 { format!("{} ({s})", tr("car locked")) } else { format!("{} ({s})", tr("car unlocked")) }
                     }
-                    None => "could not lock".into(),
+                    None => tr("could not lock").into(),
                 }
             }
-            None => "get in or next to a car first".into(),
+            None => tr("get in or next to a car first").into(),
         },
         41 => crate::toggles::next_weather(),
         43 => crate::toggles::cycle_fly(),
@@ -887,7 +889,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             static ARMED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
             if !ARMED.lock().unwrap().take().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3)) {
                 *ARMED.lock().unwrap() = Some(std::time::Instant::now());
-                return "Press again to empty the bank (the money is gone for good)".into();
+                return tr("Press again to empty the bank (the money is gone for good)").into();
             }
             crate::wallet::empty_bank(g)
         }
@@ -897,12 +899,12 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             static ARMED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
             if !ARMED.lock().unwrap().take().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3)) {
                 *ARMED.lock().unwrap() = Some(std::time::Instant::now());
-                return "Press again to unload worldsmith (back after a game restart)".into();
+                return tr("Press again to unload worldsmith (back after a game restart)").into();
             }
             request_unload()
         }
-        92 => format!("open the menu: {}", key_name(next_key(&KEY_OPEN, &KEY_ACT))),
-        93 => format!("act on a prompt: {}", key_name(next_key(&KEY_ACT, &KEY_OPEN))),
+        92 => format!("{}: {}", tr("open the menu"), key_name(next_key(&KEY_OPEN, &KEY_ACT))),
+        93 => format!("{}: {}", tr("act on a prompt"), key_name(next_key(&KEY_ACT, &KEY_OPEN))),
         99 => format!("{}: {}", tr(ROOT[99]), crate::hotkey::step_pad(true)),
         89 => (0..crate::people::SAVED_COUNT).map(crate::people::saved_label).collect::<Vec<_>>().join(" | "),
         67 => crate::car::engine(),
@@ -934,8 +936,8 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         51 => crate::character::armour(g),
         52 => crate::wanted::next_crime_tier(),
         53 => match crate::spawn::route_end(&crate::spawn::MISSION_GPS_SLOTS) {
-            Some([x, y, _]) => teleport_xy(g, ped, x, y, "the mission objective"),
-            None => "no mission route on the GPS".into(),
+            Some([x, y, _]) => teleport_xy(g, ped, x, y, tr("the mission objective")),
+            None => tr("no mission route on the GPS").into(),
         },
         54 => crate::people::act_on_nearby(g),
         55 => crate::esp::cycle(),
@@ -951,18 +953,18 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         24 => {
             let n = crate::wanted::level(g, ped).unwrap_or(0) + 1;
             if !crate::wanted::set_level(g, ped, n) {
-                return "could not set the wanted level".into();
+                return tr("could not set the wanted level").into();
             }
             crate::nap(std::time::Duration::from_millis(500));
             match crate::wanted::level(g, ped).unwrap_or(0) {
-                0 => "wanted level stays 0 (never wanted or police ignore me is on)".into(),
-                now => format!("wanted level {now}"),
+                0 => tr("wanted level stays 0 (never wanted or police ignore me is on)").into(),
+                now => format!("{} {now}", tr("wanted level")),
             }
         }
         25 => {
             let on = !crate::wanted::NEVER.load(std::sync::atomic::Ordering::Relaxed);
             crate::wanted::set_never(g, ped, on);
-            format!("never wanted {}", if on { "on" } else { "off" })
+            format!("{} {}", tr("never wanted"), if on { tr("on") } else { tr("off") })
         }
         26..=28 => {
             let f = [&crate::player::GOD, &crate::player::AMMO, &crate::player::STAMINA][i - 26];
@@ -972,144 +974,144 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
                 27 => crate::player::set_ammo(g, ped, on),
                 _ => crate::player::set_stamina(g, ped, on),
             }
-            format!("{} {}", ROOT[i], if on { "on" } else { "off" })
+            format!("{} {}", tr(ROOT[i]), if on { tr("on") } else { tr("off") })
         }
-        29 => if crate::player::heal(g, ped) { "healed".into() } else { "could not heal".into() },
+        29 => if crate::player::heal(g, ped) { tr("healed").into() } else { tr("could not heal").into() },
         30 => match crate::vehx::mine_or_nearest(g, 3.0) {
-            Some(v) if crate::player::fix_car(g, v) => "car repaired".into(),
-            _ => "get in or next to a car first".into(),
+            Some(v) if crate::player::fix_car(g, v) => tr("car repaired").into(),
+            _ => tr("get in or next to a car first").into(),
         },
         31 => time_of_day(g, true),
         32 => match crate::vehx::mine_or_nearest(g, 3.0) {
             Some(v) => match crate::spawn::clear_slot(g, v, crate::spawn::TRACKER_SLOT) {
-                0 => "this car has no tracker".into(),
-                _ => "tracker removed".into(),
+                0 => tr("this car has no tracker").into(),
+                _ => tr("tracker removed").into(),
             },
-            None => "get in or next to a car first".into(),
+            None => tr("get in or next to a car first").into(),
         },
         22 => match crate::vehx::mine_or_nearest(g, 3.0) {
-            Some(veh) => crate::garage::make_active(g, ped, veh).unwrap_or_else(|e| format!("not made yours: {e}")),
-            None => "get in a car first".into(),
+            Some(veh) => crate::garage::make_active(g, ped, veh).unwrap_or_else(|e| format!("{}: {e}", tr("not made yours"))),
+            None => tr("get in a car first").into(),
         },
         4 => {
             crate::props::remove_last();
-            "removed last spawn".into()
+            tr("removed last spawn").into()
         }
         5 | 6 => {
             let (e, car) = carried(g, ped);
             let p = if car { crate::game::world_position(e).unwrap_or(p) } else { p };
             let to = if i == 5 { [p[0] + f[0] * 50.0, p[1] + f[1] * 50.0, p[2]] } else { [p[0], p[1], p[2] + 20.0] };
             if !crate::spawn::teleport(g, e, to) {
-                return "teleport failed".into();
+                return tr("teleport failed").into();
             }
             if car && i == 5 {
                 crate::scriptthread::entity_cmd(g.base, e, crate::scriptthread::SET_VEHICLE_ON_GROUND_PROPERLY, &[0, 0, 0]);
             }
-            format!("{}{}", ROOT[i], if car { ", with your car" } else { "" })
+            format!("{}{}", tr(ROOT[i]), if car { tr(", with your car") } else { "" })
         }
         80 => {
             static ARMED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
             let armed = ARMED.lock().unwrap().take().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3));
             if !armed {
                 *ARMED.lock().unwrap() = Some(std::time::Instant::now());
-                return "Press again to reset everything".into();
+                return tr("Press again to reset everything").into();
             }
             crate::settings::reset_all(g)
         }
         7 => (0..crate::positions::COUNT).map(crate::positions::label).collect::<Vec<_>>().join(" | "),
         9 => teleport_waypoint(g, ped),
         10 => match crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed) {
-            0 => "no vehicle spawned yet".into(),
-            v if crate::spawn::seat_driver(g, ped, v) => "in the driver's seat".into(),
-            _ => "could not seat the player".into(),
+            0 => tr("no vehicle spawned yet").into(),
+            v if crate::spawn::seat_driver(g, ped, v) => tr("in the driver's seat").into(),
+            _ => tr("could not seat the player").into(),
         },
-        11 => format!("removed {} spawned vehicles", crate::spawn::delete_spawned_vehicles(g)),
+        11 => tr("removed {n} spawned vehicles").replacen("{n}", &crate::spawn::delete_spawned_vehicles(g).to_string(), 1),
         12 => dirt_colour(g, true),
         13 => {
             let n = crate::wallet::fill_amount();
-            if crate::spawn::give_cash(g, ped, n) { format!("wallet: +${n}") } else { "the wallet is already full".into() }
+            if crate::spawn::give_cash(g, ped, n) { tr("wallet: +${n}").replacen("{n}", &n.to_string(), 1) } else { tr("the wallet is already full").into() }
         }
         64 => quick_pick(true),
-        90 if !crate::outfit::active() => "you are dressed".into(),
+        90 if !crate::outfit::active() => tr("you are dressed").into(),
         90 => crate::outfit::toggle(g),
         36..=39 => {
             if !crate::toggles::in_vehicle() {
-                return "get in a car first".into();
+                return tr("get in a car first").into();
             }
             let before = if i == 38 { crate::toggles::fuel() } else { None };
             crate::toggles::once([crate::toggles::FLIP, crate::toggles::BOOST, crate::toggles::REFUEL, crate::toggles::FILTHY][i - 36]);
             if let Some(before) = before {
                 crate::nap(std::time::Duration::from_millis(300));
-                return crate::toggles::fuel().map_or("tank full".into(), |f| format!("tank {} -> {f}", before.split(" /").next().unwrap_or("")));
+                return crate::toggles::fuel().map_or_else(|| tr("tank full").to_string(), |f| format!("{} {} -> {f}", tr("tank"), before.split(" /").next().unwrap_or("")));
             }
-            ["flipped", "boost!", "tank full", "as filthy as it gets"][i - 36].into()
+            [tr("flipped"), tr("boost!"), tr("tank full"), tr("as filthy as it gets")][i - 36].to_string()
         }
         35 => match crate::spawn::fill_bank(g, ped) {
-            Ok((a, b)) if b > a => format!("bank ${a} -> ${b}"),
-            Ok((a, _)) => format!("the bank is full (${a})"),
+            Ok((a, b)) if b > a => tr("bank ${a} -> ${b}").replacen("{a}", &a.to_string(), 1).replacen("{b}", &b.to_string(), 1),
+            Ok((a, _)) => tr("the bank is full (${a})").replacen("{a}", &a.to_string(), 1),
             Err(e) => e,
         },
         14 => {
             let v = crate::vehx::mine_or_nearest(g, 3.0).unwrap_or_else(|| crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed));
             if v == 0 {
-                return "no vehicle".into();
+                return tr("no vehicle").into();
             }
-            crate::spawn::set_paint(g, v, None).map_or("could not paint".into(), |h| format!("paint {h:#x}"))
+            crate::spawn::set_paint(g, v, None).map_or(tr("could not paint").into(), |h| format!("{} {h:#x}", tr("paint")))
         }
         15 => {
             let v = crate::vehx::mine_or_nearest(g, 3.0).unwrap_or_else(|| crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed));
             if v == 0 {
-                return "no vehicle".into();
+                return tr("no vehicle").into();
             }
-            crate::spawn::set_finish(g, v, None).map_or("could not change finish".into(), |h| format!("finish {h:#x}"))
+            crate::spawn::set_finish(g, v, None).map_or(tr("could not change finish").into(), |h| format!("{} {h:#x}", tr("finish")))
         }
         16 => {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let v = crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed);
-            let Some(hash) = crate::mem::read::<u64>(v + 0x20).and_then(|mi| crate::mem::read::<u64>(mi + 0x60)).filter(|_| v != 0) else { return "no vehicle spawned yet".into() };
+            let Some(hash) = crate::mem::read::<u64>(v + 0x20).and_then(|mi| crate::mem::read::<u64>(mi + 0x60)).filter(|_| v != 0) else { return tr("no vehicle spawned yet").into() };
             let presets = crate::spawn::presets_of(g, hash);
             if presets.is_empty() {
-                return "this model has no variation presets".into();
+                return tr("this model has no variation presets").into();
             }
             let i = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % presets.len();
             crate::spawn::PRESET.store(presets[i], std::sync::atomic::Ordering::Relaxed);
             crate::spawn::delete_one(g, v);
-            format!("variant {}/{} ({:#x}): {}", i + 1, presets.len(), presets[i], spawn_entry(g, Kind::Vehicle, "variant", hash, 5.0))
+            format!("{} {}/{} ({:#x}): {}", tr("variant"), i + 1, presets.len(), presets[i], spawn_entry(g, Kind::Vehicle, tr("variant"), hash, 5.0))
         }
         17 => {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let v = crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed);
-            let Some(hash) = crate::mem::read::<u64>(v + 0x20).and_then(|mi| crate::mem::read::<u64>(mi + 0x60)).filter(|_| v != 0) else { return "no vehicle spawned yet".into() };
+            let Some(hash) = crate::mem::read::<u64>(v + 0x20).and_then(|mi| crate::mem::read::<u64>(mi + 0x60)).filter(|_| v != 0) else { return tr("no vehicle spawned yet").into() };
             let parts = crate::spawn::parts_of(g, hash);
             if parts.is_empty() {
-                return "this model has no part presets".into();
+                return tr("this model has no part presets").into();
             }
             let i = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % parts.len();
             let whole = crate::spawn::LAST_PRESET.load(std::sync::atomic::Ordering::Relaxed);
             crate::spawn::PRESET.store(whole, std::sync::atomic::Ordering::Relaxed);
             crate::spawn::HOLDER_SET.lock().unwrap().push((2, 0xffff_ffff_0000_0000 | u64::from(parts[i])));
             crate::spawn::delete_one(g, v);
-            format!("upgrade {}/{} ({:#x}): {}", i + 1, parts.len(), parts[i], spawn_entry(g, Kind::Vehicle, "upgrade", hash, 5.0))
+            format!("{} {}/{} ({:#x}): {}", tr("upgrade"), i + 1, parts.len(), parts[i], spawn_entry(g, Kind::Vehicle, tr("upgrade"), hash, 5.0))
         }
         18 => {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let v = crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed);
-            let Some(hash) = crate::mem::read::<u64>(v + 0x20).and_then(|mi| crate::mem::read::<u64>(mi + 0x60)).filter(|_| v != 0) else { return "no vehicle spawned yet".into() };
+            let Some(hash) = crate::mem::read::<u64>(v + 0x20).and_then(|mi| crate::mem::read::<u64>(mi + 0x60)).filter(|_| v != 0) else { return tr("no vehicle spawned yet").into() };
             let list = crate::spawn::unique_variants(g, hash);
             if list.is_empty() {
-                return "no unique variants listed for this model".into();
+                return tr("no unique variants listed for this model").into();
             }
             let i = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % list.len();
             let (name, item, preset) = &list[i];
             crate::spawn::delete_one(g, v);
-            let r = spawn_entry(g, Kind::Vehicle, "variant", hash, 5.0);
+            let r = spawn_entry(g, Kind::Vehicle, tr("variant"), hash, 5.0);
             let v = crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed);
             let ok = if *preset { crate::spawn::apply_vehicle_preset(g, v, *item) > 0 } else { crate::spawn::install_item(g, v, *item) };
-            if ok { format!("{name} ({}/{}): {r}", i + 1, list.len()) } else { format!("{name}: could not install") }
+            if ok { format!("{name} ({}/{}): {r}", i + 1, list.len()) } else { format!("{name}: {}", tr("could not install")) }
         }
         19 | 33 => match crate::vehx::mine_or_nearest(g, 6.0) {
             Some(v) => crate::spawn::randomize(g, v, i == 33),
-            None => "no vehicle within 6 m".into(),
+            None => tr("no vehicle within 6 m").into(),
         },
         _ => String::new(),
     }
@@ -1127,7 +1129,7 @@ fn time_of_day(g: &Game, fwd: bool) -> String {
     TIME.store(k, Ordering::Relaxed);
     let (h, name) = TIMES[k - 1];
     crate::player::set_time(g, h);
-    format!("time: {name} ({h}:00)")
+    format!("{}: {} ({h}:00)", tr("time"), tr(name))
 }
 
 const DIRTS: [(&str, [f32; 3]); 6] = [("red", [0.8, 0.02, 0.02]), ("blue", [0.02, 0.1, 0.8]), ("green", [0.05, 0.6, 0.08]), ("gold", [0.8, 0.55, 0.1]), ("white", [0.9, 0.9, 0.9]), ("black", [0.02, 0.02, 0.02])];
@@ -1136,12 +1138,12 @@ static DIRT: AtomicUsize = AtomicUsize::new(0);
 fn dirt_colour(g: &Game, fwd: bool) -> String {
     let v = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
     if v == 0 {
-        return "no vehicle spawned yet".into();
+        return tr("no vehicle spawned yet").into();
     }
     let k = step1(DIRT.load(Ordering::Relaxed), DIRTS.len(), fwd);
     DIRT.store(k, Ordering::Relaxed);
     let (name, rgb) = DIRTS[k - 1];
-    if crate::spawn::set_dirt_colour(g, v, rgb) { format!("dirt colour {name}") } else { "could not recolour".into() }
+    if crate::spawn::set_dirt_colour(g, v, rgb) { format!("{} {name}", tr("dirt colour")) } else { tr("could not recolour").into() }
 }
 
 fn quick_pick(fwd: bool) -> String {
@@ -1226,15 +1228,15 @@ fn slide_back(g: &Game, i: usize) -> String {
 }
 
 pub(crate) fn teleport_waypoint(g: &Game, ped: u64) -> String {
-    let Some([x, y]) = crate::spawn::waypoint(g) else { return "no waypoint set on the map".into() };
-    teleport_xy(g, ped, x, y, "the waypoint")
+    let Some([x, y]) = crate::spawn::waypoint(g) else { return tr("no waypoint set on the map").into() };
+    teleport_xy(g, ped, x, y, tr("the waypoint"))
 }
 
 fn teleport_xy(g: &Game, ped: u64, x: f32, y: f32, what: &str) -> String {
     let z = crate::spawn::ground_z(g, x, y, 1000.0).unwrap_or(100.0);
     let (e, car) = carried(g, ped);
     if !crate::spawn::teleport(g, e, [x, y, z + 2.0]) {
-        return "teleport failed".into();
+        return tr("teleport failed").into();
     }
     let hold = |on: u64| crate::scriptthread::entity_cmd(g.base, e, 0x294E_68AB_8261_0485, &[on]);
     hold(1);
@@ -1247,7 +1249,8 @@ fn teleport_xy(g: &Game, ped: u64, x: f32, y: f32, what: &str) -> String {
         crate::scriptthread::entity_cmd(g.base, e, crate::scriptthread::SET_VEHICLE_ON_GROUND_PROPERLY, &[0, 0, 0]);
     }
     log!("menu: teleport to {what} {x:.0}, {y:.0} (ground {z:.1}, car {car})");
-    if car { format!("at {what} {x:.0}, {y:.0}, with your car") } else { format!("at {what} {x:.0}, {y:.0}") }
+    let (x, y) = (format!("{x:.0}"), format!("{y:.0}"));
+    if car { tr("at {what} {x}, {y}, with your car").replacen("{what}", what, 1).replacen("{x}", &x, 1).replacen("{y}", &y, 1) } else { tr("at {what} {x}, {y}").replacen("{what}", what, 1).replacen("{x}", &x, 1).replacen("{y}", &y, 1) }
 }
 
 pub(crate) fn carried(g: &Game, ped: u64) -> (u64, bool) {
@@ -1528,7 +1531,7 @@ pub fn tick(g: &Game) {
         }
     }
     if let Some(job) = job {
-        MENU.lock().unwrap().status = "working...".into();
+        MENU.lock().unwrap().status = tr("working...").into();
         let s = job();
         log!("menu: {s}");
         MENU.lock().unwrap().status = s;
@@ -1722,11 +1725,11 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
             {
                 let g = *g;
                 job = Some(Box::new(move || {
-                    let Ok(ped) = crate::game::player_ped(&g) else { return "no player".into() };
+                    let Ok(ped) = crate::game::player_ped(&g) else { return tr("no player").into() };
                     match what {
-                        21 => match crate::garage::remove_car(&g, ped, root) { Ok(n) => format!("removed {label} ({n} items)"), Err(e) => format!("remove failed: {e}") },
-                        34 => crate::garage::call_car(&g, ped, root).unwrap_or_else(|e| format!("call failed: {e}")),
-                        _ => match crate::garage::copy_car(&g, ped, root) { Ok(s) => format!("{label}: {s}"), Err(e) => format!("copy failed: {e}") },
+                        21 => match crate::garage::remove_car(&g, ped, root) { Ok(n) => tr("removed {label} ({n} items)").replacen("{label}", label.as_str(), 1).replacen("{n}", &n.to_string(), 1), Err(e) => format!("{}: {e}", tr("remove failed")) },
+                        34 => crate::garage::call_car(&g, ped, root).unwrap_or_else(|e| format!("{}: {e}", tr("call failed"))),
+                        _ => match crate::garage::copy_car(&g, ped, root) { Ok(s) => format!("{label}: {s}"), Err(e) => format!("{}: {e}", tr("copy failed")) },
                     }
                 }));
                 m.sel.pop();
@@ -2101,7 +2104,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
                     _ if m.slots => tr(ROOT[7]).to_string(),
                     _ if m.saved => tr(ROOT[89]).to_string(),
                     _ if m.pick.is_some() => match m.pick.unwrap_or(0) % 3 { 0 => tr(ROOT[50]).to_string(), w => format!("{}: {}", tr("Criminal status"), ["Jason", "Lucia"][w - 1]) },
-                    (Some(k), _) => std::iter::once(tr(ROOT[k as usize]).to_string()).chain(m.path.iter().cloned()).collect::<Vec<_>>().join("  /  "),
+                    (Some(k), _) => std::iter::once(tr(ROOT[k as usize]).to_string()).chain(m.path.iter().map(|p| group_label(p))).collect::<Vec<_>>().join("  /  "),
                     (None, Some(k)) => chain(k).iter().map(|&j| tr(SECTIONS[j].0)).collect::<Vec<_>>().join("  /  "),
                     _ => tr("Main menu").to_string(),
                 };
@@ -2976,6 +2979,8 @@ mod tests {
         v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "D-pad down"]));
         v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS).chain(&crate::bodyscale::PARTS).chain(&crate::bodyscale::WHO));
         v.extend(TIMES.iter().map(|t| t.1).chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
+        v.extend(PEOPLE_GROUPS.iter().map(|g| g.1).chain(["Unnamed"]));
+        v.push("game");
         v.extend(toggles::WEATHERS.iter().map(|w| w.0).chain(toggles::VIGNETTES.iter().map(|w| w.0)).chain(toggles::FLY.iter().map(|w| w.0)).chain(esp::MODES.iter().map(|m| m.0)));
         {
             let m = MENU.lock().unwrap();

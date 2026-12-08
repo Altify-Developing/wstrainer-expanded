@@ -1,5 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::mem::{ptr_ok, read, read_bytes};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -125,14 +126,14 @@ pub fn empty_bank(g: &Game) -> String {
     let Ok(ped) = crate::game::player_ped(g) else { return "no player".into() };
     let stacks = bank_stacks(&crate::garage::items(g, ped));
     if stacks.is_empty() {
-        return "the bank is already empty".into();
+        return tr("the bank is already empty").into();
     }
     let total: i64 = stacks.iter().map(|x| x.1).sum();
     let failed = stacks.iter().filter(|s| crate::garage::remove_item(g, ped, s.0).is_err()).count();
     std::thread::sleep(std::time::Duration::from_millis(500));
     refresh(g);
     crate::log!("wallet: bank emptied (${total}, {failed} stacks refused)");
-    if failed == 0 { format!("bank emptied (${total} gone)") } else { format!("{failed} of {} bank stacks refused", stacks.len()) }
+    if failed == 0 { format!("{} (${total} {})", tr("bank emptied"), tr("gone")) } else { tr("{failed} of {n} bank stacks refused").replacen("{failed}", &failed.to_string(), 1).replacen("{n}", &stacks.len().to_string(), 1) }
 }
 
 #[cfg(test)]

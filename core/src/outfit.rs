@@ -1,5 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
+use crate::lang::tr;
 use crate::character::{APPLY_INVENTORY_ITEM_TO_PED, OUTFIT_TASK, RELEASE_OUTFIT};
 use crate::locate::Game;
 use crate::mem::read;
@@ -134,7 +135,7 @@ fn put_on(g: &Game, ped: [u64; 2], id: u64, flags: u64, cells: impl FnOnce(u32) 
 pub fn next_outfit(g: &Game) -> String {
     let Some((e, ped, player)) = target(g, false) else { return "nobody".into() };
     if player {
-        return "outfits: spawn a person or stand within 3 m of one (yours come from the wardrobe)".into();
+        return tr("outfits: spawn a person or stand within 3 m of one (yours come from the wardrobe)").into();
     }
     let list = outfits(g, model_of(e));
     if list.len() < 2 {
@@ -160,7 +161,7 @@ pub fn wear_outfit(g: &Game, ped: [u64; 2], model: u64, nth: usize) {
 pub fn remove_piece(g: &Game) -> String {
     let Some((e, ped, player)) = target(g, false) else { return "nobody".into() };
     if player {
-        return NOBODY.into();
+        return nobody().into();
     }
     let who = label(g, e, false);
     if !crate::people::adult(g, model_of(e)) {
@@ -173,7 +174,9 @@ pub fn remove_piece(g: &Game) -> String {
     format!("{who}: {} pieces left", worn.len() - 1)
 }
 
-const NOBODY: &str = "clothes: spawn a person or stand within 3 m of one";
+fn nobody() -> &'static str {
+    tr("clothes: spawn a person or stand within 3 m of one")
+}
 
 fn take_off(ped: [u64; 2], kit: u32) {
     crate::scriptthread::call(move || native(REMOVE_OUTFIT_KIT_FROM_PED, &[ped[0], ped[1], u64::from(kit)]));
@@ -186,7 +189,7 @@ fn dress(g: &Game, ped: [u64; 2], kits: &[(u32, u32)]) -> usize {
 pub fn put_back(g: &Game) -> String {
     let Some((e, ped, player)) = target(g, false) else { return "nobody".into() };
     if player {
-        return NOBODY.into();
+        return nobody().into();
     }
     let mine: Vec<(u32, u32)> = {
         let mut off = OFF.lock().unwrap();
@@ -295,7 +298,7 @@ pub(crate) fn entity_of(g: &Game, h: [u64; 2]) -> Option<u64> {
 }
 
 pub fn toggle(g: &Game) -> String {
-    let Some((e, ped, _)) = target(g, true) else { return "no player".into() };
+    let Some((e, ped, _)) = target(g, true) else { return tr("no player").into() };
     if active() {
         let off = my_off();
         JOBS.lock().unwrap().retain(|j| j.0 != ped);
@@ -312,7 +315,7 @@ pub fn toggle(g: &Game) -> String {
 ")).collect::<String>());
     }
     crate::log!("outfit: {} pieces off you {worn:08x?}", worn.len());
-    format!("your clothes: {} pieces off", worn.len())
+    format!("{}: {} {}", tr("your clothes"), worn.len(), tr("pieces off"))
 }
 
 fn strip_me(g: &Game, e: u64, ped: [u64; 2]) -> Vec<(u32, u32)> {
@@ -415,7 +418,7 @@ pub fn toggle_guards(g: &Game) -> String {
             n += dress_back(g, h);
         }
     }
-    format!("bodyguards: {n} pieces {}", if bare { "off" } else { "back on" })
+    format!("{}: {n} {} {}", tr("bodyguards"), tr("pieces"), if bare { tr("off") } else { tr("back on") })
 }
 
 pub fn new_guard(g: &Game, h: [u64; 2]) {
@@ -487,16 +490,16 @@ pub fn detail_report(g: &Game) -> String {
 }
 
 pub fn wear_near(g: &Game, kit: u32, var: u32, flags: u64) -> String {
-    let Some((_, ped, player)) = target(g, false) else { return "nobody near".into() };
+    let Some((_, ped, player)) = target(g, false) else { return tr("nobody near").into() };
     if player {
-        return "nearest is the player: use wear".into();
+        return tr("nearest is the player: use wear").into();
     }
     let ok = put_on(g, ped, REQUEST_OUTFIT_FOR_PED_FROM_KIT, flags, move |t| vec![ped[0], ped[1], u64::from(kit), u64::from(var), 0, u64::from(t)]);
     format!("{} on (flags {flags})", u8::from(ok))
 }
 
 pub fn near(g: &Game, what: &str, kit: u32) -> String {
-    let Some((e, ped, false)) = target(g, false) else { return "nobody near".into() };
+    let Some((e, ped, false)) = target(g, false) else { return tr("nobody near").into() };
     match what {
         "undress" => format!("{} off, detail {:08x?}", undress(g, e, ped), ADDED.lock().unwrap().iter().filter(|x| x.0 == ped).map(|x| x.1).collect::<Vec<_>>()),
         "dress" => format!("{} back on", dress_back(g, ped)),
@@ -512,8 +515,8 @@ pub fn guard_entities(g: &Game) -> String {
 }
 
 pub fn reown(g: &Game, i: usize, flags: u64) -> String {
-    let Some(&h) = crate::people::guards().get(i) else { return "no such guard".into() };
-    let Some(e) = entity_of(g, h) else { return "guard not near".into() };
+    let Some(&h) = crate::people::guards().get(i) else { return tr("no such guard").into() };
+    let Some(e) = entity_of(g, h) else { return tr("guard not near").into() };
     let list = outfits(g, model_of(e));
     crate::log!("outfit: guard {i} equipped {:08x}, model outfits {list:08x?}", equipped(h));
     let o = list.first().copied().unwrap_or(0);
@@ -522,7 +525,7 @@ pub fn reown(g: &Game, i: usize, flags: u64) -> String {
 }
 
 pub fn plain_guard(i: usize) -> String {
-    let Some(&h) = crate::people::guards().get(i) else { return "no such guard".into() };
+    let Some(&h) = crate::people::guards().get(i) else { return tr("no such guard").into() };
     let mut all = ADDED.lock().unwrap();
     let mine: Vec<u32> = all.iter().filter(|x| x.0 == h).map(|x| x.1).collect();
     all.retain(|x| x.0 != h);
@@ -532,15 +535,15 @@ pub fn plain_guard(i: usize) -> String {
 }
 
 pub fn detail_guard(g: &Game, i: usize) -> String {
-    let Some(&h) = crate::people::guards().get(i) else { return "no such guard".into() };
-    let Some(e) = entity_of(g, h) else { return "guard not near".into() };
+    let Some(&h) = crate::people::guards().get(i) else { return tr("no such guard").into() };
+    let Some(e) = entity_of(g, h) else { return tr("guard not near").into() };
     add_detail(g, e, h);
     format!("guard {i}: {:08x?}", ADDED.lock().unwrap().iter().filter(|x| x.0 == h).map(|x| x.1).collect::<Vec<_>>())
 }
 
 pub fn wear_at(g: &Game, e: u64, kit: u32, var: u32, flags: u64) -> String {
     let base = g.base;
-    let Some(ped) = crate::scriptthread::call(move || crate::scriptthread::handle_of(base, e)) else { return "no handle".into() };
+    let Some(ped) = crate::scriptthread::call(move || crate::scriptthread::handle_of(base, e)) else { return tr("no handle").into() };
     if kit == 0 {
         return "usage".into();
     }
@@ -554,7 +557,7 @@ pub fn wear_at(g: &Game, e: u64, kit: u32, var: u32, flags: u64) -> String {
 
 pub fn strip_at(g: &Game, e: u64, on: bool) -> String {
     let base = g.base;
-    let Some(ped) = crate::scriptthread::call(move || crate::scriptthread::handle_of(base, e)) else { return "no handle".into() };
+    let Some(ped) = crate::scriptthread::call(move || crate::scriptthread::handle_of(base, e)) else { return tr("no handle").into() };
     if on {
         return format!("{} back on", dress_back(g, ped));
     }
@@ -593,7 +596,7 @@ pub fn tone_dump(g: &Game, e: u64, kits: &[u32]) -> String {
 }
 
 pub fn wear(g: &Game, kit: u32, var: u32) -> String {
-    let Some((_, ped, _)) = target(g, true) else { return "no player".into() };
+    let Some((_, ped, _)) = target(g, true) else { return tr("no player").into() };
     format!("{} on", dress(g, ped, &[(kit, var)]))
 }
 

@@ -1,5 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
+use crate::lang::tr;
 use crate::locate::Game;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -210,7 +211,7 @@ pub fn reset_all(g: &Game) -> String {
     esp::RANGE.store(1, Ordering::Relaxed);
     save();
     crate::log!("settings: everything reset");
-    "Everything reset to the game's defaults".into()
+    tr("Everything reset to the game's defaults").into()
 }
 
 #[cfg(test)]

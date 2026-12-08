@@ -1,5 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
+use crate::lang::tr;
 use crate::game::{player_ped, world_position};
 use crate::locate::Game;
 use crate::log;
@@ -1421,8 +1422,8 @@ pub fn randomize(g: &Game, veh: u64, full: bool) -> String {
     if !is_live_vehicle(g, veh) {
         return format!("{veh:#x}: not a live vehicle");
     }
-    let Some(mh) = vehicle_model_hash(veh) else { return "no model".into() };
-    let Some(list) = appearance(g).get(&mh) else { return format!("model {mh:016x}: no appearance data") };
+    let Some(mh) = vehicle_model_hash(veh) else { return tr("no model").into() };
+    let Some(list) = appearance(g).get(&mh) else { return format!("model {mh:016x}: {}", tr("no appearance data")) };
     let mut by_slot: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
     for &(it, sl) in list {
         if !NO_RANDOM_SLOTS.contains(&sl) {
@@ -1445,7 +1446,11 @@ pub fn randomize(g: &Game, veh: u64, full: bool) -> String {
     let dirt = random();
     set_dirt_colour(g, veh, [(dirt & 0xff) as f32 / 255.0, (dirt >> 8 & 0xff) as f32 / 255.0, (dirt >> 16 & 0xff) as f32 / 255.0]);
     log!("randomize {veh:#x} ({mh:016x}): {n} of {} items over {} slots, colour {colour:x?}, finish {finish:x?}: {pick:x?}", pick.len(), by_slot.len());
-    format!("randomized: {n} parts in {} slots, colour {colour:x?}, finish {finish:x?}", by_slot.len())
+    tr("randomized: {n} parts in {s} slots, colour {colour}, finish {finish}")
+        .replacen("{n}", &n.to_string(), 1)
+        .replacen("{s}", &by_slot.len().to_string(), 1)
+        .replacen("{colour}", &format!("{colour:x?}"), 1)
+        .replacen("{finish}", &format!("{finish:x?}"), 1)
 }
 
 fn random_respray(g: &Game, veh: u64, vs: u64) -> Option<u32> {
@@ -1644,7 +1649,7 @@ pub fn fill_bank(g: &Game, ped: u64) -> Result<(i64, i64), String> {
     let all = items(g, ped);
     let hash_of = |p: u64| all.iter().find(|i| i.ptr == p).map_or(0, |i| i.hash);
     let Some(acct) = all.iter().find(|i| i.hash == 0x00FC_0216 && hash_of(i.parent) == 0x33D9_3B8C).map(|i| i.ptr) else {
-        return Err("no bank account".into());
+        return Err(tr("no bank account").into());
     };
     let balance = |all: &[Item]| all.iter().filter(|i| i.parent == acct && i.hash == CASH).filter_map(|i| read::<i64>(i.ptr + 0x18)).sum::<i64>();
     let before = balance(&all);

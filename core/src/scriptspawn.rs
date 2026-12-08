@@ -1,5 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
@@ -127,18 +128,18 @@ pub fn run_task(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: impl FnOn
     let started = st::call_in(0, want, Duration::from_secs(5), move || {
         let token = token_for(ty);
         if token == 0 {
-            return Err("no such task type in this script program");
+            return Err(tr("no such task type in this script program"));
         }
         let c = cells(token);
-        let task = native(id, &c).ok_or("command not bound")?[0];
+        let task = native(id, &c).ok_or(tr("command not bound"))?[0];
         if read::<u64>(task).is_none() {
-            return Err("the create command gave no task");
+            return Err(tr("the create command gave no task"));
         }
         let mut holder = [0u64; 4];
         let pin: unsafe extern "system" fn(*mut u64, u64) = unsafe { std::mem::transmute(base + PIN) };
         unsafe { pin(holder.as_mut_ptr(), task) };
         if holder[0] as u32 == 0 {
-            return Err("could not hold the task");
+            return Err(tr("could not hold the task"));
         }
         Ok(holder)
     });
