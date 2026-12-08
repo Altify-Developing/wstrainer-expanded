@@ -2422,6 +2422,9 @@ fn render_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Vec
         }
         draw_text(text, RECT { left: s(22), top: 0, right: if keys { w - s(214) } else { w - s(14) }, bottom: h }, 0x00f4_f0f0, ft, DT_LEFT);
         GdiFlush();
+        // the last font drawn is still selected: swap in the stock font first, or DeleteObject fails
+        // and one HFONT leaks per prompt render
+        SelectObject(dc, GetStockObject(SYSTEM_FONT));
         DeleteObject(fk);
         DeleteObject(ft);
         DeleteObject(fs);
@@ -2506,6 +2509,9 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
         let n = cover.len();
         cover.copy_from_slice(std::slice::from_raw_parts(bits as *const u32, n));
         SelectObject(dc, old);
+        // `small` is still selected: deselect it, or DeleteObject fails and the speedometer leaks
+        // one HFONT per frame until the GDI handle limit
+        SelectObject(dc, GetStockObject(SYSTEM_FONT));
         DeleteObject(big);
         DeleteObject(small);
         DeleteObject(bmp);
