@@ -1,10 +1,11 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
-//! Weapons > Combat: aimbot, triggerbot, one-shot kill, rapid fire, no camera shake,
+//! Weapons > Combat: aimbot, triggerbot, one-shot kill, damage multiplier, rapid fire, no camera shake,
 //! gravity / delete / force / teleport guns. Single player only. The per-frame work runs
 //! on the script thread (`frame`, called from scriptthread.rs); the worker tick keeps a copy
 //! of the Game and polls mods\worldsmith\combatcmd.txt in dev mode. See mod-src/COMBAT.md.
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::scriptthread::{PLAYER_PED_ID, handle_of, native, to_v3, v3};
 use std::sync::Mutex;
@@ -85,7 +86,9 @@ pub const GRAVITY: usize = BASE + 10;
 pub const DELETE: usize = BASE + 11;
 pub const FORCE: usize = BASE + 12;
 pub const TELEPORT: usize = BASE + 13;
-pub const END: usize = BASE + 14;
+/// Weapon damage multiplier (a slider, listed in Weapons, not in IDS: its index is saved apart).
+pub const DAMAGE: usize = BASE + 14;
+pub const END: usize = BASE + 15;
 pub const IDS: [usize; 14] = [AIMBOT, BONE, TARGET, COPS, FOV, SMOOTH, TRIGGER, ONE_SHOT, RAPID, NO_RECOIL, GRAVITY, DELETE, FORCE, TELEPORT];
 
 const SWITCHES: [(usize, &str); 10] = [
@@ -103,6 +106,9 @@ const SWITCHES: [(usize, &str); 10] = [
 const TARGETS: [&str; 2] = ["hostiles only", "all people"];
 const FOVS: [f32; 5] = [5.0, 10.0, 20.0, 45.0, 90.0];
 const SMOOTHS: [f32; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
+/// Weapon damage multiplier steps; index 0 is the game's (1.0). One-shot kill (100x) overrides it.
+const DAMAGES: [(f32, &str); 6] = [(1.0, ""), (1.5, "1.5x"), (2.0, "2x"), (3.0, "3x"), (5.0, "5x"), (10.0, "10x")];
+const ONE_SHOT_DAMAGE: f32 = 100.0;
 const RANGE_M: f32 = 120.0;
 /// Teleport gun: frames to wait for this shot's impact before giving up.
 const TP_WAIT: u32 = 30;
@@ -113,6 +119,7 @@ static BONE_I: AtomicUsize = AtomicUsize::new(0);
 static TARGET_I: AtomicUsize = AtomicUsize::new(0);
 static FOV_I: AtomicUsize = AtomicUsize::new(2);
 static SMOOTH_I: AtomicUsize = AtomicUsize::new(1);
+static DAMAGE_I: AtomicUsize = AtomicUsize::new(0);
 static GAME: Mutex<Option<Game>> = Mutex::new(None);
 
 struct State {
@@ -121,13 +128,16 @@ struct State {
     held: Option<([u64; 2], f32)>,
     was_shooting: bool,
     rapid_frame: u32,
-    boosted: bool,
+    /// damage modifier last set on the player (1.0 = the game's, nothing to put back)
+    boosted: f32,
+    /// frames since the modifier was last re-sent
+    boost_frame: u32,
     /// teleport gun: last frame's impact coordinate (outer None = not sampled yet)
     tp_seen: Option<Option<[f32; 3]>>,
     /// teleport gun: frames left to wait for a new impact after a shot
     tp_left: u32,
 }
-static STATE: Mutex<State> = Mutex::new(State { peds: Vec::new(), scanned: None, held: None, was_shooting: false, rapid_frame: 0, boosted: false, tp_seen: None, tp_left: 0 });
+static STATE: Mutex<State> = Mutex::new(State { peds: Vec::new(), scanned: None, held: None, was_shooting: false, rapid_frame: 0, boosted: 1.0, boost_frame: 0, tp_seen: None, tp_left: 0 });
 
 fn on(row: usize) -> bool {
     ON.load(Ordering::Relaxed) >> (row - BASE) & 1 == 1
@@ -180,6 +190,10 @@ pub fn label(t: usize) -> String {
             0 => "Aimbot smoothing: off (snap)".into(),
             i => format!("Aimbot smoothing: {}", ["", "light", "medium", "strong", "very strong"][i]),
         },
+        DAMAGE => match DAMAGE_I.load(Ordering::Relaxed) % DAMAGES.len() {
+            0 => format!("{}: {}", tr("Weapon damage"), tr("game")),
+            i => format!("{}: {}", tr("Weapon damage"), DAMAGES[i].1),
+        },
         t => SWITCHES.iter().find(|s| s.0 == t).map_or_else(String::new, |s| format!("{}: {}", s.1, st(on(t)))),
     }
 }
@@ -200,6 +214,7 @@ pub fn help(t: usize) -> &'static str {
         DELETE => "Removes what you shoot (people, cars, props); never you",
         FORCE => "Whatever you shoot flies away",
         TELEPORT => "You land where your bullet hits",
+        DAMAGE => tr("Left / Right: your weapons do 1.5x to 10x damage (One-shot kill overrides it; experimental)"),
         _ => "",
     }
 }
@@ -211,6 +226,7 @@ pub fn slider(t: usize) -> Option<(Option<usize>, usize)> {
         TARGET => at(&TARGET_I, TARGETS.len()),
         FOV => at(&FOV_I, FOVS.len()),
         SMOOTH => at(&SMOOTH_I, SMOOTHS.len()),
+        DAMAGE => at(&DAMAGE_I, DAMAGES.len()),
         _ => None,
     }
 }
@@ -221,6 +237,7 @@ pub fn step(t: usize, up: bool) -> String {
         TARGET => (&TARGET_I, TARGETS.len()),
         FOV => (&FOV_I, FOVS.len()),
         SMOOTH => (&SMOOTH_I, SMOOTHS.len()),
+        DAMAGE => (&DAMAGE_I, DAMAGES.len()),
         _ => return String::new(),
     };
     let v = a.load(Ordering::Relaxed) % n;
@@ -250,12 +267,13 @@ pub fn activate(_g: &Game, t: usize) -> String {
 
 pub fn to_settings() -> String {
     format!(
-        "combat={:x},{},{},{},{}\n",
+        "combat={:x},{},{},{},{},{}\n",
         ON.load(Ordering::Relaxed),
         BONE_I.load(Ordering::Relaxed),
         TARGET_I.load(Ordering::Relaxed),
         FOV_I.load(Ordering::Relaxed),
-        SMOOTH_I.load(Ordering::Relaxed)
+        SMOOTH_I.load(Ordering::Relaxed),
+        DAMAGE_I.load(Ordering::Relaxed)
     )
 }
 
@@ -265,7 +283,7 @@ pub fn from_settings(v: Option<&str>) {
     if let Some(b) = p.first().and_then(|s| u32::from_str_radix(s, 16).ok()) {
         ON.store(b & ((1 << IDS.len()) - 1), Ordering::Relaxed);
     }
-    for (i, (a, n)) in [(&BONE_I, BONES.len()), (&TARGET_I, TARGETS.len()), (&FOV_I, FOVS.len()), (&SMOOTH_I, SMOOTHS.len())].into_iter().enumerate() {
+    for (i, (a, n)) in [(&BONE_I, BONES.len()), (&TARGET_I, TARGETS.len()), (&FOV_I, FOVS.len()), (&SMOOTH_I, SMOOTHS.len()), (&DAMAGE_I, DAMAGES.len())].into_iter().enumerate() {
         if let Some(x) = p.get(i + 1).and_then(|s| s.parse::<usize>().ok()).filter(|&x| x < n) {
             a.store(x, Ordering::Relaxed);
         }
@@ -278,12 +296,18 @@ pub fn reset_all() {
     TARGET_I.store(0, Ordering::Relaxed);
     FOV_I.store(2, Ordering::Relaxed);
     SMOOTH_I.store(1, Ordering::Relaxed);
+    DAMAGE_I.store(0, Ordering::Relaxed);
     STATE.lock().unwrap().held = None;
+}
+
+/// The damage modifier the switches ask for: one-shot kill, else the multiplier.
+fn damage_wanted() -> f32 {
+    if on(ONE_SHOT) { ONE_SHOT_DAMAGE } else { DAMAGES[DAMAGE_I.load(Ordering::Relaxed) % DAMAGES.len()].0 }
 }
 
 /// Unload: the frame no longer runs, so put the damage modifier back now.
 pub fn shutdown() {
-    if std::mem::take(&mut STATE.lock().unwrap().boosted) {
+    if std::mem::replace(&mut STATE.lock().unwrap().boosted, 1.0) != 1.0 {
         crate::scriptthread::call(|| {
             if let Some(me) = native(PLAYER_PED_ID, &[]) {
                 native(SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER, &[me[0], me[1], f(1.0)]);
@@ -446,19 +470,23 @@ fn aimed_at(pid: u64) -> Option<[u64; 2]> {
 pub fn frame() {
     let bits = ON.load(Ordering::Relaxed);
     let boosted = STATE.lock().unwrap().boosted;
-    if bits == 0 && !boosted {
+    let want = damage_wanted();
+    if bits == 0 && boosted == 1.0 && want == 1.0 {
         return;
     }
     let Some(me) = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]]) else { return };
     if me[0] == 0 {
         return;
     }
-    // one-shot kill: damage modifier on, back to 1.0 when switched off
-    if on(ONE_SHOT) != boosted {
-        native(SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER, &[me[0], me[1], f(if on(ONE_SHOT) { 100.0 } else { 1.0 })]);
-        STATE.lock().unwrap().boosted = on(ONE_SHOT);
-    } else if on(ONE_SHOT) && STATE.lock().unwrap().rapid_frame % 60 == 0 {
-        native(SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER, &[me[0], me[1], f(100.0)]);
+    // one-shot kill (100x) or the damage multiplier: set on change, re-sent every 60 frames,
+    // back to 1.0 when both are off
+    {
+        let mut s = STATE.lock().unwrap();
+        s.boost_frame = s.boost_frame.wrapping_add(1);
+        if want != s.boosted || (want != 1.0 && s.boost_frame % 60 == 0) {
+            native(SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER, &[me[0], me[1], f(want)]);
+            s.boosted = want;
+        }
     }
     if bits == 0 {
         return;
@@ -634,11 +662,21 @@ mod tests {
         set(AIMBOT, true);
         set(DELETE, true);
         FOV_I.store(3, Ordering::Relaxed);
+        DAMAGE_I.store(4, Ordering::Relaxed);
         let s = to_settings();
         reset_all();
         from_settings(s.trim().strip_prefix("combat="));
         assert!(on(AIMBOT) && on(DELETE) && !on(RAPID));
         assert_eq!(FOV_I.load(Ordering::Relaxed), 3);
+        assert_eq!(DAMAGE_I.load(Ordering::Relaxed), 4);
+        assert_eq!(damage_wanted(), 5.0);
+        set(ONE_SHOT, true);
+        assert_eq!(damage_wanted(), ONE_SHOT_DAMAGE);
+        reset_all();
+        assert_eq!(damage_wanted(), 1.0);
+        // settings written before the multiplier existed keep it at the game's
+        from_settings(Some("1,0,0,2,1"));
+        assert_eq!(DAMAGE_I.load(Ordering::Relaxed), 0);
         reset_all();
     }
 }

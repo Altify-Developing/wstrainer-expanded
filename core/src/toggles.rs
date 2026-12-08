@@ -88,7 +88,7 @@ pub(crate) const FIRST_PERSON: usize = 29;
 pub const WALLET: usize = 30;
 const SPEEDO: usize = 31;
 pub const FAST_RUN: usize = 32;
-const SEE_THROUGH: usize = 33;
+pub const SEE_THROUGH: usize = 33;
 pub const AGGRO: usize = 34;
 const FREECAM: usize = 35;
 const HIDE_HUD: usize = 36;
@@ -353,6 +353,15 @@ pub fn fuel() -> Option<String> {
         tank([v[0], v[1]]).map(|(l, c)| format!("{l:.1} / {c:.1}"))
     })
     .flatten()
+}
+
+/// The proofs the damage-proof toggles hold (what playerx puts back after its melee blast shield).
+pub fn proof_bits() -> u64 {
+    proof_bits_of(ON.load(Ordering::Relaxed))
+}
+
+fn proof_bits_of(on: u64) -> u64 {
+    [(PROOFS, EXPLOSION_PROOF), (BULLET, BULLET_PROOF), (FIRE, FIRE_PROOF)].iter().filter(|(i, _)| on >> i & 1 == 1).fold(0, |a, (_, b)| a | b)
 }
 
 pub fn bits() -> u64 {
@@ -690,7 +699,7 @@ pub fn tick() {
     let ped = [p[0], p[1]];
     let player = native(GET_PLAYER_INDEX, &[]).map_or(0, |r| r[0]);
     let veh = native(GET_VEHICLE_PED_IS_USING, &[ped[0], ped[1], 0]).map(|r| [r[0], r[1]]).filter(|v| v[0] != 0);
-    let proofs = [(PROOFS, EXPLOSION_PROOF), (BULLET, BULLET_PROOF), (FIRE, FIRE_PROOF)].iter().filter(|(i, _)| on >> i & 1 == 1).fold(0, |a, (_, b)| a | b);
+    let proofs = proof_bits_of(on);
     let c = Ctx { ped, player, veh, proofs };
     let once = ONCE.swap(0, Ordering::Relaxed);
     if let Some(v) = c.veh {

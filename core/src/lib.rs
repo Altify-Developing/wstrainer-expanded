@@ -69,6 +69,7 @@ mod teleports;
 mod vehlooks;
 mod weaponmods;
 mod cheats;
+mod playerx;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
