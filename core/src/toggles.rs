@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-pub const NAMES: [&str; 45] = [
+pub const NAMES: [&str; 46] = [
     "No reload",
     "No ragdoll",
     "No fall damage",
@@ -52,6 +52,7 @@ pub const NAMES: [&str; 45] = [
     "No black bars",
     "Vignette",
     "No lower detail",
+    "Hide prompts",
 ];
 /// Set = do not add Lucia's lower detail on clothes-off (the menu shows it inverted: "Add lower detail").
 pub const NO_LOWER: usize = 44;
@@ -99,6 +100,9 @@ pub const RIOT: usize = 40;
 pub const ANYONE_DIES: usize = 41;
 const NO_BARS: usize = 42;
 pub const VIGNETTE_BIT: usize = 43;
+/// Off: the banner that offers the next step while the menu is closed (F6 acts on it). Nothing
+/// runs on the game's threads for it; `menu::watch` checks it.
+pub const HIDE_PROMPTS: usize = 45;
 pub static DEV_OFF: AtomicU32 = AtomicU32::new(0);
 pub const DEV_SPEEDO: u32 = 1;
 pub const DEV_ALPHA: u32 = 2;

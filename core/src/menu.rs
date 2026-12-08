@@ -5,7 +5,7 @@ use crate::lang::tr;
 use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -255,7 +255,7 @@ const SECTIONS: [(&str, &str, &[usize]); 49] = [
     ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, crate::teleports::TYPE]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip checkpoint, auto-skip on fail, skip cutscenes", &[62, TOGGLE + 28, TOGGLE + 27, SUB + 42]),
-    ("Camera & GUI", "First person, free camera, hide HUD, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE]),
+    ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + crate::toggles::HIDE_PROMPTS, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE]),
     ("Menu", "Menu position, language, keys, reset everything, unload worldsmith", &[42, 98, SUB + 24, 80, 91]),
     ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
     ("Bullets", "Fire bullets, explosive bullets", &[TOGGLE + 37, TOGGLE + 10]),
@@ -481,6 +481,9 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     saved: false,
 });
 static HWND_: AtomicUsize = AtomicUsize::new(0);
+/// The picture the overlay window last had uploaded, and where: the same picture in the same place
+/// is left alone on the ticks in between (see `render_prompt`).
+static UPLOADED: Mutex<Option<(Arc<Vec<u32>>, POINT, SIZE)>> = Mutex::new(None);
 
 pub(crate) fn is_overlay(h: HWND) -> bool {
     h as usize == HWND_.load(Ordering::Relaxed)
@@ -1387,7 +1390,7 @@ const PROMPT_FOR: std::time::Duration = std::time::Duration::from_secs(6);
 
 fn watch(g: &Game) {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    if MENU.lock().unwrap().open {
+    if MENU.lock().unwrap().open || crate::toggles::is_on(crate::toggles::HIDE_PROMPTS) {
         return;
     }
     {
@@ -1406,13 +1409,13 @@ fn watch(g: &Game) {
     let before = std::mem::replace(&mut *HERE.lock().unwrap(), h);
     let tracked = TRACKED.load(Ordering::Relaxed);
     let new = if tracked && !tracked_before {
-        Some(("Advanced tracker in this car", None, 32))
+        Some((tr("Advanced tracker in this car"), None, 32))
     } else if h.car && h.flipped && !before.flipped {
-        Some(("Car on its side", Some(15), 36))
+        Some((tr("Car on its side"), Some(15), 36))
     } else if h.wanted && !before.wanted {
-        Some(("Wanted: clear stars and heat", Some(6), 23))
+        Some((tr("Wanted: clear stars and heat"), Some(6), 23))
     } else if h.locked && !h.inside && !before.locked {
-        Some(("Locked car", Some(2), 40))
+        Some((tr("Locked car"), Some(2), 40))
     } else {
         None
     };
@@ -1428,7 +1431,7 @@ pub(crate) fn offer_prompt(text: &'static str, action: usize, how_long: std::tim
 }
 
 fn closed_banner() -> Option<(String, bool)> {
-    if let Some((t, ..)) = prompt() {
+    if !crate::toggles::is_on(crate::toggles::HIDE_PROMPTS) && let Some((t, ..)) = prompt() {
         return Some((t.to_string(), true));
     }
     let mut r = TOAST_CLOSED.lock().unwrap();
@@ -1815,6 +1818,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             t if crate::bodyscale::SKIN.contains(&t) => crate::bodyscale::skin_help(t),
             crate::race::ID => "Race vehicle menu: every car is accepted, whatever its rating (rental-only races stay rental-only)",
             144 => "Clothes off also adds Lucia's lower detail to bodies without one (only added, never replaces; put back removes it)",
+            t if t == TOGGLE + crate::toggles::HIDE_PROMPTS => "No banner while you play: the F6 offers (unlock, flip upright, clear wanted, tracker) stay off",
             t @ TOGGLE.. => ["The clip never runs dry", "Never fall over", "Falls do not hurt", "Focus meter always full", "Explosions do not hurt you", "People walking around: Left / Right", "Moving cars: Left / Right; parked cars stay", "Nitrous never runs out", "Retired", "The police leave you alone", "Bullets explode", "The car you drive takes no damage", "Repairs the car you drive every second", "Keeps the car you drive spotless", "Everything moves in slow motion", "The clock stops", "Health comes back quickly", "Nobody reacts to you", "Hits, bumps and blasts do not knock you over", "Bullets do not hurt you", "Fire does not hurt you", "The tank of the car you drive stays full", "Clear sky, held", "Fly through anything: WASD, Space up, Ctrl down, Shift faster", "Weapons out where the game holsters them", "Retired: Reputation > Relationship status", "Keeps the suspect stars you have now", "Holds skip while a cutscene plays", "Presses Skip on the mission failed screen (offered from the third fail)", "First-person camera, on foot and in cars", "Cash on hand has no $20,000 cap", "Your speed in km/h and mph while you drive (menu closed)", "Sprint up to half again as fast", "You turn half see-through", "Drivers around you drive fast and hard", "Fly the camera: mouse turns, WASD, Space up, Ctrl down, Shift faster", "No HUD on screen", "Bullets set people on fire (the game's own cheat)", "Your punches and kicks send people flying", "Real flight: WASD along the camera, Space up, Ctrl down, Shift faster; no key hovers", "People within 40 m arm up and fight each other; off calms them", "Story characters around you can be killed (missions may break); off protects them again"].get(t - TOGGLE).copied().unwrap_or(""),
             2 => "Pick any vehicle by name",
             10 => "Sit in the vehicle you spawned last",
@@ -2398,7 +2402,23 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
 const SLIDER_VALUE: i32 = 118;
 const SLIDER_BAR: i32 = 64;
 
-fn render_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Vec<u32>)> {
+/// The banner is one picture for as long as it is up (six seconds for a prompt, three for a toast),
+/// but the overlay window ticks every 50 ms: rendering it anew each tick was a device context, three
+/// fonts, two bitmaps and an UpdateLayeredWindow twenty times a second, which the game feels as a
+/// hitch the moment a prompt appears. Painted once per text, key set and height instead, and `draw`
+/// uploads it again only when the picture or its place on screen changed.
+fn render_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Arc<Vec<u32>>)> {
+    static FRAME: Mutex<Option<(String, bool, i32, Option<(i32, i32, Arc<Vec<u32>>)>)>> = Mutex::new(None);
+    let mut frame = FRAME.lock().unwrap();
+    if let Some((t, k, h, f)) = frame.as_ref() && t == text && *k == keys && *h == client_h && f.is_some() {
+        return f.clone();
+    }
+    let f = paint_prompt(client_h, text, keys).map(|(w, h, px)| (w, h, Arc::new(px)));
+    *frame = Some((text.to_string(), keys, client_h, f.clone()));
+    f
+}
+
+fn paint_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Vec<u32>)> {
     unsafe {
         let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);
         let s = |v: i32| (v as f32 * k).round() as i32;
@@ -2618,8 +2638,24 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let banner = if open { None } else { closed_banner() };
         let gauge = (!open && banner.is_none()).then(crate::toggles::gauge).flatten();
         let hud_only = !open && banner.is_none() && gauge.is_none();
-        let frame = if open { render(client_h) } else if let Some((t, keys)) = banner { render_prompt(client_h, &t, keys) } else { gauge.and_then(|(v, top)| render_gauge(client_h, v, top)).or_else(|| crate::hud::render(client_h)) };
+        let frame = if open {
+            render(client_h).map(|(w, hh, px)| (w, hh, Arc::new(px)))
+        } else if let Some((t, keys)) = banner {
+            render_prompt(client_h, &t, keys)
+        } else {
+            gauge.and_then(|(v, top)| render_gauge(client_h, v, top)).or_else(|| crate::hud::render(client_h)).map(|(w, hh, px)| (w, hh, Arc::new(px)))
+        };
         let Some((w, hh, pixels)) = frame else { return };
+        let m = (client_h as f32 / 1080.0 * 48.0) as i32;
+        let c = CORNER.load(Ordering::Relaxed) % 4;
+        let c = if gauge.is_some() { 3 } else if hud_only { 0 } else { c };
+        let dst = POINT { x: if c & 1 == 1 { origin.x + client_w - w - m } else { origin.x + m }, y: if c & 2 == 2 { origin.y + client_h - hh - m } else { origin.y + m } };
+        let size = SIZE { cx: w, cy: hh };
+        // A layered window keeps the picture it was given: upload a new one or a new place only.
+        let mut uploaded = UPLOADED.lock().unwrap();
+        if uploaded.as_ref().is_some_and(|(p, at, sz)| Arc::ptr_eq(p, &pixels) && (at.x, at.y, sz.cx, sz.cy) == (dst.x, dst.y, size.cx, size.cy)) {
+            return;
+        }
         let screen = GetDC(std::ptr::null_mut());
         let dc = CreateCompatibleDC(screen);
         let mut bi: BITMAPINFO = std::mem::zeroed();
@@ -2633,14 +2669,10 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         if !bmp.is_null() && !bits.is_null() {
             std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u32, pixels.len());
             let old = SelectObject(dc, bmp);
-            let m = (client_h as f32 / 1080.0 * 48.0) as i32;
-            let c = CORNER.load(Ordering::Relaxed) % 4;
-            let c = if gauge.is_some() { 3 } else if hud_only { 0 } else { c };
-            let dst = POINT { x: if c & 1 == 1 { origin.x + client_w - w - m } else { origin.x + m }, y: if c & 2 == 2 { origin.y + client_h - hh - m } else { origin.y + m } };
-            let size = SIZE { cx: w, cy: hh };
             let src = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
             UpdateLayeredWindow(h, screen, &dst, &size, dc, &src, 0, &blend, ULW_ALPHA);
+            *uploaded = Some((pixels.clone(), dst, size));
             SelectObject(dc, old);
             DeleteObject(bmp);
         }
@@ -2740,7 +2772,7 @@ pub fn remote(what: &str) -> String {
             return what.into();
         }
         "prompt" => {
-            *PROMPT.lock().unwrap() = Some(("Car on its side", Some(15), 36, std::time::Instant::now()));
+            *PROMPT.lock().unwrap() = Some((tr("Car on its side"), Some(15), 36, std::time::Instant::now()));
             return "prompt shown".into();
         }
         "rows" => {
@@ -2787,6 +2819,7 @@ unsafe fn wndproc_inner(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     ShowWindow(h, SW_SHOWNOACTIVATE);
                 } else {
                     ShowWindow(h, SW_HIDE);
+                    *UPLOADED.lock().unwrap() = None;
                 }
                 0
             }
@@ -2937,7 +2970,7 @@ mod tests {
     fn sections_nest_and_keep_every_row() {
         let old = [26, 29, 51, 28, 103, 116, 132, 133, 129, 135, 136, 123, 43, 83, 84, 76, 77, 78, 138, 139, 81, 82, 50, 65, 79, 119, 120, 104, 101, 118, 102, 49, 27, 100, 110, 137, 124, 23, 24, 25, 109, 117, 52, 126, 64, 45, 46, 44, 63, 47, 66, 48, 61, 57, 58, 59, 54, 2, 10, 3, 40, 67, 68, 69, 70, 131, 4, 11, 71, 72, 22, 34, 20, 21, 32, 30, 36, 37, 38, 121, 111, 112, 107, 113, 39, 19, 33, 14, 15, 18, 16, 17, 12, 55, 56, 41, 122, 31, 115, 114, 105, 106, 134, 75, 73, 74, 0, 1, 53, 62, 128, 127, 9, 5, 6, 7, 13, 130, 35, 60];
         let all: Vec<usize> = SECTIONS.iter().flat_map(|x| x.2.iter().copied()).collect();
-        assert!([85, 86, 87, 88, 89, 92, 93, 99, TOGGLE + 40, TOGGLE + 41].iter().all(|i| all.contains(i)));
+        assert!([85, 86, 87, 88, 89, 92, 93, 99, TOGGLE + 40, TOGGLE + 41, TOGGLE + crate::toggles::HIDE_PROMPTS].iter().all(|i| all.contains(i)));
         assert!(old.iter().all(|i| all.contains(i)), "{:?}", old.iter().filter(|i| !all.contains(i)).collect::<Vec<_>>());
         assert!((0..TOP).all(|k| parent(k).is_none()));
         assert!((TOP..SECTIONS.len()).all(|k| all.iter().filter(|&&i| i == SUB + k).count() == 1 && chain(k)[0] < TOP));
