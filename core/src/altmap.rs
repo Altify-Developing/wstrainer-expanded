@@ -158,6 +158,12 @@ pub fn nearest(cat: &str, at: [f32; 2]) -> Option<(String, [f32; 3])> {
     d.locs.iter().filter(|l| l.cat == cat).min_by(|a, b| dist2(a.p, at).total_cmp(&dist2(b.p, at))).map(|l| (l.name.clone(), l.p))
 }
 
+/// Locations whose name contains any of `qs` (case-insensitive), e.g. an event's name or program.
+pub fn named(qs: &[&str]) -> Vec<(String, [f32; 3])> {
+    let qs: Vec<String> = qs.iter().filter(|q| q.len() >= 4).map(|q| q.to_ascii_lowercase()).collect();
+    data().locs.iter().filter(|l| { let n = l.name.to_ascii_lowercase(); qs.iter().any(|q| n.contains(q.as_str())) }).map(|l| (l.name.clone(), l.p)).collect()
+}
+
 fn dist2(p: [f32; 3], at: [f32; 2]) -> f32 {
     (p[0] - at[0]).powi(2) + (p[1] - at[1]).powi(2)
 }

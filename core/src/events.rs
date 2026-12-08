@@ -725,10 +725,8 @@ pub fn activate(g: &Game, t: usize) -> String {
         // Loading can take seconds: starts run off the menu thread.
         t @ FIRST..END => match PRESS_I.load(Ordering::Relaxed) {
             1 => to_spot(g, t - FIRST).unwrap_or_else(|e| e),
-            2 => match to_spot(g, t - FIRST) {
-                Ok(s) => format!("{s}; {}", start_bg(g, t - FIRST, Duration::from_secs(3))),
-                Err(e) => e,
-            },
+            // teleport, then let the game start it (event go), watched in the background
+            2 => go_bg(g, t - FIRST),
             _ => start_bg(g, t - FIRST, Duration::ZERO),
         },
         _ => String::new(),
@@ -789,26 +787,110 @@ fn parse_entry(s: &str) -> Option<u64> {
 /// Read-only: the entry table of program `h` if it is resident, from the game's script store.
 /// Offsets were read from the 2026-12-08 build (EVENTS.md); the store's name string is checked
 /// first, so another build answers "store not found" instead of reading garbage.
-pub(crate) fn entries(g: &Game, h: u64) -> String {
+const STORE: u64 = 0x09DD_7BC8;
+const THREAD_TABLE: u64 = 0x09DF_7858;
+
+fn store_ok(b: u64) -> bool {
+    crate::mem::read_bytes(b + STORE + 0x18, 11).as_deref() == Some(b"ScriptStore".as_slice())
+}
+
+/// Read-only: program `h`'s resident object in the script store (None: build not recognised).
+fn resident(g: &Game, h: u64) -> Option<u64> {
     use crate::mem::{read, read_bytes};
-    const STORE: u64 = 0x09DD_7BC8;
     let b = g.base;
-    if read_bytes(b + STORE + 0x18, 11).as_deref() != Some(b"ScriptStore".as_slice()) {
-        return "script store not found in this game build".into();
+    if !store_ok(b) {
+        return None;
     }
-    let (Some(ents), Some(cap)) = (read::<u64>(b + 0x09DD_7C48), read::<u32>(b + 0x09DD_7C50)) else { return "store unreadable".into() };
-    let Some(slot) = (0..u64::from(cap.min(4096))).find_map(|i| {
+    let (ents, cap) = (read::<u64>(b + 0x09DD_7C48)?, read::<u32>(b + 0x09DD_7C50)?);
+    let slot = (0..u64::from(cap.min(4096))).find_map(|i| {
         let r = read_bytes(ents + i * 12, 12)?;
         (u64::from(u32::from_le_bytes(r[0..4].try_into().ok()?)) == h).then(|| u32::from_le_bytes(r[4..8].try_into().unwrap()) & 0x3f_ffff)
-    }) else {
-        return format!("{h:#x}: not in the script store");
-    };
-    let (Some(bm), Some(stride), Some(items)) = (read::<u64>(b + STORE + 0x60), read::<u32>(b + STORE + 0x40), read::<u64>(b + STORE + 0x38)) else { return "store unreadable".into() };
+    })?;
+    let (bm, stride, items) = (read::<u64>(b + STORE + 0x60)?, read::<u32>(b + STORE + 0x40)?, read::<u64>(b + STORE + 0x38)?);
     let used = read::<u8>(bm + u64::from(slot >> 3)).is_some_and(|x| x >> (slot & 7) & 1 != 0);
-    let prog = if used { read::<u64>(items + u64::from(slot) * u64::from(stride)).unwrap_or(0) } else { 0 };
-    if prog == 0 {
-        return format!("{h:#x}: slot {slot}, not resident (request it first, e.g. `event <name>`)");
+    Some(if used { read::<u64>(items + u64::from(slot) * u64::from(stride)).unwrap_or(0) } else { 0 })
+}
+
+/// Read-only: ids of live script threads running program `h` (thread init stores the program
+/// hash at +0x2B8 and the id at +0x348; state at +0x344, 0 = free). None: build not recognised.
+fn threads_of(g: &Game, h: u64) -> Option<Vec<u32>> {
+    use crate::mem::read;
+    let b = g.base;
+    if !store_ok(b) {
+        return None;
     }
+    let (arr, n) = (read::<u64>(b + THREAD_TABLE)?, read::<u16>(b + THREAD_TABLE + 8)?);
+    if n == 0 || n > 256 {
+        return None;
+    }
+    Some((0..u64::from(n)).filter_map(|i| {
+        let t = read::<u64>(arr + i * 8)?;
+        let id = read::<u32>(t + 0x348)?;
+        (id != 0 && u64::from(read::<u32>(t + 0x2B8)?) == h && read::<u8>(t + 0x344)? != 0).then_some(id)
+    }).collect())
+}
+
+/// `event go <name>`: the game starts these programs itself (from world-point data, with a context
+/// object we cannot build) when the player reaches the event's point. So: request the program,
+/// teleport to its spot (eventspots.txt, else a locations.json name match; repeats go to the
+/// next spot), then watch up to 20 s for a script thread running it. Read-only checks.
+pub fn go(g: &Game, i: usize) -> String {
+    let (name, prog) = EVENTS[i];
+    let h = hash(i);
+    let Some(_c) = claim(h) else { return tr("{name} is already starting").replacen("{name}", name, 1) };
+    if threads_of(g, h).is_some_and(|v| !v.is_empty()) {
+        return format!("{name}: already running");
+    }
+    let req = crate::scriptspawn::run_task(g, has_request_type, REQUEST_TYPE, REQUEST_SCRIPT_ASYNC, move |tok| vec![h, 0, u64::from(tok)]);
+    log!("events: go {prog} ({h:#x}) request -> {req:x?}, resident {:x?}", resident(g, h));
+    let tp = match to_spot(g, i) {
+        Ok(s) => s,
+        Err(e) => {
+            let alt = crate::altmap::named(&[name, prog]);
+            if alt.is_empty() {
+                return e;
+            }
+            let k = SPOT_NEXT.fetch_add(1, Ordering::Relaxed) % alt.len();
+            crate::teleports::to_point(g, alt[k].1, &format!("{name} ({})", alt[k].0))
+        }
+    };
+    let t0 = Instant::now();
+    let mut seen = None;
+    while t0.elapsed() < Duration::from_secs(20) {
+        if let Some(v) = threads_of(g, h).filter(|v| !v.is_empty()) {
+            seen = Some(v);
+            break;
+        }
+        if !crate::nap(Duration::from_millis(250)) {
+            break;
+        }
+    }
+    let res = resident(g, h);
+    st::call_for(WAIT, move || native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]));
+    let out = match seen {
+        Some(v) => {
+            started().extend(v.iter().map(|&t| (i, u64::from(t))));
+            format!("{tp}; {name} running (thread {v:?}) after {:.1} s", t0.elapsed().as_secs_f32())
+        }
+        None if threads_of(g, h).is_none() => format!("{tp}; {name}: cannot watch threads in this game build"),
+        None => format!("{tp}; {name}: no thread within 20 s (program {}; the game may need a time of day, a cooldown or a closer point)", if res.is_some_and(|o| o != 0) { "loaded" } else { "not loaded" }),
+    };
+    log!("events: go: {out}");
+    out
+}
+
+fn go_bg(g: &Game, i: usize) -> String {
+    let g = *g;
+    if crate::background(move || { let out = go(&g, i); log!("events: {out}"); }) { tr("starting {name}...").replacen("{name}", EVENTS[i].0, 1) } else { tr("unloading").into() }
+}
+
+pub(crate) fn entries(g: &Game, h: u64) -> String {
+    use crate::mem::{read, read_bytes};
+    let prog = match resident(g, h) {
+        None => return "script store not found in this game build (or program not in it)".into(),
+        Some(0) => return format!("{h:#x}: not resident (request it first, e.g. `event <name>`)"),
+        Some(p) => p,
+    };
     let (n, tab) = (read::<u32>(prog + 0xC8).unwrap_or(0), read::<u64>(prog + 0x100).unwrap_or(0));
     let rows: Vec<String> = (0..u64::from(n.min(32)))
         .filter_map(|j| read_bytes(tab + j * 12, 12))
@@ -838,6 +920,10 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             Some(i) => entries(g, hash(i)),
             None => format!("no event {name}"),
         },
+        ["event", "go", name] => match index(name) {
+            Some(i) => go(g, i),
+            None => format!("no event {name}"),
+        },
         ["event", "tp", name] => match index(name) {
             Some(i) => to_spot(g, i).unwrap_or_else(|e| e),
             None => format!("no event {name}"),
@@ -856,7 +942,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             Some(i) => start(g, i, rest.first().and_then(|s| parse_entry(s)).unwrap_or(DEFAULT_STACK)),
             None => format!("no event {name}"),
         },
-        _ => "usage: event list|stop|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|entries <name>|<name> [entry, decimal or 0x hex]".into(),
+        _ => "usage: event list|stop|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|go <name>|entries <name>|<name> [entry, decimal or 0x hex]".into(),
     }
 }
 
