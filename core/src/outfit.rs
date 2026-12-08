@@ -612,11 +612,36 @@ fn add_detail(g: &Game, e: u64, ped: [u64; 2]) {
             }
         }
     }
+    if mesh == FEMALE_UPPER && lower_add() && !has(LUCIA_LOWER.1) {
+        add_lower(g, ped);
+    }
     if LOWER_ON.load(std::sync::atomic::Ordering::Relaxed)
         && let Some(&(_, slot, donors)) = LOWER.iter().find(|x| x.0 == mesh)
         && !has(slot)
     {
         queue_lower(g, ped, slot, donors);
+    }
+}
+
+/// Lucia's own lower-body detail (pubic hair): kit and slot, as her bare body wears it natively
+/// (kit 5ba5864b / var 44e21c90, slot c8bc4e01, skin tone 9311440f, tagged as a body part).
+const LUCIA_LOWER: (u32, u32) = (0x5ba5_864b, 0xc8bc_4e01);
+const LUCIA_KEY: u64 = 0x6B13_B6B4_3F95_9856;
+
+pub fn lower_add() -> bool {
+    !crate::toggles::is_on(crate::toggles::NO_LOWER)
+}
+
+/// Additive only: request Lucia's lower-detail kit onto the ped into the free slot. Nothing of the
+/// ped's own is removed or rewritten; the kit is remembered in ADDED so put back takes off just it.
+fn add_lower(g: &Game, ped: [u64; 2]) {
+    let mut ok = dress(g, ped, &[(LUCIA_LOWER.0, BASE)]) == 1;
+    if !ok && hold_kits(g, LUCIA_KEY) {
+        ok = dress(g, ped, &[(LUCIA_LOWER.0, BASE)]) == 1;
+    }
+    crate::log!("outfit: Lucia's lower detail {:08x} added: {ok}", LUCIA_LOWER.0);
+    if ok {
+        ADDED.lock().unwrap().push((ped, LUCIA_LOWER.0));
     }
 }
 

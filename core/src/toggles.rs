@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-pub const NAMES: [&str; 44] = [
+pub const NAMES: [&str; 45] = [
     "No reload",
     "No ragdoll",
     "No fall damage",
@@ -51,7 +51,10 @@ pub const NAMES: [&str; 44] = [
     "Anyone can die",
     "No black bars",
     "Vignette",
+    "No lower detail",
 ];
+/// Set = do not add Lucia's lower detail on clothes-off (the menu shows it inverted: "Add lower detail").
+pub const NO_LOWER: usize = 44;
 const AMMO: usize = 0;
 const RAGDOLL: usize = 1;
 const FALL: usize = 2;
