@@ -2409,12 +2409,13 @@ const SLIDER_BAR: i32 = 64;
 /// uploads it again only when the picture or its place on screen changed.
 fn render_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Arc<Vec<u32>>)> {
     static FRAME: Mutex<Option<(String, bool, i32, Option<(i32, i32, Arc<Vec<u32>>)>)>> = Mutex::new(None);
+    let id = format!("{text}\u{1}{}\u{1}{}\u{1}{}", KEY_ACT.load(Ordering::Relaxed), KEY_OPEN.load(Ordering::Relaxed), crate::lang::code());
     let mut frame = FRAME.lock().unwrap();
-    if let Some((t, k, h, f)) = frame.as_ref() && t == text && *k == keys && *h == client_h && f.is_some() {
+    if let Some((t, k, h, f)) = frame.as_ref() && *t == id && *k == keys && *h == client_h && f.is_some() {
         return f.clone();
     }
     let f = paint_prompt(client_h, text, keys).map(|(w, h, px)| (w, h, Arc::new(px)));
-    *frame = Some((text.to_string(), keys, client_h, f.clone()));
+    *frame = Some((id, keys, client_h, f.clone()));
     f
 }
 
