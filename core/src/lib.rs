@@ -120,6 +120,7 @@ pub extern "C" fn ws_stop() {
         let _ = worker.join();
     }
     wallet::restore();
+    handling::restore_all();
     toggles::shutdown();
     camerafov::shutdown();
     worldx::shutdown();

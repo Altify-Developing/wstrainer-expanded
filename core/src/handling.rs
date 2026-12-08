@@ -3,10 +3,17 @@
 // Handling editor, Menyoo-style. The car you are in points at its model's handling block. The block
 // has no readable names in the image, so it is found by shape: a mass, then a pair of floats where
 // the first is 1.2 times the second (top speed and its derived copy), with a gear count before it.
-// Every offset that was checked live (mass 0x0c, downforce 0x14, CoM z 0x28, gears 0x50, drive force,
-// top speed, brakes, grip max/min, suspension force) sits exactly where GTA V's CHandlingData keeps
-// it, so the other fields use the V layout relative to the found pair (pair = V 0x64). Fields not yet
-// checked live are marked "?" in the menu and in HANDLING.md.
+// The fields use GTA V's CHandlingData layout relative to the found pair (pair = V 0x64). Rows with
+// ok = true were described as checked live by an earlier commit, but HANDLING.md found no log or stock
+// file showing the finder ever matched, and GTA VI's handling file uses a different layout
+// (CHandlingEntry with Chassis/Wheels/Engine/... parts; Chassis mass at +0x08). So every V offset here
+// is a GUESS for GTA VI. Fields marked "?" in the menu are guesses even for the V layout.
+//
+// Safety (branch handling-safe): nothing is written unless the found block passes `validate` (strict
+// V-layout plausibility: x and 1/x slots, top = 1.2 x initial, finite values in range, not a VI Chassis
+// part). Until then the editor is read-only and row 0 says why. Every write goes through `commit`,
+// which re-reads the block on the game thread and refuses if any watched byte differs from what was
+// validated. Stock bytes are kept and written back on reset, "Reset everything" and unload.
 //
 // Ten menu rows: row 0 picks the page, rows 1..7 are the page's fields, row 8 cycles presets
 // (applies on change), row 9 resets to stock. Edits change every car of the same model, as the block
@@ -152,12 +159,38 @@ struct Extra {
     colour: usize,
 }
 
+/// What the editor knows about the car you are in. Only `Ready` allows writes.
+#[derive(Clone, PartialEq)]
+enum Status {
+    NoCar,
+    NotDetected,
+    Refused(String),
+    Stopped(String),
+    Ready,
+}
+
+/// A block that passed `validate`. `stock` is what is written back on reset and unload; `expect` is
+/// what the watched bytes must still be right before every write (the bytes read at validation, plus
+/// our own writes). Any difference disarms the guard for good.
+struct Guard {
+    block: u64,
+    pair: usize,
+    key: u32,
+    fresh: bool, // no stock in the file for this process: a saved model preset may be applied once
+    stock: Vec<u8>,
+    expect: Vec<u8>,
+    locked: Vec<i64>,
+    armed: bool,
+}
+
 struct State {
     game: Option<Game>,
     at: Option<Instant>,
     found: Option<Found>,
+    status: Status,
+    logged: String,
     slot: u64,
-    stock: Vec<(u64, Vec<u8>)>,
+    guards: Vec<Guard>,
     page: usize,
     preset: usize,
     x: Extra,
@@ -167,8 +200,10 @@ static S: Mutex<State> = Mutex::new(State {
     game: None,
     at: None,
     found: None,
+    status: Status::NoCar,
+    logged: String::new(),
     slot: 0,
-    stock: Vec::new(),
+    guards: Vec::new(),
     page: 0,
     preset: 0,
     x: Extra { gravity: true, power: 1.0, vmax: 0.0, grip: false, burst: true, livery: -1, colour: 0 },
@@ -178,32 +213,308 @@ fn f32_at(b: &[u8], o: usize) -> f32 {
     b.get(o..o + 4).map_or(f32::NAN, |x| f32::from_le_bytes(x.try_into().unwrap()))
 }
 
-fn shape(block: u64) -> Option<Found> {
-    let b = read_bytes(block, SPAN)?;
-    let mass = f32_at(&b, 0x0c);
+fn u32_at(b: &[u8], o: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
+}
+
+/// The GTA V-shape search (unchanged from before): a cheap first filter only. `validate` decides.
+fn shape(block: u64, b: &[u8]) -> Option<Found> {
+    let mass = f32_at(b, 0x0c);
     if !(50.0..=200_000.0).contains(&mass) {
         return None;
     }
     (0x40..0x100usize).step_by(4).find_map(|k| {
-        let (top, init) = (f32_at(&b, k), f32_at(&b, k + 4));
-        let gears = u32::from_le_bytes(b.get(k - 0x14..k - 0x10)?.try_into().ok()?);
-        let force = f32_at(&b, k - 4);
+        let (top, init) = (f32_at(b, k), f32_at(b, k + 4));
+        let gears = u32_at(b, k - 0x14)?;
+        let force = f32_at(b, k - 4);
         let ok = (3.0..=150.0).contains(&init) && (top - init * 1.2).abs() < 0.01 * top && (1..=10).contains(&gears) && (0.01..=10.0).contains(&force);
         ok.then_some(Found { block, pair: k as u64 })
     })
 }
 
-fn locate(slot: &mut u64, v: u64) -> Option<Found> {
-    let at = |o: u64| read::<u64>(v + o).filter(|&p| ptr_ok(p)).and_then(shape);
-    if *slot != 0 && let Some(f) = at(*slot) {
-        return Some(f);
+// ---- validation: pure functions on the block's bytes (unit-tested below) ----
+
+type Patch = (usize, Vec<u8>);
+
+/// Byte offset inside the block of a V-layout offset, shifted by however far this block's pair sits from V's.
+/// `validate` only accepts pair == V_PAIR, so for a writable block this is the V offset itself.
+fn rel(pair: usize, off: i64) -> usize {
+    (off + pair as i64 - V_PAIR) as usize
+}
+
+/// Bytes a field occupies (its value plus the derived slot the editor also writes).
+fn width(k: K) -> usize {
+    match k {
+        K::U8 => 1,
+        K::Bias | K::Inv | K::Deg => 8,
+        K::Arr => 0,
+        _ => 4,
     }
-    let (o, f) = (0x100..0x2000u64).step_by(8).find_map(|o| at(o).map(|f| (o, f)))?;
-    if *slot != o {
-        log!("handling: block at vehicle+{o:#x} -> {:#x}, pair +{:#x}", f.block, f.pair);
+}
+
+/// Every byte range the editor reads as a field or may write: the fields, the 1.2x top-speed copy at
+/// the pair, and the model name hash at +0x08 (V's CHandlingData keeps it there; unverified for VI).
+fn watched(pair: usize) -> Vec<(usize, usize)> {
+    let mut w: Vec<(usize, usize)> = FIELDS.iter().filter(|f| width(f.k) > 0).map(|f| (rel(pair, f.off), width(f.k))).collect();
+    w.push((pair, 4));
+    w.push((0x08, 4));
+    w
+}
+
+/// A field's raw value in the units the editor steps in: m/s for top speed, front share for bias,
+/// degrees for angles, the value itself otherwise.
+fn units(fl: &Field, raw: f32) -> f32 {
+    match fl.k {
+        K::Bias => raw / 2.0,
+        K::Deg => raw.to_degrees(),
+        _ => raw,
     }
-    *slot = o;
-    Some(f)
+}
+
+fn raw_of(b: &[u8], pair: usize, fl: &Field) -> f32 {
+    let o = rel(pair, fl.off);
+    match fl.k {
+        K::U8 => b.get(o).map_or(f32::NAN, |&g| f32::from(g)),
+        _ => f32_at(b, o),
+    }
+}
+
+/// GTA VI's ChassisHandlingData from the handling file's type table (HANDLING.md 3.1, "meta"): mass at
+/// +0x08, drag coefficient (0..0.035, median 0.00054) at +0x0C. Seen at a candidate's base, the V
+/// offsets would land on the wrong fields, so it is refused.
+fn looks_like_vi_chassis(b: &[u8]) -> bool {
+    let (m, d) = (f32_at(b, 0x08), f32_at(b, 0x0c));
+    (0.3..=400_000.0).contains(&m) && d > 0.0 && d <= 0.035
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Verdict {
+    refuse: Vec<String>, // any entry: the block is not written to at all
+    locked: Vec<i64>,    // V offsets of single fields that look wrong: shown, never written
+}
+
+impl Verdict {
+    fn ok(&self) -> bool {
+        self.refuse.is_empty()
+    }
+}
+
+/// Is this a GTA V-layout CHandlingData that the V offsets in FIELDS can be written to?
+/// Hard checks (any failure refuses the block): pair at V's 0x64, not a GTA VI Chassis part, finite
+/// mass / top speed / gears / drive force / brake force in V's ranges, top = 1.2 x initial, and every
+/// value + 1/x slot the editor writes really holding x and 1/x. The ranges are GTA V handling.meta
+/// ranges (editor bounds), not GTA VI facts. Soft checks (field locked, block still usable): every other
+/// field finite and within the editor's bounds, and bias pairs summing to 2 (or 1/0, 0/1).
+fn validate(b: &[u8], pair: usize) -> Verdict {
+    let mut v = Verdict::default();
+    if b.len() < SPAN {
+        v.refuse.push(format!("short read ({} of {SPAN:#x} bytes)", b.len()));
+        return v;
+    }
+    if pair as i64 != V_PAIR {
+        v.refuse.push(format!("top-speed pair at +{pair:#x}, not GTA V's +{V_PAIR:#x}: V offsets do not apply"));
+        return v;
+    }
+    if looks_like_vi_chassis(b) {
+        v.refuse.push("bytes at +0x08/+0x0c look like GTA VI ChassisHandlingData (mass, drag), not GTA V CHandlingData".into());
+    }
+    let hard = |name: &str, x: f32, lo: f32, hi: f32, v: &mut Verdict| {
+        if !x.is_finite() || !(lo..=hi).contains(&x) {
+            v.refuse.push(format!("{name} = {x} not in {lo}..{hi}"));
+        }
+    };
+    hard("mass +0x0c", f32_at(b, 0x0c), 50.0, 200_000.0, &mut v);
+    let (top, init) = (f32_at(b, pair), f32_at(b, pair + 4));
+    hard("initial top speed", init, 3.0, 150.0, &mut v);
+    if !top.is_finite() || (top - init * 1.2).abs() > 0.01 * top.abs() {
+        v.refuse.push(format!("top speed {top} is not 1.2 x {init}"));
+    }
+    match u32_at(b, rel(pair, 0x50)) {
+        Some(g) if (1..=10).contains(&g) => {}
+        g => v.refuse.push(format!("gear count {g:?} not in 1..10")),
+    }
+    hard("drive force", f32_at(b, rel(pair, 0x60)), 0.01, 10.0, &mut v);
+    hard("brake force", f32_at(b, rel(pair, 0x6c)), 0.01, 10.0, &mut v);
+    for fl in FIELDS.iter().filter(|f| matches!(f.k, K::Inv | K::Deg)) {
+        let o = rel(pair, fl.off);
+        let (x, inv) = (f32_at(b, o), f32_at(b, o + 4));
+        if !(x.is_finite() && inv.is_finite() && x > 0.0 && (x * inv - 1.0).abs() < 0.01) {
+            v.refuse.push(format!("{} +{o:#x}: {x} and next slot {inv} are not x and 1/x", fl.name));
+        }
+    }
+    for fl in FIELDS.iter().filter(|f| width(f.k) > 0) {
+        let raw = raw_of(b, pair, fl);
+        let u = units(fl, raw);
+        let mut good = raw.is_finite() && (fl.lo..=fl.hi).contains(&u);
+        if fl.k == K::Bias {
+            let rear = f32_at(b, rel(pair, fl.off) + 4);
+            let ends = (raw == 1.0 && rear == 0.0) || (raw == 0.0 && rear == 1.0);
+            good &= rear.is_finite() && (0.0..=2.0).contains(&raw) && ((raw + rear - 2.0).abs() < 0.01 || ends);
+        }
+        if !good {
+            v.locked.push(fl.off);
+        }
+    }
+    v
+}
+
+/// First watched offset whose bytes differ between what was validated and what is there now.
+fn changed(expect: &[u8], now: &[u8], pair: usize) -> Option<usize> {
+    watched(pair).into_iter().find_map(|(o, w)| (expect.get(o..o + w) != now.get(o..o + w)).then_some(o))
+}
+
+fn field_range(pair: usize, fl: &Field) -> (usize, usize) {
+    let o = rel(pair, fl.off);
+    (o, o + width(fl.k))
+}
+
+/// The bytes to write for a field set to `v` (editor units, clamped to the field's bounds).
+fn field_patches(pair: usize, fl: &Field, v: f32) -> Vec<Patch> {
+    let o = rel(pair, fl.off);
+    let v = v.clamp(fl.lo, fl.hi);
+    let p = |o: usize, x: f32| (o, x.to_le_bytes().to_vec());
+    match fl.k {
+        K::F => vec![p(o, v)],
+        K::Kmh => vec![p(o, v), p(pair, v * 1.2)],
+        K::Bias => vec![p(o, v * 2.0), p(o + 4, 2.0 - v * 2.0)],
+        K::Inv => vec![p(o, v), p(o + 4, 1.0 / v)],
+        K::Deg => {
+            let r = v.to_radians();
+            vec![p(o, r), p(o + 4, 1.0 / r)]
+        }
+        K::U8 => vec![(o, vec![v.round() as u8])],
+        K::Arr => vec![],
+    }
+}
+
+/// Patches that turn the watched bytes of `from` into those of `to`, skipping locked fields and the
+/// model hash: used for reset/unload (to = stock) and saved model presets.
+fn diff_patches(from: &[u8], to: &[u8], pair: usize, locked: &[i64]) -> Vec<Patch> {
+    let mut w: Vec<(usize, usize)> = FIELDS.iter().filter(|f| width(f.k) > 0 && !locked.contains(&f.off)).map(|f| field_range(pair, f)).map(|(a, e)| (a, e - a)).collect();
+    if !locked.contains(&0x68) {
+        w.push((pair, 4));
+    }
+    w.into_iter().filter(|&(o, n)| from.get(o..o + n) != to.get(o..o + n)).filter_map(|(o, n)| Some((o, to.get(o..o + n)?.to_vec()))).collect()
+}
+
+/// Checks a write before it happens and returns the block as it will be after it: every patch inside
+/// a watched, unlocked range, and the result still passing `validate` with no newly locked field.
+fn plan(expect: &[u8], pair: usize, locked: &[i64], patches: &[Patch]) -> Result<Vec<u8>, String> {
+    let w = watched(pair);
+    let mut after = expect.to_vec();
+    for (o, x) in patches {
+        let (o, end) = (*o, *o + x.len());
+        if (o < 0x0c && end > 0x08) || !w.iter().any(|&(a, n)| o >= a && end <= a + n) {
+            return Err(format!("write at +{o:#x} is outside the editor's fields"));
+        }
+        let hit = |f: &&Field| {
+            let (a, e) = field_range(pair, f);
+            locked.contains(&f.off) && o < e && end > a
+        };
+        if let Some(fl) = FIELDS.iter().find(hit) {
+            return Err(format!("{} is locked (implausible stock value)", fl.name));
+        }
+        after.get_mut(o..end).ok_or("write past the block")?.copy_from_slice(x);
+    }
+    let v = validate(&after, pair);
+    if !v.ok() {
+        return Err(format!("result would fail validation: {}", v.refuse.join("; ")));
+    }
+    if let Some(off) = v.locked.iter().find(|o| !locked.contains(o)) {
+        return Err(format!("result would put the field at V +{off:#x} out of bounds"));
+    }
+    Ok(after)
+}
+
+// ---- guarded writing ----
+
+/// The only way handling memory is written. Re-reads the block on the game thread right before the
+/// write and refuses (and disarms the guard) if any watched byte is not what was validated.
+fn commit(g: &mut Guard, patches: Vec<Patch>, why: &str) -> Result<usize, String> {
+    if !g.armed {
+        return Err("editing stopped for this block".into());
+    }
+    if patches.is_empty() {
+        return Ok(0);
+    }
+    let after = plan(&g.expect, g.pair, &g.locked, &patches).inspect_err(|e| log!("handling: refused {why} at {:#x}: {e}", g.block))?;
+    let (block, pair, expect, n) = (g.block, g.pair, g.expect.clone(), patches.len());
+    let r = crate::gamethread::call(move || {
+        let Some(now) = read_bytes(block, SPAN) else { return Err(usize::MAX) };
+        if let Some(o) = changed(&expect, &now, pair) {
+            return Err(o);
+        }
+        for (o, x) in &patches {
+            unsafe { std::ptr::copy_nonoverlapping(x.as_ptr(), (block + *o as u64) as *mut u8, x.len()) };
+        }
+        Ok(())
+    });
+    match r {
+        None => Err("game thread not available".into()),
+        Some(Err(o)) => {
+            g.armed = false;
+            let e = if o == usize::MAX { "block no longer readable".to_string() } else { format!("bytes at +{o:#x} changed since validation") };
+            log!("handling: refused {why} at {:#x} and stopped editing this block: {e}", g.block);
+            Err(e)
+        }
+        Some(Ok(())) => {
+            g.expect = after;
+            Ok(n)
+        }
+    }
+}
+
+fn new_guard(f: Found, now: Vec<u8>, v: &Verdict) -> Guard {
+    let pair = f.pair as usize;
+    let key = u32_at(&now, 0x08).unwrap_or(0);
+    // stock kept in a file for this game process, so a hot-reload does not take edited values as stock;
+    // a file copy is only trusted if it validates and has the same model hash
+    let file = stock_from_file(f.block).filter(|b| validate(b, pair).ok() && u32_at(b, 0x08) == Some(key));
+    let fresh = file.is_none();
+    let stock = file.unwrap_or_else(|| now.clone());
+    stock_to_file(f.block, &stock);
+    if !v.locked.is_empty() {
+        let names: Vec<&str> = FIELDS.iter().filter(|x| v.locked.contains(&x.off)).map(|x| x.name).collect();
+        log!("handling: block {:#x}: locked (implausible stock, read-only): {}", f.block, names.join(", "));
+    }
+    Guard { block: f.block, pair, key, fresh, stock, expect: now, locked: v.locked.clone(), armed: true }
+}
+
+fn locate(slot: &mut u64, v: u64) -> Option<(Found, Vec<u8>, Verdict)> {
+    let at = |o: u64| -> Option<(Found, Vec<u8>, Verdict)> {
+        let p = read::<u64>(v + o).filter(|&p| ptr_ok(p))?;
+        let b = read_bytes(p, SPAN)?;
+        let f = shape(p, &b)?;
+        let verdict = validate(&b, f.pair as usize);
+        Some((f, b, verdict))
+    };
+    if *slot != 0
+        && let Some(r) = at(*slot)
+        && r.2.ok()
+    {
+        return Some(r);
+    }
+    let mut first = None;
+    for o in (0x100..0x2000u64).step_by(8) {
+        if let Some(r) = at(o) {
+            if r.2.ok() {
+                if *slot != o {
+                    log!("handling: block at vehicle+{o:#x} -> {:#x}, pair +{:#x}, validated", r.0.block, r.0.pair);
+                }
+                *slot = o;
+                return Some(r);
+            }
+            first.get_or_insert(r);
+        }
+    }
+    first
+}
+
+fn note(s: &mut State, line: String) {
+    if s.logged != line {
+        log!("{line}");
+        s.logged = line;
+    }
 }
 
 fn refresh(s: &mut State, force: bool) {
@@ -212,27 +523,45 @@ fn refresh(s: &mut State, force: bool) {
     }
     s.at = Some(Instant::now());
     let Some(g) = s.game else { return };
-    let v = crate::toggles::in_vehicle().then(|| crate::spawn::nearest_vehicle(&g, 3.0)).flatten();
+    let Some(v) = crate::toggles::in_vehicle().then(|| crate::spawn::nearest_vehicle(&g, 3.0)).flatten() else {
+        s.found = None;
+        s.status = Status::NoCar;
+        return;
+    };
     let mut slot = s.slot;
-    s.found = v.and_then(|v| locate(&mut slot, v));
+    let r = locate(&mut slot, v);
     s.slot = slot;
-}
-
-/// Byte offset inside the block of a V-layout offset, shifted by however far this block's pair sits from V's.
-fn rel(f: Found, off: i64) -> usize {
-    (off + f.pair as i64 - V_PAIR) as usize
-}
-
-fn put(at: u64, v: f32) -> bool {
-    crate::gamethread::call(move || unsafe { (at as *mut f32).write_unaligned(v) }).is_some()
-}
-
-fn put_u8(at: u64, v: u8) -> bool {
-    crate::gamethread::call(move || unsafe { (at as *mut u8).write(v) }).is_some()
+    let Some((f, now, verdict)) = r else {
+        s.found = None;
+        s.status = Status::NotDetected;
+        note(s, format!("handling: not detected on vehicle {v:#x} (no GTA V-shaped block); editor read-only"));
+        return;
+    };
+    s.found = Some(f);
+    if let Some(gd) = s.guards.iter_mut().find(|x| x.block == f.block) {
+        if gd.armed
+            && let Some(o) = changed(&gd.expect, &now, gd.pair)
+        {
+            gd.armed = false;
+            log!("handling: block {:#x} changed at +{o:#x} outside the editor; editing stopped for it", f.block);
+        }
+        s.status = if gd.armed { Status::Ready } else { Status::Stopped("block changed outside the editor".into()) };
+        return;
+    }
+    if !verdict.ok() {
+        let why = verdict.refuse.join("; ");
+        note(s, format!("handling: refused block {:#x} (pair +{:#x}): {why}; editor read-only", f.block, f.pair));
+        s.status = Status::Refused(why);
+        return;
+    }
+    note(s, format!("handling: block {:#x} validated as GTA V layout; editing enabled", f.block));
+    let gd = new_guard(f, now, &verdict);
+    s.guards.push(gd);
+    s.status = Status::Ready;
 }
 
 fn get(f: Found, fl: &Field) -> Option<f32> {
-    let a = f.block + rel(f, fl.off) as u64;
+    let a = f.block + rel(f.pair as usize, fl.off) as u64;
     match fl.k {
         K::U8 => read::<u8>(a).map(f32::from),
         K::Arr => read::<u16>(a + 8).map(f32::from),
@@ -249,24 +578,6 @@ fn shown(fl: &Field, raw: f32) -> f32 {
     }
 }
 
-/// Write a value in display units (km/h for top speed is passed in m/s, as FIELDS' steps are).
-fn set(f: Found, fl: &Field, v: f32) -> bool {
-    let a = f.block + rel(f, fl.off) as u64;
-    let v = v.clamp(fl.lo, fl.hi);
-    match fl.k {
-        K::F => put(a, v),
-        K::Kmh => put(a, v) & put(f.block + f.pair, v * 1.2),
-        K::Bias => put(a, v * 2.0) & put(a + 4, 2.0 - v * 2.0),
-        K::Inv => put(a, v) & put(a + 4, 1.0 / v),
-        K::Deg => {
-            let r = v.to_radians();
-            put(a, r) & put(a + 4, 1.0 / r)
-        }
-        K::U8 => put_u8(a, v.round() as u8),
-        K::Arr => false,
-    }
-}
-
 fn page_fields(p: usize) -> Vec<&'static Field> {
     FIELDS.iter().filter(|x| x.page == p).collect()
 }
@@ -275,12 +586,29 @@ fn mark(fl: &Field) -> &'static str {
     if fl.ok { "" } else { " ?" }
 }
 
+fn status_text(st: &Status) -> &'static str {
+    match st {
+        Status::NoCar => "handling: get in a car",
+        Status::NotDetected => "handling: not detected, read-only",
+        Status::Refused(_) => "handling: detected but refused, read-only",
+        Status::Stopped(_) => "handling: stopped (block changed), read-only",
+        Status::Ready => "handling: detected, editable",
+    }
+}
+
+fn read_only_reason(st: &Status) -> String {
+    match st {
+        Status::Refused(w) | Status::Stopped(w) => format!("{}: {w}", tr("read-only")),
+        _ => tr(status_text(st)).into(),
+    }
+}
+
 pub fn label(i: usize) -> String {
     let k = i - FIRST;
     let mut s = S.lock().unwrap();
     refresh(&mut s, false);
     match k {
-        0 => return format!("{}: {}  ({}/{})", tr("Page"), tr(PAGES[s.page]), s.page + 1, PAGES.len()),
+        0 => return format!("{}: {}  ({}/{})  [{}]", tr("Page"), tr(PAGES[s.page]), s.page + 1, PAGES.len(), tr(status_text(&s.status))),
         8 => return format!("{}: {}", tr("Preset"), tr(PRESETS[s.preset].0)),
         9 => return tr("Reset to stock").into(),
         _ => {}
@@ -294,8 +622,14 @@ pub fn label(i: usize) -> String {
     }
     let Some(fl) = page_fields(s.page).get(r).copied() else { return String::new() };
     let name = tr(fl.name);
+    let block = s.found.map(|f| f.block);
+    let ro = match &s.status {
+        Status::Ready if s.guards.iter().any(|g| Some(g.block) == block && g.locked.contains(&fl.off)) => " [locked]",
+        Status::Ready => "",
+        _ => " [read-only]",
+    };
     match s.found.and_then(|f| get(f, fl)) {
-        Some(v) => format!("{name}{}: {:.2}", mark(fl), shown(fl, v)),
+        Some(v) => format!("{name}{}{ro}: {:.2}", mark(fl), shown(fl, v)),
         None => format!("{name}: {}", tr("not found")),
     }
 }
@@ -365,62 +699,51 @@ fn step_extra(x: &mut Extra, r: usize, up: bool) -> String {
     if ok { extra_label(x, r) } else { tr("get in a car first").into() }
 }
 
-fn ensure_stock(s: &mut State, f: Found) {
-    if s.stock.iter().any(|x| x.0 == f.block) {
+/// A saved model preset, once per block per process, the first time the block is edited.
+fn apply_saved_once(g: &mut Guard) {
+    if !std::mem::take(&mut g.fresh) {
         return;
     }
-    // stock kept in a file for this game process, so a hot-reload does not take edited values as stock
-    let fresh = stock_from_file(f.block).is_none();
-    if let Some(b) = stock_from_file(f.block).or_else(|| read_bytes(f.block, SPAN)) {
-        stock_to_file(f.block, &b);
-        s.stock.push((f.block, b));
-    }
-    if fresh && let Some(saved) = saved_for(f) {
-        let n = apply_bytes(f, &saved);
-        log!("handling: applied saved preset for model {:#x} ({n} fields)", model_key(f));
+    if let Some(saved) = saved_for(g.key) {
+        let p = diff_patches(&g.expect, &saved, g.pair, &g.locked);
+        match commit(g, p, "saved model preset") {
+            Ok(n) => log!("handling: applied saved preset for model {:#x} ({n} writes)", g.key),
+            Err(e) => log!("handling: saved preset for model {:#x} not applied: {e}", g.key),
+        }
     }
 }
 
-fn apply_bytes(f: Found, b: &[u8]) -> usize {
-    let mut n = 0;
-    for fl in FIELDS.iter().filter(|x| !matches!(x.k, K::Arr)) {
-        let o = rel(f, fl.off);
-        let ok = match fl.k {
-            K::U8 => b.get(o).is_some_and(|&g| put_u8(f.block + o as u64, g)),
-            K::Bias | K::Inv | K::Deg => put(f.block + o as u64, f32_at(b, o)) & put(f.block + o as u64 + 4, f32_at(b, o + 4)),
-            _ => put(f.block + o as u64, f32_at(b, o)),
-        };
-        n += usize::from(ok);
-    }
-    put(f.block + f.pair, f32_at(b, f.pair as usize));
-    n
-}
-
-fn apply_preset(f: Found, k: usize) -> String {
+fn apply_preset(g: &mut Guard, k: usize) -> String {
     match k {
-        0 => match saved_for(f) {
-            Some(b) => format!("{} ({})", tr("saved handling applied"), apply_bytes(f, &b)),
+        0 => match saved_for(g.key) {
+            Some(b) => {
+                let p = diff_patches(&g.expect, &b, g.pair, &g.locked);
+                match commit(g, p, "saved model preset") {
+                    Ok(n) => format!("{} ({n})", tr("saved handling applied")),
+                    Err(e) => format!("{}: {e}", tr("refused")),
+                }
+            }
             None => tr("nothing saved for this model").into(),
         },
-        1 => match read_bytes(f.block, SPAN) {
-            Some(b) => {
-                save_for(f, &b);
-                tr("saved for this model").into()
-            }
-            None => tr("could not read").into(),
-        },
+        1 => {
+            save_for(g.key, &g.expect);
+            tr("saved for this model").into()
+        }
         _ => {
-            let mut n = 0;
+            let mut p = Vec::new();
             for &(off, v) in PRESETS[k].1 {
-                if let Some(fl) = FIELDS.iter().find(|x| x.off == off) {
+                if let Some(fl) = FIELDS.iter().find(|x| x.off == off && !g.locked.contains(&x.off)) {
                     let v = match fl.k {
                         K::Kmh => v / 3.6,
                         _ => v,
                     };
-                    n += usize::from(set(f, fl, v));
+                    p.extend(field_patches(g.pair, fl, v));
                 }
             }
-            format!("{}: {} ({n})", tr("preset"), tr(PRESETS[k].0))
+            match commit(g, p, "preset") {
+                Ok(n) => format!("{}: {} ({n})", tr("preset"), tr(PRESETS[k].0)),
+                Err(e) => format!("{}: {e}", tr("refused")),
+            }
         }
     }
 }
@@ -437,44 +760,66 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
         return step_extra(&mut s.x, k - 1, up);
     }
     refresh(&mut s, true);
-    let Some(f) = s.found else { return tr("handling not found: get in a car").into() };
-    ensure_stock(&mut s, f);
+    if s.status != Status::Ready {
+        return read_only_reason(&s.status);
+    }
+    let (page, preset, block) = (s.page, s.preset, s.found.map(|f| f.block));
+    let Some(gd) = s.guards.iter_mut().find(|g| Some(g.block) == block && g.armed) else { return tr("handling: not detected, read-only").into() };
     if k == 9 {
-        let Some((_, b)) = s.stock.iter().find(|x| x.0 == f.block) else { return tr("nothing to reset").into() };
-        let n = apply_bytes(f, b);
-        return if n > 0 { tr("handling back to stock").into() } else { tr("could not write").into() };
+        let p = diff_patches(&gd.expect, &gd.stock, gd.pair, &gd.locked);
+        return match commit(gd, p, "reset") {
+            Ok(0) => tr("already stock").into(),
+            Ok(_) => tr("handling back to stock").into(),
+            Err(e) => format!("{}: {e}", tr("could not reset")),
+        };
     }
+    apply_saved_once(gd);
     if k == 8 {
-        s.preset = (s.preset + if up { 1 } else { PRESETS.len() - 1 }) % PRESETS.len();
-        return apply_preset(f, s.preset);
+        let preset = (preset + if up { 1 } else { PRESETS.len() - 1 }) % PRESETS.len();
+        let r = apply_preset(gd, preset);
+        s.preset = preset;
+        return r;
     }
-    if s.page == PRESET_PAGE {
-        return if k - 1 < PRESETS.len() { apply_preset(f, k - 1) } else { String::new() };
+    if page == PRESET_PAGE {
+        return if k - 1 < PRESETS.len() { apply_preset(gd, k - 1) } else { String::new() };
     }
-    let Some(fl) = page_fields(s.page).get(k - 1).copied() else { return String::new() };
+    let Some(fl) = page_fields(page).get(k - 1).copied() else { return String::new() };
     if fl.k == K::Arr {
         return tr("read only").into();
     }
-    let Some(raw) = get(f, fl) else { return tr("not found").into() };
-    // work in the units set() takes: plain for most, front share for bias, degrees for angles
-    let cur = match fl.k {
-        K::Bias => raw / 2.0,
-        K::Deg => raw.to_degrees(),
-        _ => raw,
-    };
+    if gd.locked.contains(&fl.off) {
+        return tr("locked: stock value looks wrong, not written").into();
+    }
+    let raw = raw_of(&gd.expect, gd.pair, fl);
+    // work in the units field_patches() takes: plain for most, front share for bias, degrees for angles
+    let cur = units(fl, raw);
     let n = (cur + if up { fl.d } else { -fl.d }).clamp(fl.lo, fl.hi);
-    let ok = set(f, fl, n);
-    log!("handling: {} {cur} -> {n} at {:#x}+{:#x}", fl.name, f.block, rel(f, fl.off));
+    let r = commit(gd, field_patches(gd.pair, fl, n), fl.name);
+    log!("handling: {} {cur} -> {n} at {:#x}+{:#x}: {}", fl.name, gd.block, rel(gd.pair, fl.off), if r.is_ok() { "written" } else { "refused" });
     let shown = match fl.k {
         K::Kmh => n * 3.6,
         _ => n,
     };
-    if ok { format!("{}{}: {:.2}", tr(fl.name), mark(fl), shown) } else { tr("could not write").into() }
+    match r {
+        Ok(_) => format!("{}{}: {:.2}", tr(fl.name), mark(fl), shown),
+        Err(e) => format!("{}: {e}", tr("could not write")),
+    }
 }
 
-/// The model's handling name hash (V keeps it at 0x08); stable across runs, unlike the block address.
-fn model_key(f: Found) -> u32 {
-    read::<u32>(f.block + 8).unwrap_or(0)
+/// On unload and "Reset everything": every block written to goes back to its stock bytes, through the
+/// same checks as any write. A block that changed outside the editor is left as it is (logged).
+pub fn restore_all() {
+    let mut s = S.lock().unwrap();
+    for g in s.guards.iter_mut() {
+        let p = diff_patches(&g.expect, &g.stock, g.pair, &g.locked);
+        if p.is_empty() {
+            continue;
+        }
+        match commit(g, p, "restore") {
+            Ok(n) => log!("handling: restored {:#x} to stock ({n} writes)", g.block),
+            Err(e) => log!("handling: could not restore {:#x}: {e}", g.block),
+        }
+    }
 }
 
 fn presets_file() -> Option<std::path::PathBuf> {
@@ -482,15 +827,15 @@ fn presets_file() -> Option<std::path::PathBuf> {
 }
 
 /// Lines "model-hash hex-bytes", one per model.
-fn saved_for(f: Found) -> Option<Vec<u8>> {
-    let key = format!("{:08x}", model_key(f));
+fn saved_for(key: u32) -> Option<Vec<u8>> {
+    let key = format!("{key:08x}");
     let text = std::fs::read_to_string(presets_file()?).ok()?;
     text.lines().find_map(|l| l.split_once(' ').filter(|(k, _)| *k == key).and_then(|(_, h)| unhex(h)))
 }
 
-fn save_for(f: Found, b: &[u8]) {
+fn save_for(key: u32, b: &[u8]) {
     let Some(path) = presets_file() else { return };
-    let key = format!("{:08x}", model_key(f));
+    let key = format!("{key:08x}");
     let mut lines: Vec<String> = std::fs::read_to_string(&path).unwrap_or_default().lines().filter(|l| !l.starts_with(&key)).map(str::to_string).collect();
     lines.push(format!("{key} {}", hex(b)));
     let _ = std::fs::write(path, lines.join("\n") + "\n");
@@ -538,4 +883,142 @@ pub fn remember(g: &Game) {
 /// Every string the editor shows, for the translation table.
 pub fn names() -> impl Iterator<Item = &'static str> {
     FIELDS.iter().map(|f| f.name).chain(PAGES).chain(EXTRA_NAMES).chain(PRESETS.iter().map(|p| p.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(b: &mut [u8], o: usize, v: f32) {
+        b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    fn apply(b: &mut [u8], p: Vec<Patch>) {
+        for (o, x) in p {
+            b[o..o + x.len()].copy_from_slice(&x);
+        }
+    }
+
+    fn field(off: i64) -> &'static Field {
+        FIELDS.iter().find(|f| f.off == off).unwrap()
+    }
+
+    /// A synthetic GTA V-layout CHandlingData (every field mid-range, V-like core values) that should pass.
+    fn v_block() -> Vec<u8> {
+        let mut b = vec![0u8; SPAN];
+        for fl in FIELDS.iter().filter(|f| width(f.k) > 0) {
+            apply(&mut b, field_patches(0x64, fl, (fl.lo + fl.hi) / 2.0));
+        }
+        b[0x08..0x0c].copy_from_slice(&0xC1E9_08D2u32.to_le_bytes());
+        put(&mut b, 0x0c, 1400.0);
+        put(&mut b, 0x60, 0.32);
+        apply(&mut b, field_patches(0x64, field(0x68), 160.0 / 3.6));
+        b[0x50..0x54].copy_from_slice(&6u32.to_le_bytes());
+        put(&mut b, 0x6c, 1.0);
+        b
+    }
+
+    #[test]
+    fn synthetic_v_block_passes() {
+        let b = v_block();
+        assert_eq!(shape(0x1000, &b).map(|f| f.pair), Some(0x64));
+        let v = validate(&b, 0x64);
+        assert!(v.ok(), "{:?}", v.refuse);
+        assert!(v.locked.is_empty(), "{:?}", v.locked);
+    }
+
+    #[test]
+    fn refuses_bad_core_values() {
+        for (o, x) in [(0x0c, f32::NAN), (0x0c, 10.0), (0x0c, 1e7), (0x60, f32::INFINITY), (0x6c, 0.0), (0x6c, -1.0)] {
+            let mut b = v_block();
+            put(&mut b, o, x);
+            assert!(!validate(&b, 0x64).ok(), "+{o:#x} = {x} should refuse");
+        }
+        let mut b = v_block();
+        b[0x50..0x54].copy_from_slice(&0u32.to_le_bytes());
+        assert!(!validate(&b, 0x64).ok());
+        let mut b = v_block();
+        put(&mut b, 0x64, 50.0); // top no longer 1.2 x initial
+        assert!(!validate(&b, 0x64).ok());
+    }
+
+    #[test]
+    fn refuses_broken_inverse_slot() {
+        let mut b = v_block();
+        put(&mut b, 0x8c, 0.5); // grip max's 1/x slot
+        let v = validate(&b, 0x64);
+        assert!(!v.ok() && v.refuse.iter().any(|r| r.contains("Grip max")), "{:?}", v.refuse);
+    }
+
+    #[test]
+    fn refuses_shifted_pair_and_short_read() {
+        assert!(!validate(&v_block(), 0x68).ok());
+        assert!(!validate(&v_block()[..0x100], 0x64).ok());
+    }
+
+    #[test]
+    fn refuses_gta6_chassis_signature() {
+        // banshee's Chassis+0x08 bytes from HANDLING.md section 6: mass 1565, drag about 0.0005
+        let mut b = v_block();
+        b[0x08..0x10].copy_from_slice(&[0x00, 0xa0, 0xc3, 0x44, 0x85, 0xb1, 0x05, 0x3a]);
+        assert!(looks_like_vi_chassis(&b));
+        assert!(shape(0x1000, &b).is_none());
+        assert!(!validate(&b, 0x64).ok());
+        assert!(!looks_like_vi_chassis(&v_block()));
+    }
+
+    #[test]
+    fn locks_soft_fields_without_refusing() {
+        let mut b = v_block();
+        put(&mut b, 0x40, 1e9); // percent submerged
+        put(&mut b, 0x48, 1.5); // drive bias front/rear no longer sum to 2
+        let v = validate(&b, 0x64);
+        assert!(v.ok(), "{:?}", v.refuse);
+        assert_eq!(v.locked, vec![0x40, 0x48]);
+    }
+
+    #[test]
+    fn detects_changes_in_watched_bytes_only() {
+        let a = v_block();
+        let mut b = a.clone();
+        b[0x1f0] ^= 0xff; // not a field
+        assert_eq!(changed(&a, &b, 0x64), None);
+        b[0x0e] ^= 0x01; // mass
+        assert_eq!(changed(&a, &b, 0x64), Some(0x0c));
+    }
+
+    #[test]
+    fn plan_checks_writes() {
+        let a = v_block();
+        let after = plan(&a, 0x64, &[], &field_patches(0x64, field(0x0c), 2000.0)).unwrap();
+        assert_eq!(f32_at(&after, 0x0c), 2000.0);
+        // breaks top = 1.2 x initial
+        assert!(plan(&a, 0x64, &[], &[(0x68, 40.0f32.to_le_bytes().to_vec())]).is_err());
+        // outside any field, and the model hash
+        assert!(plan(&a, 0x64, &[], &[(0x1f0, vec![0; 4])]).is_err());
+        assert!(plan(&a, 0x64, &[], &[(0x08, vec![0; 4])]).is_err());
+        // a locked field is never written
+        assert!(plan(&a, 0x64, &[0x40], &field_patches(0x64, field(0x40), 50.0)).is_err());
+        assert!(plan(&a, 0x64, &[], &field_patches(0x64, field(0x40), 50.0)).is_ok());
+        // top speed writes both slots and stays valid
+        let after = plan(&a, 0x64, &[], &field_patches(0x64, field(0x68), 100.0 / 3.6)).unwrap();
+        assert!(validate(&after, 0x64).ok());
+        assert!((f32_at(&after, 0x64) - 1.2 * f32_at(&after, 0x68)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn diff_patches_restore_stock() {
+        let stock = v_block();
+        let mut edited = stock.clone();
+        for off in [0x0c, 0x88, 0x40, 0x68] {
+            let f = field(off);
+            apply(&mut edited, field_patches(0x64, f, f.lo));
+        }
+        assert!(changed(&stock, &edited, 0x64).is_some());
+        let p = diff_patches(&edited, &stock, 0x64, &[]);
+        let back = plan(&edited, 0x64, &[], &p).unwrap();
+        assert_eq!(changed(&stock, &back, 0x64), None);
+        assert!(diff_patches(&stock, &stock, 0x64, &[]).is_empty());
+        assert!(diff_patches(&edited, &stock, 0x64, &[0x40]).iter().all(|(o, _)| *o != 0x40));
+    }
 }
