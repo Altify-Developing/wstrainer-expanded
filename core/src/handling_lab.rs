@@ -564,7 +564,7 @@ fn cmd_verify(g: &Game, q: &str) -> String {
         Err(e) => return e,
     };
     let mut notes = Vec::new();
-    let insts = vi::instances(&vi::Live, &l.parts, &mut notes);
+    let insts = vi::instances_at(&vi::Live, Some(g.base), &l.parts, &mut notes);
     let (lines, bad) = verify(&vi::Live, &insts, &fields);
     for x in lines.iter().chain(&notes) {
         crate::log!("handling verify {:08x}: {x}", l.name);
@@ -735,7 +735,7 @@ mod tests {
         assert!(lines.contains(&"Wheels +0xb4: 0.5 -> 1.5  [fBrakeForce (High)]".to_string()), "{lines:#?}");
         assert!(lines.contains(&"Wheels +0x14c: 0 -> 35  [unmapped]".to_string()));
         assert!(lines.contains(&"Chassis +0x28: 0.1 -> 0.3  [CentreOfMassOffset.z (High)]".to_string()));
-        assert!(lines.contains(&"TyreInfo[1] +0x28: 1.7 -> 1  [traction curve min (set A) (Medium)]".to_string()));
+        assert!(lines.contains(&"TyreInfo[1] +0x28: 1.7 -> 1  [fRoadTractionSliding (traction curve min, set A) (High)]".to_string()));
         assert!(lines.contains(&"GearRatios +0x4: 2.5 -> 3  [gear[1]]".to_string()));
         assert_eq!(lines.len(), 5);
         // different entries and missing blocks are reported
@@ -753,10 +753,10 @@ mod tests {
         let (mut m, parts) = car();
         m.f(TY + 0x24, 9.0);
         let i = insts(&m, &parts);
-        let (l, bad) = verify(&m, &i, &vi::find_fields("traction curve max (set a)"));
+        let (l, bad) = verify(&m, &i, &vi::find_fields("TyreInfo+0x24"));
         assert_eq!(bad, 1);
-        assert_eq!(l[0], "TyreInfo[0]+0x24 traction curve max (set A) = 9 expect 0..5 OUT OF RANGE (Medium, not validated)");
-        assert_eq!(l[1], "TyreInfo[1]+0x24 traction curve max (set A) = 2.1 expect 0..5 OK (Medium, not validated)");
+        assert_eq!(l[0], "TyreInfo[0]+0x24 fRoadTractionPeak (traction curve max, set A) = 9 expect 0..5 OUT OF RANGE (High, not validated)");
+        assert_eq!(l[1], "TyreInfo[1]+0x24 fRoadTractionPeak (traction curve max, set A) = 2.1 expect 0..5 OK (High, not validated)");
         let (l, bad) = verify(&m, &i, &vi::find_fields("Wheels+0xb4"));
         assert_eq!((l.len(), bad), (1, 0));
         assert!(l[0].starts_with("Wheels+0xb4 fBrakeForce = 0.5 expect 0..10 OK (High"));
@@ -781,7 +781,7 @@ mod tests {
         // nothing validated: everything is skipped, nothing written
         let p = plan(&m, &i, grip, |_| None, vi::is_validated);
         assert!(p.writes.is_empty());
-        assert!(p.skipped.iter().any(|s| s.starts_with("TyreInfo[0] +0x24 traction curve max (set A): 2 -> 2.") && s.ends_with("(Medium, not validated)")), "{:#?}", p.skipped);
+        assert!(p.skipped.iter().any(|s| s.starts_with("TyreInfo[0] +0x24 fRoadTractionPeak (traction curve max, set A): 2 -> 2.") && s.ends_with("(High, not validated)")), "{:#?}", p.skipped);
         // brake force validated: only it is written, from stock, clamped
         let only = |part: &str, off: u64| part == "Wheels" && off == 0xb4;
         let p = plan(&m, &i, grip, |_| None, only);
