@@ -13,7 +13,7 @@ use crate::log;
 use crate::mem::read;
 use crate::scriptthread::{self as st, native};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 const SET_ENTITY_ROTATION: u64 = 0x0121_BBE1_6337_CEB2;
 const FREEZE_ENTITY_POSITION: u64 = 0x294E_68AB_8261_0485;
@@ -152,6 +152,8 @@ static STATE: Mutex<State> = Mutex::new(State { items: Vec::new(), sel: 0, prev:
 static GROUP_MOVE: AtomicBool = AtomicBool::new(false);
 /// (target, bone) picks of the Attach to / Bone rows.
 static ATT_PICK: Mutex<(usize, usize)> = Mutex::new((0, 0));
+/// Game base of the last attach, for letting go of items on the player at unload (release_all has no Game).
+static ATTACH_BASE: AtomicU64 = AtomicU64::new(0);
 static MOVING: AtomicBool = AtomicBool::new(false);
 static CAPTURING: AtomicBool = AtomicBool::new(false);
 static STEP_AT: AtomicUsize = AtomicUsize::new(1);
@@ -590,9 +592,30 @@ pub fn clear(g: &Game) -> String {
 /// On unload: hands everything back to the game.
 pub fn release_all() {
     let items = std::mem::take(&mut STATE.lock().unwrap().items);
+    // Items hung on the player would stay stuck to you after unload: let them go first (the
+    // script thread is still open here, lib.rs ws_stop).
+    let base = ATTACH_BASE.load(Ordering::Relaxed);
+    let mine: Vec<(u64, bool)> = on_player(&items).into_iter().filter(|e| ent_ok(e.0)).collect();
+    if base != 0 && !mine.is_empty() {
+        let n = mine.len();
+        st::call(move || {
+            for (e, collision) in mine {
+                let h = st::handle_of(base, e);
+                if h[0] != 0 {
+                    native(DETACH_ENTITY, &[h[0], h[1], 1, u64::from(collision)]);
+                }
+            }
+        });
+        log!("director: unload: {n} items attached to you let go");
+    }
     for it in items.iter().filter(|i| i.kind == Kind::Prop) {
         crate::spawn::release(it.ent);
     }
+}
+
+/// (entity, collision) of the items attached to the player.
+fn on_player(items: &[Item]) -> Vec<(u64, bool)> {
+    items.iter().filter(|i| i.att.as_ref().is_some_and(|a| a.parent == Parent::Me)).map(|i| (i.ent, i.collision)).collect()
 }
 
 // ---------------------------------------------------------------- attach
@@ -694,6 +717,7 @@ fn attach_ent(g: &Game, child: u64, a: Attach) -> Result<Attach, String> {
     if !r.1 {
         log!("director: attach {} (bone index {}): IS_ENTITY_ATTACHED says no", kid.name, r.0);
     }
+    ATTACH_BASE.store(g.base, Ordering::Relaxed);
     update(child, |i| i.att = Some(a.clone()));
     Ok(a)
 }
@@ -1262,11 +1286,15 @@ fn import_recs(im: &director_xml::Import, resolve: &mut Resolver) -> (Vec<Rec>, 
         };
         match parent {
             Some(parent) if parent != Some(child) => {
+                // A BoneIndex with no <BoneName> comes from a GTA V Menyoo file: V skeleton
+                // indices mean nothing on VI skeletons (and may be out of range for the
+                // attach command), so such items hang at the root. Our own exports carry BoneName.
                 let bone = if !a.bone.is_empty() {
                     a.bone.clone()
-                } else if a.bone_index > 0 {
-                    format!("={}", a.bone_index)
                 } else {
+                    if a.bone_index > 0 {
+                        log!("director: import #{}: bone index {} (no BoneName) is not a GTA VI bone, attached at the root", k + 1, a.bone_index);
+                    }
                     String::new()
                 };
                 atts.push(AttRec { child, parent, bone, off: a.off, rot: a.rot });
@@ -1818,12 +1846,32 @@ mod tests {
         assert_eq!(atts, [
             AttRec { child: 2, parent: Some(1), bone: String::new(), off: [0.0, 0.0, 0.8], rot: [0.0; 3] },
             AttRec { child: 4, parent: None, bone: "SKEL_Head".into(), off: [0.0; 3], rot: [0.0; 3] },
-            AttRec { child: 5, parent: Some(2), bone: "=2".into(), off: [0.0; 3], rot: [0.0; 3] },
+            // BoneIndex 2 with no BoneName: a V index, so the root
+            AttRec { child: 5, parent: Some(2), bone: String::new(), off: [0.0; 3], rot: [0.0; 3] },
         ]);
         // what import hands to the scene file format reads back the same
         let (r2, a2, bad) = parse_scene(&format_scene(&recs, &atts));
         assert_eq!((r2.len(), a2, bad), (5, atts.clone(), 0));
         assert!(atts.iter().all(|a| parse_bone(&a.bone).is_some()));
+    }
+
+    #[test]
+    fn unload_lets_go_of_items_on_the_player() {
+        let item = |ent: u64, collision: bool, parent: Option<Parent>| Item {
+            kind: Kind::Prop,
+            name: String::new(),
+            hash: 0,
+            ent,
+            variant: 0,
+            rot: [0.0; 3],
+            frozen: false,
+            collision,
+            task: String::new(),
+            att: parent.map(|parent| Attach { parent, bone: String::new(), off: [0.0; 3], rot: [0.0; 3] }),
+            marked: false,
+        };
+        let items = [item(1, true, None), item(2, false, Some(Parent::Me)), item(3, true, Some(Parent::Ent(1))), item(4, true, Some(Parent::Me))];
+        assert_eq!(on_player(&items), [(2, false), (4, true)]);
     }
 
     #[test]
