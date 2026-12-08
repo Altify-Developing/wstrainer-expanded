@@ -558,7 +558,7 @@ fn add_detail(g: &Game, e: u64, ped: [u64; 2]) {
     }
 }
 
-pub static LOWER_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub static LOWER_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static JOBS: Mutex<Vec<([u64; 2], u32, Donors)>> = Mutex::new(Vec::new());
 static WORKER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
