@@ -240,7 +240,7 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 48] = [
+const SECTIONS: [(&str, &str, &[usize]); 49] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, SUB + 46, SUB + 47]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::weaponmods::TINT, crate::weaponmods::LIGHT]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID]),
@@ -294,6 +294,8 @@ const SECTIONS: [(&str, &str, &[usize]); 48] = [
     ("Landmarks", "City areas, beaches, airport, raceway, strip club, safehouses: go there, or save where you stand", &crate::teleports::IDS),
     ("Walk style", "How you and a selected person walk: stroll, brisk, hurried, walk only, drunk, injured", &crate::walk::IDS),
     ("Cheats", "The game's cheat list: invincibility, weapons, wanted level, weather, time, drunk, parachute, vehicle spawns", &crate::cheats::IDS),
+    // actions.rs category 9: section 48, listed in Actions
+    (crate::actions::CATEGORIES[9], "You and 1 to 3 nearest people with game animations: beach, picnic, photo, dancing, cheering, toasts, workouts", &ACT_9),
 ];
 
 // Director (director.rs): the catalogs, then its own rows.
@@ -308,7 +310,7 @@ const DIRECTOR: [usize; 25] = {
 };
 
 // Actions (actions.rs): People > Actions, its categories are sections 28..=36.
-const ACT_ROOT: [usize; 14] = [crate::actions::TARGET, crate::actions::STOP, SUB + 39, SUB + 40, SUB + 41, SUB + 28, SUB + 29, SUB + 30, SUB + 31, SUB + 32, SUB + 33, SUB + 34, SUB + 35, SUB + 36];
+const ACT_ROOT: [usize; 15] = [crate::actions::TARGET, crate::actions::STOP, SUB + 48, SUB + 39, SUB + 40, SUB + 41, SUB + 28, SUB + 29, SUB + 30, SUB + 31, SUB + 32, SUB + 33, SUB + 34, SUB + 35, SUB + 36];
 const ACT_0: [usize; crate::actions::count(0)] = crate::actions::ids(0);
 const ACT_1: [usize; crate::actions::count(1)] = crate::actions::ids(1);
 const ACT_2: [usize; crate::actions::count(2)] = crate::actions::ids(2);
@@ -318,6 +320,7 @@ const ACT_5: [usize; crate::actions::count(5)] = crate::actions::ids(5);
 const ACT_6: [usize; crate::actions::count(6)] = crate::actions::ids(6);
 const ACT_7: [usize; crate::actions::count(7)] = crate::actions::ids(7);
 const ACT_8: [usize; crate::actions::count(8)] = crate::actions::ids(8);
+const ACT_9: [usize; crate::actions::count(9)] = crate::actions::ids(9);
 
 const BODY_SIZES: [usize; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 4 - 2 * crate::bodyscale::HIDDEN.len()] = {
     let n = crate::bodyscale::PARTS.len();

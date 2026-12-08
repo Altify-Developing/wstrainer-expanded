@@ -23,6 +23,8 @@ const TASK_SKY_DIVE: u64 = 0x1AC9_4F5F_9FE8_C930;
 const TASK_COWER: u64 = 0x716F_71EA_C14E_0161;
 const TASK_HANDS_UP: u64 = 0x8658_06EF_0D15_4CE6;
 const SET_PED_KEEP_TASK: u64 = 0xF043_FD10_68E2_C789;
+const GET_ENTITY_HEADING: u64 = 0x91D0_AAF8_3DCF_226A;
+const SET_ENTITY_HEADING: u64 = 0xBA3B_9AE4_30D4_63F9;
 const SET_BLOCKING_OF_NON_TEMPORARY_EVENTS: u64 = 0x9268_240B_6075_56B2;
 const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
 const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;
@@ -63,6 +65,8 @@ enum Kind {
     Scene(usize),
     /// Cycles who plays scenes.
     SceneCast,
+    /// A group activity of GROUPS: you and the nearest people, placed around you.
+    Group(usize),
 }
 use Kind::*;
 
@@ -73,7 +77,7 @@ const fn a(dict: &str, clip: &str, flags: u64) -> Kind {
     Anim(joaat(dict), joaat(clip), flags)
 }
 
-pub const CATEGORIES: [&str; 9] = [
+pub const CATEGORIES: [&str; 10] = [
     "Idle & smoking",
     "Gestures & emotes",
     "Dances",
@@ -83,6 +87,7 @@ pub const CATEGORIES: [&str; 9] = [
     "Sports & swimming",
     "Jumps & dives",
     "Others",
+    "Group activities (game)",
 ];
 
 /// (devcmd name, label, category, what it plays)
@@ -284,6 +289,108 @@ const LIST: &[(&str, &str, usize, Kind)] = &[
     // without a chair it never begins, so the ped stays standing. These need no surface or prop.
     ("lie_up", "Lie face up (sunbathe on the ground)", 5, a("ambient@scenarios@lying@ground@sunbathe@faceup@female_a@average@base", "base", LOOP)),
     ("lie_down", "Lie face down (sunbathe on the ground)", 5, a("ambient@scenarios@lying@ground@sunbathe@facedown@female_a@average@base", "base", LOOP)),
+    // More solo scenarios. Every name below hashes to a member of the 1.0.2.1 scenario enum
+    // (checked by joaat against its 1557 hashes; see MOVES.md, "Group activities (game)").
+    ("cheer_smoke", "Cheer with a cigarette", 1, s("stand_cheer_smoke")),
+    ("photograph", "Kneel and take a photo", 1, s("kneel_photograph")),
+    ("phone_kneel", "Kneel, phone camera", 1, s("kneel_cellphone_camera")),
+    ("dance_latin_med", "Latin (medium)", 2, s("stand_dance_latin_med")),
+    ("dance_techno_med", "Techno (medium)", 2, s("stand_dance_techno_med")),
+    ("dance_techno_high", "Techno (high)", 2, s("stand_dance_techno_high")),
+    ("tablet", "Use a tablet", 0, s("stand_tablet")),
+    ("read_magazine", "Read a magazine", 0, s("stand_read_magazine")),
+    ("binoculars", "Binoculars", 0, s("stand_binoculars")),
+    ("browse_arms", "Browse, arms crossed", 0, s("stand_browse_armscrossed")),
+    ("sit_ground", "Sit on the ground", 5, s("sit_ground")),
+    ("sit_ground_bored", "Sit on the ground, bored", 5, s("sit_ground_bored")),
+    ("sit_ground_read", "Sit on the ground, read a book", 5, s("sit_ground_read_book")),
+    ("sit_ground_smoke", "Sit on the ground, smoke", 5, s("sit_ground_smoke")),
+    ("lie_back", "Lie on the back", 5, s("lying_ground_onback")),
+    ("lie_back_phone", "Lie on the back, phone", 5, s("lying_ground_onback_cellphone")),
+    ("lie_back_read", "Lie on the back, read", 5, s("lying_ground_onback_read")),
+    ("lie_front_laptop", "Lie on the front, laptop", 5, s("lying_ground_facedown_laptop")),
+    ("fishing", "Fishing (standing)", 6, s("stand_fishing")),
+    ("basketball", "Hold a basketball", 6, s("stand_basketball_hold")),
+    ("rail_stretch", "Stretch on a railing", 6, s("lean_railing_stretch")),
+    // Group activities (category 9): rows of GROUPS below.
+    ("grp_beach_chat", "Beach chat: sitting in a circle", 9, Group(0)),
+    ("grp_picnic", "Picnic: four sitting around", 9, Group(1)),
+    ("grp_card_circle", "Card circle: four sitting close (no card prop)", 9, Group(2)),
+    ("grp_beach_read", "Beach: lie back and read together", 9, Group(3)),
+    ("grp_beach_tan", "Beach: sunbathe on the ground, row of four", 9, Group(4)),
+    ("grp_group_photo", "Group photo: you kneel and shoot, three pose", 9, Group(5)),
+    ("grp_phone_crowd", "Film a dancer: you dance, three film", 9, Group(6)),
+    ("grp_dance_circle", "Dance circle: hip hop", 9, Group(7)),
+    ("grp_latin_pair", "Latin dance pair", 9, Group(8)),
+    ("grp_techno_crew", "Techno crew", 9, Group(9)),
+    ("grp_party_mix", "Party: mixed dancers", 9, Group(10)),
+    ("grp_cheer_line", "Cheer squad line", 9, Group(11)),
+    ("grp_sports_fans", "Sports fans: cheer, drink, smoke", 9, Group(12)),
+    ("grp_toast", "Toast: circle cheering with drinks", 9, Group(13)),
+    ("grp_high_five", "Cheer face to face (cheer gesture clip)", 9, Group(14)),
+    ("grp_bar_chat", "Standing chat with drinks", 9, Group(15)),
+    ("grp_street_crew", "Street crew hanging out", 9, Group(16)),
+    ("grp_pushups", "Workout pair: push-ups side by side", 9, Group(17)),
+    ("grp_situps", "Workout pair: sit-ups facing", 9, Group(18)),
+    ("grp_circuit", "Workout circuit: push-ups, sit-ups, squats, plank", 9, Group(19)),
+    ("grp_stretch_pair", "Stretching pair facing", 9, Group(20)),
+    ("grp_yoga_class", "Yoga class: instructor and three", 9, Group(21)),
+    ("grp_meditation", "Meditation circle", 9, Group(22)),
+    ("grp_fishing", "Fishing buddies", 9, Group(23)),
+    ("grp_birdwatch", "Bird watching pair", 9, Group(24)),
+    ("grp_queue", "Waiting in line", 9, Group(25)),
+];
+
+/// One group role: [right m, forward m, up m, heading offset deg] from you (role 0, always at
+/// [0; 4]), and what that person plays.
+type Role = ([f32; 4], Kind);
+const O: [f32; 4] = [0.0; 4];
+/// Four around a point `r` metres in front of you, all facing it.
+const fn ring(r: f32) -> [[f32; 4]; 4] {
+    [O, [r, r, 0.0, 90.0], [0.0, 2.0 * r, 0.0, 180.0], [-r, r, 0.0, -90.0]]
+}
+const R09: [[f32; 4]; 4] = ring(0.9);
+const R07: [[f32; 4]; 4] = ring(0.7);
+const R12: [[f32; 4]; 4] = ring(1.2);
+/// Facing you, `d` metres ahead.
+const fn face(d: f32) -> [f32; 4] {
+    [0.0, d, 0.0, 180.0]
+}
+/// Side by side, `x` metres to your right, same heading.
+const fn side(x: f32) -> [f32; 4] {
+    [x, 0.0, 0.0, 0.0]
+}
+const CHEER_CLIP: Kind = a("gameplay@gestures@amb@male@neutral@standing", "mnu_pos_cheer_fronthigh_lr_001", LOOP);
+
+/// Group activities for 2..=4 people, built only from the game's own scenarios and clips (no new
+/// animation). (devcmd name, roles). Labels are the LIST rows that point here.
+const GROUPS: [(&str, &[Role]); 26] = [
+    ("beach_chat", &[(O, s("sit_ground")), (R09[1], s("sit_ground_drink")), (R09[2], s("sit_ground_cellphone"))]),
+    ("picnic", &[(O, s("sit_ground_drink")), (R09[1], s("sit_ground")), (R09[2], s("sit_ground_drink")), (R09[3], s("sit_ground_read_book"))]),
+    ("card_circle", &[(O, s("sit_ground_bored")), (R07[1], s("sit_ground")), (R07[2], s("sit_ground_bored")), (R07[3], s("sit_ground"))]),
+    ("beach_read", &[(O, s("lying_ground_onback_read")), (side(1.0), s("lying_ground_onback_cellphone")), (side(2.0), s("lying_ground_onleft_read"))]),
+    ("beach_tan", &[(O, s("lying_ground_sunbathe_faceup")), (side(0.9), s("lying_ground_sunbathe_facedown")), (side(1.8), s("lying_ground_sunbathe_faceup")), (side(2.7), s("lying_ground_sunbathe_facedown"))]),
+    ("group_photo", &[(O, s("kneel_photograph")), ([-0.8, 3.0, 0.0, 180.0], s("stand_armscrossed")), (face(3.0), s("stand_cheer")), ([0.8, 3.0, 0.0, 180.0], s("stand_generic"))]),
+    ("phone_crowd", &[(O, s("stand_dance_hiphop_med")), ([-1.2, 2.2, 0.0, 165.0], s("stand_cellphone_camera")), (face(2.4), s("stand_cellphone_camera")), ([1.2, 2.2, 0.0, -165.0], s("stand_cellphone_camera"))]),
+    ("dance_circle", &[(O, s("stand_dance_hiphop_med")), (R12[1], s("stand_dance_hiphop_low")), (R12[2], s("stand_dance_hiphop_high")), (R12[3], s("stand_dance_hiphop_med"))]),
+    ("latin_pair", &[(O, s("stand_dance_latin_med")), (face(1.0), s("stand_dance_latin_low"))]),
+    ("techno_crew", &[(O, s("stand_dance_techno_med")), (R12[1], s("stand_dance_techno_low")), (R12[2], s("stand_dance_techno_high")), (R12[3], s("stand_dance_techno_med"))]),
+    ("party_mix", &[(O, s("stand_dance_hiphop_high")), (R12[1], s("stand_dance_latin_high")), (R12[2], s("stand_dance_techno_high")), (R12[3], s("stand_dance_drunk_med"))]),
+    ("cheer_line", &[(O, s("stand_cheer")), (side(0.8), s("stand_cheer")), (side(1.6), s("stand_cheer")), (side(2.4), s("stand_cheer"))]),
+    ("sports_fans", &[(O, s("stand_cheer")), (side(0.8), s("stand_cheer_drink")), (side(1.6), s("stand_cheer_smoke"))]),
+    ("toast", &[(O, s("stand_cheer_drink")), (R07[1], s("stand_cheer_drink")), (R07[2], s("stand_cheer_drink")), (R07[3], s("stand_cheer_drink"))]),
+    ("high_five", &[(O, CHEER_CLIP), (face(0.9), CHEER_CLIP)]),
+    ("bar_chat", &[(O, s("stand_drink")), (R07[1], s("stand_drink_gangvibe")), (R07[2], s("stand_smoke"))]),
+    ("street_crew", &[(O, s("stand_generic_gangvibe")), (R09[1], s("stand_armscrossed_gangvibe")), (R09[2], s("stand_smoke_gangvibe")), (R09[3], s("stand_cellphone_gangvibe"))]),
+    ("pushups", &[(O, s("kneel_pushups_ground")), (side(1.2), s("kneel_pushups_ground"))]),
+    ("situps", &[(O, s("lying_ground_situps")), (face(2.2), s("lying_ground_situps"))]),
+    ("circuit", &[(O, s("kneel_pushups_ground")), (side(1.5), s("lying_ground_situps")), (side(3.0), s("stand_squats")), (side(4.5), s("lying_plank"))]),
+    ("stretch_pair", &[(O, s("stand_stretch")), (face(1.5), s("stand_stretch_arms"))]),
+    ("yoga_class", &[(O, s("stand_stretch")), ([-1.4, 2.0, 0.0, 180.0], s("sit_ground_yoga")), (face(2.0), s("sit_ground_yoga")), ([1.4, 2.0, 0.0, 180.0], s("sit_ground_yoga"))]),
+    ("meditation", &[(O, s("sit_ground_meditate")), (R09[1], s("sit_ground_meditate")), (R09[2], s("sit_ground_meditate")), (R09[3], s("sit_ground_meditate"))]),
+    ("fishing", &[(O, s("stand_fishing")), (side(1.5), s("stand_fishing"))]),
+    ("birdwatch", &[(O, s("stand_binoculars")), (side(0.8), s("stand_binoculars"))]),
+    ("queue", &[(O, s("stand_wait")), ([0.0, -0.9, 0.0, 0.0], s("stand_cellphone")), ([0.0, -1.8, 0.0, 0.0], s("stand_armscrossed")), ([0.0, -2.7, 0.0, 0.0], s("stand_wait"))]),
 ];
 
 #[cfg(test)]
@@ -294,6 +401,38 @@ mod tests {
     fn names_are_unique() {
         for (i, x) in LIST.iter().enumerate() {
             assert!(LIST[i + 1..].iter().all(|y| y.0 != x.0), "duplicate action {}", x.0);
+        }
+    }
+
+    #[test]
+    fn groups_are_well_formed() {
+        assert!(GROUPS.len() >= 20);
+        for (i, (n, roles)) in GROUPS.iter().enumerate() {
+            assert!(GROUPS[i + 1..].iter().all(|y| y.0 != *n), "duplicate group {n}");
+            assert!((2..=4).contains(&roles.len()), "{n}: {} roles", roles.len());
+            assert_eq!(roles[0].0, O, "{n}: role 0 is you, at the anchor");
+            for (o, k) in roles.iter() {
+                assert!(o.iter().all(|x| x.is_finite()) && o[..3].iter().all(|x| x.abs() <= 6.0), "{n}: offset {o:?}");
+                assert!(matches!(k, Scenario(_) | Anim(..)), "{n}: roles play scenarios or clips only");
+            }
+            // exactly one menu row points at each group, in the group category
+            let rows: Vec<_> = LIST.iter().filter(|e| matches!(e.3, Group(g) if g == i)).collect();
+            assert_eq!(rows.len(), 1, "{n}: menu rows");
+            assert_eq!(rows[0].2, 9);
+        }
+        assert!(LIST.iter().all(|e| !matches!(e.3, Group(g) if g >= GROUPS.len())));
+    }
+
+    #[test]
+    fn ring_faces_the_centre() {
+        // the person at a ring offset, turned by its heading, looks at the ring centre
+        let c = (0.0f32, 0.9f32);
+        for o in &R09[1..] {
+            let h = o[3].to_radians();
+            let look = (-h.sin(), h.cos());
+            let to = (c.0 - o[0], c.1 - o[1]);
+            let n = to.0.hypot(to.1);
+            assert!((look.0 * to.0 / n + look.1 * to.1 / n - 1.0).abs() < 1e-4, "{o:?}");
         }
     }
 
@@ -358,6 +497,7 @@ pub fn help(id: usize) -> &'static str {
         TARGET => "Enter / Left / Right: you, or up to 10 people within 15 m",
         i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SceneCast) => "Enter: you + nearest, nearest people, or the two nearest",
         i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Scene(_)) => "Plays the game's own multi-person scene; Stop actions ends it",
+        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Group(_)) => "You and the 1 to 3 nearest people, placed around you, each playing a game animation; Stop actions ends it",
         _ => "Plays this game animation; loops or holds where it can",
     }
 }
@@ -376,6 +516,7 @@ pub fn activate(g: &Game, id: usize) -> String {
                 format!("Scenes played by: {}", c.label())
             }
             Scene(k) => crate::scene::play(g, k, *crate::scene::CAST.lock().unwrap()),
+            Group(k) => play_group(g, k),
             _ => play(g, i - FIRST, ALL.load(Ordering::Relaxed)),
         },
         _ => String::new(),
@@ -391,6 +532,7 @@ pub fn run_by_name(g: &Game, name: &str, all: bool) -> String {
             Some(i) => match LIST[i].3 {
                 Scene(k) => crate::scene::play(g, k, *crate::scene::CAST.lock().unwrap()),
                 SceneCast => String::new(),
+                Group(k) => play_group(g, k),
                 _ => play(g, i, all),
             },
             None => format!("no action {n} (act list)"),
@@ -467,13 +609,14 @@ fn play(g: &Game, i: usize, all: bool) -> String {
 
 /// Devcmd names of the actions that play on one person (scenes excluded).
 pub fn names() -> Vec<&'static str> {
-    LIST.iter().filter(|e| !matches!(e.3, Scene(_) | SceneCast)).map(|e| e.0).collect()
+    LIST.iter().filter(|e| !matches!(e.3, Scene(_) | SceneCast | Group(_))).map(|e| e.0).collect()
 }
 
 /// Director: plays action `name` on one ped (entity address), not on you.
 pub fn run_on(g: &Game, name: &str, ped: u64) -> String {
     match LIST.iter().position(|e| e.0 == name) {
         Some(i) if matches!(LIST[i].3, Scene(_) | SceneCast) => format!("{name} is a scene: use dir scene"),
+        Some(i) if matches!(LIST[i].3, Group(_)) => format!("{name} is a group activity: play it with act {name}"),
         Some(i) => play_list(g, i, vec![ped], true),
         None => format!("no action {name} (act list)"),
     }
@@ -535,7 +678,7 @@ fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool) -> String {
                 SkyDive => c(TASK_SKY_DIVE, &[1]),
                 Cower => c(TASK_COWER, &[0xffff_ffff, me[0], me[1], 0]),
                 HandsUp => c(TASK_HANDS_UP, &[0xffff_ffff, 0, 0, 0xffff_ffff, 0]),
-                Scene(_) | SceneCast => {}
+                Scene(_) | SceneCast | Group(_) => {}
             }
             if p != me {
                 c(SET_PED_KEEP_TASK, &[1]);
@@ -552,6 +695,94 @@ fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool) -> String {
         }
         None => "the script thread did not answer".into(),
     }
+}
+
+/// Plays group activity `gi` of GROUPS: you are role 0 and stay where you are; the nearest
+/// people take the other roles, moved to their offset and turned to their heading relative to you.
+fn play_group(g: &Game, gi: usize) -> String {
+    let Some(&(_, roles)) = GROUPS.get(gi) else { return "no such group".into() };
+    let label = LIST.iter().find(|e| matches!(e.3, Group(k) if k == gi)).map_or("group", |e| e.1);
+    for (_, k) in roles {
+        if let Anim(d, _, _) = *k
+            && !load_dict(d)
+        {
+            return format!("{label}: the animation did not load");
+        }
+    }
+    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    let Some(p0) = crate::game::world_position(me) else { return "no position".into() };
+    let mut peds = vec![me];
+    peds.extend(group_candidates(g, me, p0).into_iter().take(roles.len() - 1));
+    let h0 = st::entity_cmd(g.base, me, GET_ENTITY_HEADING, &[]).map(|r| f32::from_bits(r[0] as u32)).filter(|h| h.is_finite()).unwrap_or(0.0);
+    let (sh, ch) = h0.to_radians().sin_cos();
+    for (r, &ped) in peds.iter().enumerate().skip(1) {
+        let o = roles[r].0;
+        let at = [p0[0] + o[0] * ch - o[1] * sh, p0[1] + o[0] * sh + o[1] * ch, p0[2] + o[2]];
+        if at.iter().all(|x| x.is_finite()) {
+            crate::spawn::teleport(g, ped, at);
+        }
+        st::entity_cmd(g.base, ped, SET_ENTITY_HEADING, &[f(h0 + o[3])]);
+    }
+    let base = g.base;
+    let kinds: Vec<Kind> = roles.iter().map(|r| r.1).collect();
+    let done = st::call(move || {
+        let me_h = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;
+        let mut out = Vec::new();
+        for (r, ped) in peds.into_iter().enumerate() {
+            let p = st::handle_of(base, ped);
+            let c = |id: u64, rest: &[u64]| {
+                native(id, &[&p[..], rest].concat());
+            };
+            if p != me_h {
+                c(SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &[1]);
+            }
+            c(CLEAR_PED_TASKS, &[1, 0]);
+            match kinds[r] {
+                Scenario(h) => c(TASK_START_SCENARIO_IN_PLACE_HASH, &[u64::from(h), 0, 1, 0, f(-1.0), 0]),
+                Anim(d, k, fl) => {
+                    let prm = anim_params(d, k, fl);
+                    c(PLAY_ENTITY_SCRIPTED_ANIM, &[prm.as_ptr() as u64]);
+                }
+                _ => {}
+            }
+            if p != me_h {
+                c(SET_PED_KEEP_TASK, &[1]);
+            }
+            out.push(p);
+        }
+        Some(out)
+    })
+    .flatten();
+    match done {
+        Some(h) => {
+            let n = h.len();
+            *LAST.lock().unwrap() = h;
+            if n < 2 { format!("{label}: nobody near to join") } else { format!("{label}: {n} people") }
+        }
+        None => "the script thread did not answer".into(),
+    }
+}
+
+/// Living humans near you (entity pointers), nearest first.
+fn group_candidates(g: &Game, me: u64, p: [f32; 3]) -> Vec<u64> {
+    let base = g.base;
+    let mut near: Vec<(f32, u64)> = crate::people::peds_near(g, me, p, RADIUS)
+        .into_iter()
+        .filter(|&e| e != me)
+        .filter_map(|e| crate::game::world_position(e).map(|q| ((q[0] - p[0]).hypot(q[1] - p[1]), e)))
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let near: Vec<u64> = near.into_iter().take(MAX_PEOPLE).map(|x| x.1).collect();
+    st::call(move || {
+        near.into_iter()
+            .filter(|&e| {
+                let h = st::handle_of(base, e);
+                let yes = |id: u64, rest: &[u64]| native(id, &[&h[..], rest].concat()).is_some_and(|r| r[0] & 0xff != 0);
+                h[0] != 0 && yes(DOES_ENTITY_EXIST, &[]) && !yes(IS_PED_DEAD_OR_DYING, &[1]) && yes(IS_PED_HUMAN, &[])
+            })
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default()
 }
 
 fn stop(_g: &Game) -> String {
