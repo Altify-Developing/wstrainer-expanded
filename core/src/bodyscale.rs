@@ -2337,6 +2337,30 @@ mod tests {
     }
 
     #[test]
+    fn every_ambient_xxl_is_heavy_and_heavy_builds_are_reviewed() {
+        // newpeds5: every a_*_xxl_* model is in HEAVY_MODELS. The "heavy" build is not (their
+        // gauge already reads high, e.g. touristglam 1.34); the four of them are listed here so a
+        // new xxl / heavy model in the data fails this test and gets a decision.
+        let Ok(t) = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lists-extract/out/ped-models.tsv")) else { return };
+        const HEAVY_BUILD: [u32; 4] = [0x5110_428c, 0x7a13_f53f, 0xd55e_5d8c, 0x52b8_f360];
+        let mut xxl = 0;
+        for l in t.lines().filter(|l| !l.starts_with('#')) {
+            let w: Vec<&str> = l.split('\t').collect();
+            let (Some(j), Some(n)) = (w.get(1).and_then(|j| u32::from_str_radix(j, 16).ok()), w.get(2)) else { continue };
+            if !n.starts_with("a_") {
+                continue;
+            }
+            if n.contains("_xxl_") {
+                xxl += 1;
+                assert!(HEAVY_MODELS.contains(&j), "{n}");
+            } else if n.contains("_heavy_") {
+                assert!(HEAVY_BUILD.contains(&j) && !HEAVY_MODELS.contains(&j), "{n}");
+            }
+        }
+        assert_eq!(xxl, HEAVY_MODELS.len());
+    }
+
+    #[test]
     fn top_damp_fades_with_size() {
         // vicki-like gauge 1.17
         let full = 1.0 - CHEST_TOP_DAMP * 0.85;

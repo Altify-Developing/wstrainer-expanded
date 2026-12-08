@@ -974,6 +974,32 @@ mod tests {
     }
 
     #[test]
+    fn donor_models_are_nudists() {
+        // newpeds5: every donor is a nudist model of ped-models.tsv (or the one unnamed female
+        // donor 701b45ece9eef895). Female-upper donors are a_f_ models; the male table holds one
+        // female model (a_f_y_aa_nudist, tone a15ae0a2) next to two male ones, flagged for live.
+        let Ok(t) = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lists-extract/out/ped-models.tsv")) else { return };
+        let name = |k: u64| t.lines().find(|l| u64::from_str_radix(l.split('\t').next().unwrap_or(""), 16) == Ok(k)).and_then(|l| l.split('\t').nth(2)).unwrap_or("").to_string();
+        for (mesh, _, donors) in super::LOWER {
+            for &(_, keys) in donors {
+                for &k in keys {
+                    let n = name(k);
+                    if k == 0x701b_45ec_e9ee_f895 {
+                        assert_eq!(n, "?");
+                        continue;
+                    }
+                    assert!(n.contains("_nudist"), "{k:016x} {n}");
+                    if mesh == super::FEMALE_UPPER || k == 0x0c33_6006_df26_28f4 {
+                        assert!(n.starts_with("a_f_"), "{n}");
+                    } else {
+                        assert!(n.starts_with("a_m_"), "{n}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cloth_rule() {
         assert!(super::is_cloth(0, 0x9311_440f));
         assert!(super::is_cloth(0xbcd9_9747, 0x9311_440f));
