@@ -593,14 +593,16 @@ fn mark(fl: &Field) -> &'static str {
     if fl.ok { "" } else { " ?" }
 }
 
+const STATUS: [&str; 5] = ["handling: get in a car", "handling: not detected, read-only", "handling: detected but refused, read-only", "handling: stopped (block changed), read-only", "handling: detected, editable"];
+
 fn status_text(st: &Status) -> &'static str {
-    match st {
-        Status::NoCar => "handling: get in a car",
-        Status::NotDetected => "handling: not detected, read-only",
-        Status::Refused(_) => "handling: detected but refused, read-only",
-        Status::Stopped(_) => "handling: stopped (block changed), read-only",
-        Status::Ready => "handling: detected, editable",
-    }
+    STATUS[match st {
+        Status::NoCar => 0,
+        Status::NotDetected => 1,
+        Status::Refused(_) => 2,
+        Status::Stopped(_) => 3,
+        Status::Ready => 4,
+    }]
 }
 
 fn read_only_reason(st: &Status) -> String {
@@ -918,7 +920,7 @@ pub fn remember(g: &Game) {
 
 /// Every string the editor shows, for the translation table.
 pub fn names() -> impl Iterator<Item = &'static str> {
-    FIELDS.iter().map(|f| f.name).chain(PAGES).chain(EXTRA_NAMES).chain(PRESETS.iter().map(|p| p.0))
+    FIELDS.iter().map(|f| f.name).chain(PAGES).chain(EXTRA_NAMES).chain(PRESETS.iter().map(|p| p.0)).chain(STATUS)
 }
 
 #[cfg(test)]
