@@ -5,6 +5,7 @@
 //! start themselves (its hash is a constant passed to TASK_START_SCENARIO_IN_PLACE_HASH, _AT_POSITION
 //! or CREATE_SCENARIO_POINT_HASH), named by joaat of the name that hashes to it. Every
 //! animation is a dictionary and clip pair a script plays with PLAY_ENTITY_SCRIPTED_ANIM.
+//! Scene entries play anim scenes (strip club dances, robots) through scene.rs.
 
 use crate::locate::Game;
 use crate::scriptthread::{self as st, PLAYER_PED_ID, native};
@@ -58,6 +59,10 @@ enum Kind {
     SkyDive,
     Cower,
     HandsUp,
+    /// An anim scene of crate::scene::LIST, cast by crate::scene::CAST.
+    Scene(usize),
+    /// Cycles who plays scenes.
+    SceneCast,
 }
 use Kind::*;
 
@@ -212,6 +217,20 @@ const LIST: &[(&str, &str, usize, Kind)] = &[
     ("teeter", "Teeter on an edge", 8, s("teeter")),
     ("inspect_item", "Use an item", 8, s("dps_stand_itemuse")),
     ("smoke_ufo", "Smoking (UFO event)", 8, Anim(joaat("scripted@interactive_events@ie_ufos@ig1_smoking"), 0x76B2_477F, LOOP)),
+    // Scenes (anim scenes, see scene.rs): club dances in "Club & sexy dances", robots in "Others".
+    ("scene_cast", "Scenes played by", 3, SceneCast),
+    ("scene_private", "Scene: private dance", 3, Scene(0)),
+    ("scene_lapdance", "Scene: VIP lap dance", 3, Scene(1)),
+    ("scene_lapdance2", "Scene: lap dance (booth)", 3, Scene(2)),
+    ("scene_storylap", "Scene: lap dance (story)", 3, Scene(3)),
+    ("scene_vippole", "Scene: VIP pole dance", 3, Scene(4)),
+    ("scene_stage", "Scene: stage dance 1", 3, Scene(5)),
+    ("scene_stage2", "Scene: stage dance 2", 3, Scene(6)),
+    ("scene_stage3", "Scene: stage dance 3", 3, Scene(7)),
+    ("scene_stage4", "Scene: stage dance 4", 3, Scene(8)),
+    ("scene_cage", "Scene: cage dance", 3, Scene(9)),
+    ("scene_cast_o", "Scenes played by", 8, SceneCast),
+    ("scene_robots", "Scene: sex robots", 8, Scene(10)),
 ];
 
 /// Menu item ids: STOP and TARGET, then one per action.
@@ -254,6 +273,7 @@ pub fn label(id: usize) -> String {
     match id {
         STOP => "Stop actions".into(),
         TARGET => format!("Play on: {}", if ALL.load(Ordering::Relaxed) { "all nearby people" } else { "you" }),
+        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SceneCast) => format!("Scenes played by: {}", crate::scene::CAST.lock().unwrap().label()),
         i if (FIRST..END).contains(&i) => LIST[i - FIRST].1.into(),
         _ => String::new(),
     }
@@ -263,6 +283,8 @@ pub fn help(id: usize) -> &'static str {
     match id {
         STOP => "Ends the action on you and on the people you made act",
         TARGET => "Enter / Left / Right: you, or up to 10 people within 15 m",
+        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SceneCast) => "Enter: you + nearest, nearest people, or the two nearest",
+        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Scene(_)) => "Plays the game's own multi-person scene; Stop actions ends it",
         _ => "Plays this game animation; loops or holds where it can",
     }
 }
@@ -274,7 +296,15 @@ pub fn activate(g: &Game, id: usize) -> String {
             ALL.fetch_xor(true, Ordering::Relaxed);
             label(TARGET)
         }
-        i if (FIRST..END).contains(&i) => play(g, i - FIRST, ALL.load(Ordering::Relaxed)),
+        i if (FIRST..END).contains(&i) => match LIST[i - FIRST].3 {
+            SceneCast => {
+                let mut c = crate::scene::CAST.lock().unwrap();
+                *c = c.next();
+                format!("Scenes played by: {}", c.label())
+            }
+            Scene(k) => crate::scene::play(g, k, *crate::scene::CAST.lock().unwrap()),
+            _ => play(g, i - FIRST, ALL.load(Ordering::Relaxed)),
+        },
         _ => String::new(),
     }
 }
@@ -285,7 +315,11 @@ pub fn run_by_name(g: &Game, name: &str, all: bool) -> String {
         "stop" => stop(g),
         "list" => LIST.iter().map(|e| e.0).collect::<Vec<_>>().join(" "),
         n => match LIST.iter().position(|e| e.0 == n) {
-            Some(i) => play(g, i, all),
+            Some(i) => match LIST[i].3 {
+                Scene(k) => crate::scene::play(g, k, *crate::scene::CAST.lock().unwrap()),
+                SceneCast => String::new(),
+                _ => play(g, i, all),
+            },
             None => format!("no action {n} (act list)"),
         },
     }
@@ -400,6 +434,7 @@ fn play(g: &Game, i: usize, all: bool) -> String {
                 SkyDive => c(TASK_SKY_DIVE, &[1]),
                 Cower => c(TASK_COWER, &[0xffff_ffff, me[0], me[1], 0]),
                 HandsUp => c(TASK_HANDS_UP, &[0xffff_ffff, 0, 0, 0xffff_ffff, 0]),
+                Scene(_) | SceneCast => {}
             }
             if p != me {
                 c(SET_PED_KEEP_TASK, &[1]);
@@ -419,6 +454,9 @@ fn play(g: &Game, i: usize, all: bool) -> String {
 }
 
 fn stop(_g: &Game) -> String {
+    if crate::scene::running() > 0 {
+        crate::scene::stop();
+    }
     let others = std::mem::take(&mut *LAST.lock().unwrap());
     let r = st::call(move || {
         let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;

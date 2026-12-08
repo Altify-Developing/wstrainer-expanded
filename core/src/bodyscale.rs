@@ -689,6 +689,7 @@ pub fn devcmd(g: &Game) {
             }
             ["act", n] => crate::actions::run_by_name(g, n, false),
             ["act", n, "all"] => crate::actions::run_by_name(g, n, true),
+            ["scene", rest @ ..] => crate::scene::run_by_name(g, rest),
             ["mark", ..] => String::new(),
             _ => "unknown".into(),
         };

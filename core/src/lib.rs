@@ -46,6 +46,7 @@ mod positions;
 mod props;
 mod race;
 mod resume;
+mod scene;
 mod shot;
 mod spawn;
 mod swap;

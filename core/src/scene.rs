@@ -1,0 +1,322 @@
+// worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
+
+//! Anim scenes: the game's multi-actor scenes (strip club dances, the sex robots, ...), played on
+//! you or the people near you. See mod-src/SCENES.md for how this was found.
+//!
+//! CREATE_ANIM_SCENE (0x6E60C14FB1196778) returns a managed script object of class
+//! 0xC4C00828E4029999 (AnimScene). Everything else is a method of that class. The class is an
+//! interface the engine fills at boot (0x1d7b380): for each slot it looks up the method hash and
+//! binds a native-style handler, `fn(ctx)` with ctx = {args, ret, argc, retc} like any native.
+//! args[0] is the object; the handler reads the engine scene id at object+0x10 and ignores the rest
+//! of the object, so we keep only the id and hand the handlers a small fake object holding it
+//! (the managed object may be collected or moved; the id stays valid while the scene lives).
+
+use crate::locate::Game;
+use crate::scriptthread::{self as st, PLAYER_PED_ID, native};
+use std::sync::Mutex;
+use std::time::Duration;
+
+const CREATE_ANIM_SCENE: u64 = 0x6E60_C14F_B119_6778;
+const IS_PED_MALE: u64 = 0x8B77_45B9_9260_A055;
+const GET_ENTITY_COORDS: u64 = 0x6C66_0BB2_5792_A0F9;
+const GET_ENTITY_ROTATION: u64 = 0x3CD3_4B70_1F63_5079;
+const CLEAR_PED_TASKS: u64 = 0xE950_0D32_1E10_C3ED;
+const SET_BLOCKING_OF_NON_TEMPORARY_EVENTS: u64 = 0x9268_240B_6075_56B2;
+const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
+const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;
+const IS_PED_HUMAN: u64 = 0x566D_8862_467F_F9E2;
+
+/// AnimScene method handlers (RVA in game_scarlett_master.exe 1.0.2.1, first 8 bytes for a check).
+/// Script slot -> method hash -> name (openrage names-methods.tsv).
+struct M(u64, [u8; 8]);
+const LOAD: M = M(0x019a_b850, [0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x01, 0x48]); // slot 0, 0x903552FE Load()
+const IS_LOADED: M = M(0x04bf_d760, [0x56, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8b, 0x01]); // slot 2, 0xC5177966 IsLoaded(0)
+const START: M = M(0x04bf_e460, [0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x01, 0x48]); // slot 26, 0xB72C5E85 Start()
+const ABORT: M = M(0x04bf_e530, [0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x11, 0x4c]); // slot 28, 0xB0DE2385 Abort(1,0,0)
+const IS_FINISHED: M = M(0x04bf_e790, [0x56, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8b, 0x01]); // slot 31, 0x656E7CC9 IsFinished(0)
+const SET_ORIGIN: M = M(0x04bf_f370, [0x48, 0x83, 0xec, 0x58, 0x48, 0x8b, 0x11, 0x4c]); // slot 48, 0x5EC0ED81 SetOrigin(pos, rot, 2)
+const SET_ENTITY: M = M(0x04bf_fc30, [0x56, 0x48, 0x83, 0xec, 0x40, 0x48, 0x89, 0xce]); // slot 56, 0xD54B0BF6 SetEntity(role, ped, 0)
+const SET_BOOL: M = M(0x04c0_0420, [0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x11, 0x4c]); // slot 63, 0x21CAE173 SetBool(key, b, 0)
+const SET_STRING: M = M(0x05bb_5700, [0x56, 0x48, 0x83, 0xec, 0x30, 0x48, 0x89, 0xce]); // slot 72, 0x9F72484A SetString(key, hash, 0)
+
+/// Roles as the strip club script uses them.
+const CUSTOMER_M: u32 = 0x257E_5BAC;
+const CUSTOMER_F: u32 = 0x2FE5_AF54;
+const DANCER: u32 = 0x611C_A455;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    /// Customer: male or female role by IS_PED_MALE of whoever plays it.
+    Customer,
+    Fixed(u32),
+}
+
+pub struct Def {
+    pub name: &'static str,
+    pub label: &'static str,
+    /// Scene for a male customer, then for a female one (the same for scenes without a customer).
+    scene: [u32; 2],
+    flags: u64,
+    roles: &'static [Role],
+    strings: &'static [(u32, u32)],
+    bools: &'static [(u32, u64)],
+}
+
+const CF: u64 = 0x808_0000;
+use Role::*;
+pub const LIST: [Def; 11] = [
+    Def { name: "private", label: "Scene: private dance", scene: [0x4369_A9E0; 2], flags: CF, roles: &[Customer, Fixed(DANCER)], strings: &[(0xDB78_C9B2, 0xBF13_2336)], bools: &[] },
+    Def { name: "lapdance", label: "Scene: VIP lap dance", scene: [0x6800_0986, 0x0FEE_68B9], flags: CF, roles: &[Fixed(DANCER), Customer], strings: &[], bools: &[] },
+    Def { name: "lapdance2", label: "Scene: lap dance (booth)", scene: [0x3CEF_4E9A, 0xBA5D_E801], flags: 0, roles: &[Customer, Fixed(DANCER)], strings: &[(0xBD60_2C74, 0x0C37_3021)], bools: &[] },
+    Def { name: "storylap", label: "Scene: lap dance (story)", scene: [0xD4A4_9832; 2], flags: CF, roles: &[Customer, Fixed(DANCER)], strings: &[], bools: &[] },
+    Def { name: "vippole", label: "Scene: VIP pole dance", scene: [0x2762_7F73; 2], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[] },
+    Def { name: "stage", label: "Scene: stage dance 1", scene: [0x4C3B_92F4; 2], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[] },
+    Def { name: "stage2", label: "Scene: stage dance 2", scene: [0xB81F_0D9A; 2], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[] },
+    Def { name: "stage3", label: "Scene: stage dance 3", scene: [0x3D95_4E08; 2], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[] },
+    Def { name: "stage4", label: "Scene: stage dance 4", scene: [0x28E1_64A9; 2], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[] },
+    Def { name: "cage", label: "Scene: cage dance", scene: [0x44C3_F0F2; 2], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[] },
+    // sexrobots (program 0xF78BC0FA), ig1_robots_pair: three robots.
+    Def { name: "robots", label: "Scene: sex robots", scene: [0x1DA9_953D; 2], flags: 0, roles: &[Fixed(0x5C84_F793), Fixed(0x3033_9EF5), Fixed(0x1A61_7351)], strings: &[], bools: &[] },
+];
+
+/// Who plays the roles.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Cast {
+    /// You take the first role, the nearest people the rest.
+    You,
+    /// The nearest people take every role.
+    Nearest,
+    /// The two nearest people (a two-role scene without you; one-role scenes play on both).
+    TwoNearest,
+}
+
+impl Cast {
+    pub fn label(self) -> &'static str {
+        match self {
+            Cast::You => "you + nearest",
+            Cast::Nearest => "nearest people",
+            Cast::TwoNearest => "two nearest",
+        }
+    }
+    pub fn next(self) -> Cast {
+        match self {
+            Cast::You => Cast::Nearest,
+            Cast::Nearest => Cast::TwoNearest,
+            Cast::TwoNearest => Cast::You,
+        }
+    }
+    pub fn parse(s: &str) -> Option<Cast> {
+        match s {
+            "you" | "me" => Some(Cast::You),
+            "near" | "nearest" => Some(Cast::Nearest),
+            "two" | "pair" => Some(Cast::TwoNearest),
+            _ => None,
+        }
+    }
+}
+
+pub static CAST: Mutex<Cast> = Mutex::new(Cast::You);
+/// Scenes we started (engine ids) and the people in them.
+static LIVE: Mutex<Vec<(u64, Vec<[u64; 2]>)>> = Mutex::new(Vec::new());
+
+fn ok(base: u64) -> bool {
+    [&LOAD, &IS_LOADED, &START, &ABORT, &IS_FINISHED, &SET_ORIGIN, &SET_ENTITY, &SET_BOOL, &SET_STRING]
+        .iter()
+        .all(|m| crate::mem::read::<[u8; 8]>(base + m.0) == Some(m.1))
+}
+
+/// Calls a method handler on the scene with engine id `id`. Game thread only.
+fn method(m: &M, id: u64, rest: &[u64]) -> u64 {
+    #[repr(C)]
+    struct Ctx {
+        args: *mut u64,
+        ret: *mut u64,
+        argc: i32,
+        retc: i32,
+    }
+    // The fake object: header, one word, then the id at +0x10.
+    let obj = [0u64, 0, id, 0];
+    let mut a = [0u64; 16];
+    a[0] = obj.as_ptr() as u64;
+    a[1..=rest.len()].copy_from_slice(rest);
+    let mut ret = [0u64; 4];
+    let mut ctx = Ctx { args: a.as_mut_ptr(), ret: ret.as_mut_ptr(), argc: rest.len() as i32 + 1, retc: 1 };
+    let f: unsafe extern "system" fn(*mut Ctx) = unsafe { std::mem::transmute(st::game_base() + m.0) };
+    unsafe { f(&mut ctx) };
+    ret[0]
+}
+
+fn yes(id: u64, args: &[u64]) -> bool {
+    native(id, args).is_some_and(|r| r[0] & 0xff != 0)
+}
+
+fn nearest(g: &Game, n: usize) -> Vec<u64> {
+    let Ok(me) = crate::game::player_ped(g) else { return Vec::new() };
+    let Some(p) = crate::game::world_position(me) else { return Vec::new() };
+    let mut near: Vec<(f32, u64)> = crate::people::peds_near(g, me, p, 15.0)
+        .into_iter()
+        .filter_map(|e| crate::game::world_position(e).map(|q| ((q[0] - p[0]).hypot(q[1] - p[1]), e)))
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near.into_iter().take(n * 3 + 4).map(|x| x.1).collect()
+}
+
+pub fn play(g: &Game, i: usize, cast: Cast) -> String {
+    let d = &LIST[i];
+    if !ok(g.base) {
+        return "scenes: game build differs (method handlers not where expected)".into();
+    }
+    let need = match cast {
+        Cast::You => d.roles.len().saturating_sub(1),
+        Cast::Nearest => d.roles.len(),
+        Cast::TwoNearest => d.roles.len().max(2),
+    };
+    let (base, cands) = (g.base, nearest(g, need));
+    let started = st::call(move || {
+        let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;
+        let mut people: Vec<[u64; 2]> = Vec::new();
+        if cast == Cast::You {
+            people.push(me);
+        }
+        for e in cands {
+            if people.len() >= need + usize::from(cast == Cast::You) {
+                break;
+            }
+            let p = st::handle_of(base, e);
+            if p[0] == 0 || p == me || people.contains(&p) || !yes(DOES_ENTITY_EXIST, &p) || yes(IS_PED_DEAD_OR_DYING, &[p[0], p[1], 1]) || !yes(IS_PED_HUMAN, &p) {
+                continue;
+            }
+            people.push(p);
+        }
+        if people.is_empty() {
+            return Some(Err("nobody near enough".to_string()));
+        }
+        // One scene for a one-role scene played by two people; otherwise one scene, roles in order.
+        let groups: Vec<Vec<[u64; 2]>> = if d.roles.len() == 1 { people.iter().map(|&p| vec![p]).collect() } else { vec![people.clone()] };
+        let mut ids = Vec::new();
+        for grp in groups {
+            let cust = d.roles.iter().position(|r| *r == Customer).and_then(|k| grp.get(k)).copied();
+            let male = cust.is_none_or(|p| yes(IS_PED_MALE, &p));
+            let hash = d.scene[usize::from(!male)];
+            let r = native(CREATE_ANIM_SCENE, &[u64::from(hash), d.flags, 0, 0, 1])?;
+            if r[0] == 0 {
+                return Some(Err(format!("{}: the game made no scene {hash:#x}", d.label)));
+            }
+            let id = crate::mem::read::<u64>(r[0] + 0x10).unwrap_or(0);
+            if id == 0 {
+                return Some(Err(format!("{}: scene object without an id", d.label)));
+            }
+            for (k, &p) in grp.iter().enumerate() {
+                let Some(role) = d.roles.get(k) else { break };
+                let role = match *role {
+                    Customer => if male { CUSTOMER_M } else { CUSTOMER_F },
+                    Fixed(h) => h,
+                };
+                if p != me {
+                    native(SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &[p[0], p[1], 1]);
+                }
+                native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]);
+                method(&SET_ENTITY, id, &[u64::from(role), p[0], p[1], 0]);
+            }
+            for &(k, v) in d.strings {
+                method(&SET_STRING, id, &[u64::from(k), u64::from(v), 0]);
+            }
+            for &(k, v) in d.bools {
+                method(&SET_BOOL, id, &[u64::from(k), v, 0]);
+            }
+            // Origin: where the first actor stands, facing as they face.
+            let at = native(GET_ENTITY_COORDS, &[grp[0][0], grp[0][1], 1])?;
+            let rot = native(GET_ENTITY_ROTATION, &[grp[0][0], grp[0][1], 2])?;
+            method(&SET_ORIGIN, id, &[at[0], at[1], rot[0], rot[1], 2]);
+            method(&LOAD, id, &[]);
+            ids.push((id, grp));
+        }
+        Some(Ok(ids))
+    })
+    .flatten();
+    let ids = match started {
+        Some(Ok(v)) => v,
+        Some(Err(e)) => return e,
+        None => return "the script thread did not answer".into(),
+    };
+    // Wait for the scene's clips, then start (up to 10 s).
+    let want: Vec<u64> = ids.iter().map(|x| x.0).collect();
+    let mut loaded = false;
+    for _ in 0..400 {
+        let w = want.clone();
+        match st::call(move || w.iter().all(|&id| method(&IS_LOADED, id, &[0]) & 0xff != 0)) {
+            Some(true) => {
+                loaded = true;
+                break;
+            }
+            None => break,
+            _ => {}
+        }
+        if !crate::nap(Duration::from_millis(25)) {
+            break;
+        }
+    }
+    let n: usize = ids.iter().map(|x| x.1.len()).sum();
+    let w = want.clone();
+    st::call(move || {
+        for &id in &w {
+            method(&START, id, &[]);
+        }
+    });
+    LIVE.lock().unwrap().extend(ids);
+    if loaded { format!("{}: {n} people", d.label) } else { format!("{}: started before it reported loaded ({n} people)", d.label) }
+}
+
+pub fn stop() -> String {
+    let live = std::mem::take(&mut *LIVE.lock().unwrap());
+    let n = live.len();
+    let r = st::call(move || {
+        let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]]);
+        for (id, people) in live {
+            method(&ABORT, id, &[1, 0, 0]);
+            for p in people {
+                if yes(DOES_ENTITY_EXIST, &p) {
+                    native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]);
+                    if Some(p) != me {
+                        native(SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &[p[0], p[1], 0]);
+                    }
+                }
+            }
+        }
+    });
+    match r {
+        Some(()) => format!("scenes stopped ({n})"),
+        None => "the script thread did not answer".into(),
+    }
+}
+
+/// Finished scenes drop out of the list.
+pub fn running() -> usize {
+    let live: Vec<u64> = LIVE.lock().unwrap().iter().map(|x| x.0).collect();
+    let done = st::call(move || live.into_iter().filter(|&id| method(&IS_FINISHED, id, &[0]) & 0xff != 0).collect::<Vec<_>>()).unwrap_or_default();
+    let mut l = LIVE.lock().unwrap();
+    l.retain(|x| !done.contains(&x.0));
+    l.len()
+}
+
+/// devcmd: `scene <name> [you|near|two]`, `scene stop`, `scene list`.
+pub fn run_by_name(g: &Game, args: &[&str]) -> String {
+    match args {
+        ["stop"] => stop(),
+        ["list"] | [] => LIST.iter().map(|d| d.name).collect::<Vec<_>>().join(" "),
+        ["status"] => format!("{} scenes running", running()),
+        [n, rest @ ..] => {
+            let cast = match rest.first() {
+                Some(c) => match Cast::parse(c) {
+                    Some(c) => c,
+                    None => return format!("roles: you | near | two, not {c}"),
+                },
+                None => *CAST.lock().unwrap(),
+            };
+            match LIST.iter().position(|d| d.name == *n) {
+                Some(i) => play(g, i, cast),
+                None => format!("no scene {n} (scene list)"),
+            }
+        }
+    }
+}
