@@ -835,3 +835,9 @@ font = "Microsoft YaHei UI"
 
 # English placeholders (handling editor), to be translated
 "could not read" = "could not read"
+
+# director5: Claude translations, unchecked
+"Select next of type" = "按类型选下一个"
+"Mark every item of type" = "标记该类型的全部"
+"Left / Right: people, props or vehicles; Enter selects the next placed item of that type" = "Left / Right：人物、道具或载具；Enter 选中该类型的下一个已放置物体"
+"Left / Right: people, props or vehicles; Enter marks every placed item of that type, or unmarks them when all are marked" = "Left / Right：人物、道具或载具；Enter 标记该类型的所有已放置物体，若已全部标记则取消标记"

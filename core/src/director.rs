@@ -71,12 +71,16 @@ pub const DUPLICATE: usize = BASE + 28;
 pub const ARRANGE: usize = BASE + 29;
 pub const FACE: usize = BASE + 30;
 pub const UNDO: usize = BASE + 31;
-pub const END: usize = BASE + 32;
+// director5
+pub const SELECT_TYPE: usize = BASE + 32;
+pub const MARK_TYPE: usize = BASE + 33;
+pub const END: usize = BASE + 34;
 /// Menu order: Undo after Step, Duplicate after Delete, the attach and group rows (then Arrange
-/// and Face) after that, the XML rows after Load.
-pub const ITEMS: [usize; 32] = [
-    SPAWN_PERSON, SPAWN_PROP, SPAWN_VEHICLE, CAPTURE, SELECT, NEAREST, MOVE, STEP, UNDO, GROUND, FREEZE, COLLISION, DELETE, DUPLICATE,
-    ATTACH, BONE, DETACH, MARK, GROUP, UNMARK, ARRANGE, FACE, ACT, SCENE, POSE, STOP, CAMERA, SAVE, LOAD, EXPORT, IMPORT, CLEAR,
+/// and Face) after that, the XML rows after Load; director5: Select by type after Select nearest,
+/// Mark by type after Mark selected.
+pub const ITEMS: [usize; 34] = [
+    SPAWN_PERSON, SPAWN_PROP, SPAWN_VEHICLE, CAPTURE, SELECT, NEAREST, SELECT_TYPE, MOVE, STEP, UNDO, GROUND, FREEZE, COLLISION, DELETE, DUPLICATE,
+    ATTACH, BONE, DETACH, MARK, MARK_TYPE, GROUP, UNMARK, ARRANGE, FACE, ACT, SCENE, POSE, STOP, CAMERA, SAVE, LOAD, EXPORT, IMPORT, CLEAR,
 ];
 /// What "Attach to" attaches the selected item to.
 const TARGETS: [&str; 3] = ["previous selection", "nearest placed", "you"];
@@ -169,6 +173,8 @@ static PICK: Mutex<(usize, usize, usize, usize)> = Mutex::new((0, 0, 0, 0)); // 
 /// Picks of the Arrange (SHAPES) and Face (FACE_TARGETS) rows.
 static SHAPE_AT: AtomicUsize = AtomicUsize::new(0);
 static FACE_AT: AtomicUsize = AtomicUsize::new(0);
+/// director5: which kind the Select by type / Mark by type rows work on (index into KINDS).
+static KIND_AT: AtomicUsize = AtomicUsize::new(0);
 /// Undo steps of moves, turns, snaps, arranges and faces.
 static UNDO_STACK: Mutex<UndoStack> = Mutex::new(UndoStack { v: Vec::new() });
 /// Set by move mode while it applies a key: the steps of one held key (or quick taps) undo as one.
@@ -411,6 +417,69 @@ fn select_nearest() -> String {
         }
         None => "nothing placed".into(),
     }
+}
+
+// ---------------------------------------------------------------- director5: selection by type
+
+const KINDS: [Kind; 3] = [Kind::Ped, Kind::Prop, Kind::Vehicle];
+
+fn kind_label(k: Kind) -> &'static str {
+    match k {
+        Kind::Ped => tr("People"),
+        Kind::Prop => tr("Props"),
+        Kind::Vehicle => tr("Vehicles"),
+    }
+}
+
+fn kind_pick() -> Kind {
+    KINDS[KIND_AT.load(Ordering::Relaxed) % KINDS.len()]
+}
+
+/// The next item of `want` after `from` going `d` (+1 / -1), wrapping round; `from` itself comes
+/// last, so a lone match stays selected. None when there is no item of that kind.
+fn next_of_kind(kinds: &[Kind], from: usize, want: Kind, d: isize) -> Option<usize> {
+    let n = kinds.len() as isize;
+    if n == 0 {
+        return None;
+    }
+    let (from, d) = ((from as isize).min(n - 1), if d < 0 { -1 } else { 1 });
+    (1..=n).map(|k| (from + d * k).rem_euclid(n) as usize).find(|&i| kinds[i] == want)
+}
+
+/// What marking by type does when not told on / off: marks them all, or unmarks them when every
+/// item of that kind is already marked. None = no item of that kind.
+fn kind_mark_target(items: &[(Kind, bool)], want: Kind) -> Option<bool> {
+    let mut of = items.iter().filter(|i| i.0 == want).peekable();
+    of.peek()?;
+    Some(!of.all(|i| i.1))
+}
+
+fn select_kind(kind: Kind, d: isize) -> String {
+    let mut s = STATE.lock().unwrap();
+    s.items.retain(|i| ent_ok(i.ent));
+    let kinds: Vec<Kind> = s.items.iter().map(|i| i.kind).collect();
+    match next_of_kind(&kinds, s.sel, kind, d) {
+        Some(k) => {
+            set_sel(&mut s, k);
+            describe(&s.items, k)
+        }
+        None => format!("no {} placed", kind.word()),
+    }
+}
+
+/// Marks (or unmarks) every placed item of a kind; `on` None toggles as `kind_mark_target`.
+fn mark_kind(kind: Kind, on: Option<bool>) -> String {
+    let mut s = STATE.lock().unwrap();
+    s.items.retain(|i| ent_ok(i.ent));
+    let flags: Vec<(Kind, bool)> = s.items.iter().map(|i| (i.kind, i.marked)).collect();
+    let Some(on) = on.or_else(|| kind_mark_target(&flags, kind)) else { return format!("no {} placed", kind.word()) };
+    let mut n = 0;
+    for it in s.items.iter_mut().filter(|i| i.kind == kind) {
+        it.marked = on;
+        n += 1;
+    }
+    let total = s.items.iter().filter(|i| i.marked).count();
+    format!("{n} {} {} ({total} marked)", kind.word(), if on { "marked" } else { "unmarked" })
 }
 
 // ---------------------------------------------------------------- transforms
@@ -1858,6 +1927,13 @@ pub fn label(i: usize) -> String {
         ARRANGE => format!("{}: {}", tr("Arrange the marked group"), shape_label(SHAPES[SHAPE_AT.load(Ordering::Relaxed) % SHAPES.len()])),
         FACE => format!("{}: {}", tr("Turn to face"), face_label(FACE_AT.load(Ordering::Relaxed))),
         UNDO => format!("{} ({})", tr("Undo the last move"), undo_count()),
+        SELECT_TYPE => format!("{}: {}", tr("Select next of type"), kind_label(kind_pick())),
+        MARK_TYPE => {
+            let k = kind_pick();
+            let s = STATE.lock().unwrap();
+            let (n, m) = s.items.iter().filter(|i| i.kind == k).fold((0, 0), |(n, m), i| (n + 1, m + usize::from(i.marked)));
+            format!("{}: {} ({m}/{n} {})", tr("Mark every item of type"), kind_label(k), tr("marked"))
+        }
         _ => String::new(),
     }
 }
@@ -1898,6 +1974,8 @@ pub fn help(i: usize) -> &'static str {
         DUPLICATE => tr("Places a copy to its right: same model, outfit, rotation, frozen, collision, action or pose"),
         ARRANGE => tr("Left / Right: line, circle facing in or circle facing out; Enter lays out the marked free items about their centre"),
         FACE => tr("Left / Right: the camera, you or the item selected before; Enter turns the selected item (the marked group when move mode moves the group)"),
+        SELECT_TYPE => tr("Left / Right: people, props or vehicles; Enter selects the next placed item of that type"),
+        MARK_TYPE => tr("Left / Right: people, props or vehicles; Enter marks every placed item of that type, or unmarks them when all are marked"),
         UNDO => tr("Puts back the items of the last move, turn, snap to ground, arrange or face (32 steps; one held move mode key is one step)"),
         _ => "Director: build and frame a scene",
     }
@@ -1920,6 +1998,7 @@ pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         BONE => Some((Some(ATT_PICK.lock().unwrap().1 % BONES.len()), BONES.len())),
         ARRANGE => Some((Some(SHAPE_AT.load(Ordering::Relaxed) % SHAPES.len()), SHAPES.len())),
         FACE => Some((Some(FACE_AT.load(Ordering::Relaxed) % FACE_TARGETS.len()), FACE_TARGETS.len())),
+        SELECT_TYPE | MARK_TYPE => Some((Some(KIND_AT.load(Ordering::Relaxed) % KINDS.len()), KINDS.len())),
         _ => None,
     }
 }
@@ -1939,6 +2018,7 @@ pub fn slide(i: usize, fwd: bool) -> Option<String> {
         }
         ARRANGE => SHAPE_AT.store(bump(SHAPE_AT.load(Ordering::Relaxed), SHAPES.len()), Ordering::Relaxed),
         FACE => FACE_AT.store(bump(FACE_AT.load(Ordering::Relaxed), FACE_TARGETS.len()), Ordering::Relaxed),
+        SELECT_TYPE | MARK_TYPE => KIND_AT.store(bump(KIND_AT.load(Ordering::Relaxed), KINDS.len()), Ordering::Relaxed),
         SELECT => {
             drop(p);
             return Some(select_by(d));
@@ -2003,6 +2083,8 @@ pub fn activate(g: &Game, i: usize) -> String {
         ARRANGE => arrange(g, SHAPES[SHAPE_AT.load(Ordering::Relaxed) % SHAPES.len()], None, false),
         FACE => face(g, FACE_TARGETS[FACE_AT.load(Ordering::Relaxed) % FACE_TARGETS.len()], group_active()),
         UNDO => undo(g),
+        SELECT_TYPE => select_kind(kind_pick(), 1),
+        MARK_TYPE => mark_kind(kind_pick(), None),
         _ => String::new(),
     }
 }
@@ -2018,6 +2100,8 @@ pub fn activate(g: &Game, i: usize) -> String {
 /// | export <name> | import <name>  (Menyoo SpoonerPlacements XML)
 /// | undo | dup [count] [gap] | arrange line|circle|out [size] [ground] | face <cam|me|prev|centre|n>
 /// | group face <cam|me|prev|centre|n>
+/// | director5: select <ped|prop|veh> | select next|prev <ped|prop|veh> | mark <ped|prop|veh> [on|off]
+/// | list <ped|prop|veh>
 pub fn devcmd(g: &Game, w: &[&str]) -> String {
     let num = |s: &str| s.parse::<f32>().ok();
     let onoff = |s: Option<&&str>| s.map(|s| matches!(*s, "on" | "1" | "true"));
@@ -2033,6 +2117,22 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
                 None => format!("no {} {name}", kind.word()),
             }
         }
+        ["list", k] if Kind::parse(k).is_some() => {
+            let kind = Kind::parse(k).unwrap_or(Kind::Prop);
+            let s = STATE.lock().unwrap();
+            let v: Vec<String> = (0..s.items.len()).filter(|&i| s.items[i].kind == kind).map(|i| describe(&s.items, i)).collect();
+            if v.is_empty() { format!("no {} placed", kind.word()) } else { v.join(" | ") }
+        }
+        ["select", k] if Kind::parse(k).is_some() => select_kind(Kind::parse(k).unwrap_or(Kind::Prop), 1),
+        ["select", d @ ("next" | "prev"), k] => match Kind::parse(k) {
+            Some(kind) => select_kind(kind, if *d == "prev" { -1 } else { 1 }),
+            None => "dir select next|prev ped|prop|veh".into(),
+        },
+        ["mark", k, rest @ ..] if Kind::parse(k).is_some() => match rest {
+            [] => mark_kind(Kind::parse(k).unwrap_or(Kind::Prop), None),
+            [o @ ("on" | "off")] => mark_kind(Kind::parse(k).unwrap_or(Kind::Prop), Some(*o == "on")),
+            _ => "dir mark ped|prop|veh [on|off]".into(),
+        },
         ["list"] => {
             let s = STATE.lock().unwrap();
             s.items.iter().enumerate().map(|(k, _)| describe(&s.items, k)).collect::<Vec<_>>().join(" | ")
@@ -2456,5 +2556,46 @@ mod tests {
         v.dedup();
         assert_eq!(v.len(), END - BASE);
         assert!(v.iter().all(|&i| (BASE..END).contains(&i)));
+    }
+
+    #[test]
+    fn director5_next_of_kind() {
+        use Kind::{Ped as P, Prop as O, Vehicle as V};
+        let k = [P, O, P, V, O, P];
+        // forward from #1 (index 0): the next person is index 2, then 5, then wraps to 0
+        assert_eq!(next_of_kind(&k, 0, P, 1), Some(2));
+        assert_eq!(next_of_kind(&k, 2, P, 1), Some(5));
+        assert_eq!(next_of_kind(&k, 5, P, 1), Some(0));
+        // backward
+        assert_eq!(next_of_kind(&k, 0, P, -1), Some(5));
+        assert_eq!(next_of_kind(&k, 5, O, -1), Some(4));
+        assert_eq!(next_of_kind(&k, 1, O, -1), Some(4));
+        // a lone match is found from anywhere and stays selected from itself
+        assert_eq!(next_of_kind(&k, 0, V, 1), Some(3));
+        assert_eq!(next_of_kind(&k, 3, V, 1), Some(3));
+        assert_eq!(next_of_kind(&k, 3, V, -1), Some(3));
+        // none of that kind, nothing placed, a stale selection past the end
+        assert_eq!(next_of_kind(&[P, O], 0, V, 1), None);
+        assert_eq!(next_of_kind(&[], 0, P, 1), None);
+        assert_eq!(next_of_kind(&k, 99, P, 1), Some(0));
+        // a zero step still moves forward
+        assert_eq!(next_of_kind(&k, 0, P, 0), Some(2));
+    }
+
+    #[test]
+    fn director5_mark_by_kind_toggles() {
+        use Kind::{Ped as P, Prop as O, Vehicle as V};
+        assert_eq!(kind_mark_target(&[(P, false), (O, true), (P, true)], P), Some(true));
+        assert_eq!(kind_mark_target(&[(P, true), (O, false), (P, true)], P), Some(false));
+        assert_eq!(kind_mark_target(&[(P, true), (O, false)], O), Some(true));
+        assert_eq!(kind_mark_target(&[(P, true)], V), None);
+        assert_eq!(kind_mark_target(&[], P), None);
+        // the rows cycle people, props, vehicles; the ids are new and inside Director's range
+        assert_eq!(KINDS, [P, O, V]);
+        assert!(ITEMS.contains(&SELECT_TYPE) && ITEMS.contains(&MARK_TYPE));
+        for (i, a) in ITEMS.iter().enumerate() {
+            assert!((BASE..END).contains(a) && !ITEMS[..i].contains(a), "{a}");
+        }
+        assert_eq!(ITEMS.len(), END - BASE);
     }
 }

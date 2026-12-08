@@ -823,3 +823,9 @@ language = "Русский"
 
 # English placeholders (handling editor), to be translated
 "could not read" = "could not read"
+
+# director5: Claude translations, unchecked
+"Select next of type" = "Выбрать следующий по типу"
+"Mark every item of type" = "Отметить все объекты типа"
+"Left / Right: people, props or vehicles; Enter selects the next placed item of that type" = "← / →: люди, объекты или транспорт; Enter выбирает следующий поставленный объект этого типа"
+"Left / Right: people, props or vehicles; Enter marks every placed item of that type, or unmarks them when all are marked" = "← / →: люди, объекты или транспорт; Enter отмечает все поставленные объекты этого типа или снимает отметку, если все уже отмечены"
