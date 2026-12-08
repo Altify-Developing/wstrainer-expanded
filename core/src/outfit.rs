@@ -300,6 +300,19 @@ fn strip_me(g: &Game, e: u64, ped: [u64; 2]) -> Vec<(u32, u32)> {
         crate::log!("outfit: garments still on you after two passes: {left_g:08x?}");
     }
     crate::log!("outfit: kits with an item left on you (body parts): {left:08x?}");
+    // Leads (Lucia) wear some clothing (her shorts) as item kits tagged as body parts. Real body
+    // parts take the skin tone; anything left with an item but no tone tag is clothing: take it off too.
+    let (_, info) = parts(g, e);
+    crate::log!("outfit: slot/tone of what is left: {:08x?}", info.iter().filter(|p| left.iter().any(|l| l.0 == p.0)).collect::<Vec<_>>());
+    let extra: Vec<(u32, u32)> = info.iter().filter(|p| p.3 == 0 && p.2 != BODY_UPPERS && left.iter().any(|l| l.0 == p.0)).map(|p| (p.0, p.1)).collect();
+    if !extra.is_empty() {
+        let kits: Vec<u32> = extra.iter().map(|x| x.0).collect();
+        crate::scriptthread::call(move || kits.iter().for_each(|&k| {
+            native(REMOVE_OUTFIT_KIT_FROM_PED, &[ped[0], ped[1], u64::from(k)]);
+        }));
+        crate::log!("outfit: also took off lead clothing tagged as body: {extra:08x?}");
+        off.extend(extra.into_iter().filter(|w| !off.contains(w)).collect::<Vec<_>>());
+    }
     // Same finish as undress() on NPCs: an NPC body (played via swap) needs the chest detail / lower layers added.
     add_detail(g, e, ped);
     off
