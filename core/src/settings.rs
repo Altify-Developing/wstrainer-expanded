@@ -39,6 +39,7 @@ fn current() -> String {
         + &crate::combat::to_settings()
         + &crate::robbery::to_settings()
         + &crate::events::to_settings()
+        + &crate::chat::to_settings()
 }
 
 fn reputation() -> String {
@@ -112,6 +113,7 @@ pub fn load(g: &Game) {
     crate::combat::from_settings(get("combat"));
     crate::robbery::from_settings(&|k| get(k).map(str::to_string));
     crate::events::from_settings(get("events"));
+    crate::chat::from_settings(get("chat_key"));
     let fkey = |k: &str| get(k).and_then(|v| u16::from_str_radix(v, 16).ok()).filter(|v| (0x70..=0x7b).contains(v));
     if let (Some(o), Some(a)) = (fkey("key_open"), fkey("key_act"))
         && o != a

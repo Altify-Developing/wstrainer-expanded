@@ -100,6 +100,16 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
 }
 
 unsafe fn keyboard_inner(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // the chat box (chat.rs) first: while it is open it takes every key down
+    if code == HC_ACTION as i32 && !OPEN.load(Ordering::Relaxed) && crate::game_focused() {
+        let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
+        let down = wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize;
+        if crate::chat::on_key(k.vkCode as u16, down, k.flags & LLKHF_ALTDOWN != 0) {
+            // the overlay may be on its idle tick: show the box at once
+            wake(false);
+            return 1;
+        }
+    }
     if code == HC_ACTION as i32 && OPEN.load(Ordering::Relaxed) && crate::game_focused() {
         let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
         let (vk, down, typing) = (k.vkCode as u16, wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize, TYPING.load(Ordering::Relaxed));
@@ -244,9 +254,9 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 49] = [
+const SECTIONS: [(&str, &str, &[usize]); 50] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, SUB + 46, SUB + 47]),
-    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT]),
+    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, SUB + ATTACHMENTS]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD]),
     ("Character & body", "Switch character, play as someone else, phone off, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, crate::phone::PHONE_OFF, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards (formation, weapons), nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, crate::guardx::IDS[0], crate::guardx::IDS[1], crate::guardx::IDS[2], crate::guardx::IDS[3], crate::guardx::IDS[4], crate::guardx::IDS[5], 48, 61, 54]),
@@ -300,7 +310,12 @@ const SECTIONS: [(&str, &str, &[usize]); 49] = [
     ("Cheats", "The game's cheat list: invincibility, weapons, wanted level, weather, time, drunk, parachute, vehicle spawns", &crate::cheats::IDS),
     // actions.rs category 9: section 48, listed in Actions
     (crate::actions::CATEGORIES[9], "You and 1 to 3 nearest people with game animations: beach, picnic, photo, dancing, cheering, toasts, workouts", &ACT_9),
+    // weaponmods.rs: section 49, listed in Weapons
+    ("Attachments", "Scopes, suppressors, grips, extended mags, flashlights: the mods the weapon in your hand can take, on or off (experimental)", &crate::weaponmods::ATTACH_IDS),
 ];
+
+/// Weapons > Attachments (weaponmods.rs): its rows follow the weapon in hand.
+const ATTACHMENTS: usize = 49;
 
 // Director (director.rs): the catalogs, then its own rows.
 const DIRECTOR: [usize; 5 + crate::director::ITEMS.len()] = {
@@ -543,6 +558,23 @@ fn load(file: &str, kind: Kind, keep: impl Fn(&str, f32) -> bool) -> Vec<Entry> 
     }
     v.dedup_by(|a, b| a.hash == b.hash);
     v
+}
+
+/// Chat `/car <model>`: the vehicle catalog's (name, hash, size) best matching `query`.
+pub(crate) fn find_vehicle(query: &str) -> Option<(String, u64, f32)> {
+    let mut m = MENU.lock().unwrap();
+    if m.cats[2].is_empty() {
+        load_all(&mut m);
+    }
+    let names: Vec<&str> = m.cats[2].iter().map(|e| e.name.as_str()).collect();
+    let i = crate::chat::best_match(&names, query)?;
+    let e = &m.cats[2][i];
+    Some((e.name.clone(), e.hash, e.size))
+}
+
+/// Chat aliases: the id of a ROOT row by its English label.
+pub(crate) fn root_id(label: &str) -> Option<usize> {
+    ROOT.iter().position(|r| *r == label)
 }
 
 fn load_all(m: &mut Menu) {
@@ -1356,6 +1388,7 @@ fn applies(i: usize, h: &Here) -> bool {
         78 => crate::swap::is_borrowed(),
         90 => crate::outfit::active(),
         48 => crate::people::has_guards(),
+        t @ crate::weaponmods::SLOT0..crate::weaponmods::END => crate::weaponmods::shown(t),
         _ => true,
     }
 }
@@ -1372,8 +1405,9 @@ fn refresh_here(g: &Game) {
         }
         *last = Some(std::time::Instant::now());
     }
+    let attach = MENU.lock().unwrap().section == Some(ATTACHMENTS) && crate::weaponmods::rescan();
     let Some(h) = sense(g) else { return };
-    let changed = std::mem::replace(&mut *HERE.lock().unwrap(), h) != h;
+    let changed = std::mem::replace(&mut *HERE.lock().unwrap(), h) != h || attach;
     let mut m = MENU.lock().unwrap();
     if changed && m.at.is_none() && m.var.is_none() && m.cars.is_none() && m.pick.is_none() && !m.slots && !m.saved {
         let level = m.sel.len() - 1;
@@ -2690,8 +2724,11 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let banner = if open { None } else { closed_banner() };
         let gauge = (!open && banner.is_none()).then(crate::toggles::gauge).flatten();
         let hud_only = !open && banner.is_none() && gauge.is_none();
+        let chat = !open && crate::chat::visible();
         let frame = if open {
             render(client_h).map(|(w, hh, px)| (w, hh, Arc::new(px)))
+        } else if chat {
+            crate::chat::render(client_h).map(|(w, hh, px)| (w, hh, Arc::new(px)))
         } else if let Some((t, keys)) = banner {
             render_prompt(client_h, &t, keys)
         } else {
@@ -2700,7 +2737,7 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let Some((w, hh, pixels)) = frame else { return };
         let m = (client_h as f32 / 1080.0 * 48.0) as i32;
         let c = CORNER.load(Ordering::Relaxed) % 4;
-        let c = if gauge.is_some() { 3 } else if hud_only { 0 } else { c };
+        let c = if chat { 2 } else if gauge.is_some() { 3 } else if hud_only { 0 } else { c };
         let dst = POINT { x: if c & 1 == 1 { origin.x + client_w - w - m } else { origin.x + m }, y: if c & 2 == 2 { origin.y + client_h - hh - m } else { origin.y + m } };
         let size = SIZE { cx: w, cy: hh };
         // A layered window keeps the picture it was given: upload a new one or a new place only.
@@ -2863,7 +2900,7 @@ static FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 
 /// Whether the overlay window has anything to show: the menu, a prompt or the speedometer.
 fn showing(open: bool) -> bool {
-    open || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()
+    open || crate::chat::visible() || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()
 }
 
 /// Wakes the overlay window the moment there is something to show: at [`IDLE_TICK`] it would

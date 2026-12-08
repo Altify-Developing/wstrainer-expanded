@@ -1,0 +1,790 @@
+// worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
+
+//! Chat box: FiveM-style slash commands typed in game. "/" (or T, `/chatkey t`; settings.txt
+//! `chat_key`) opens a text box in the menu's overlay window; Enter runs the line, Esc cancels,
+//! Backspace, Up / Down for history, Tab completes the command name. The last 6 output lines stay
+//! on screen for a few seconds. While the box is open the keyboard hook (menu.rs) swallows every
+//! key down, so typed keys never reach the game or larp's mouse-and-keyboard layer (it reads
+//! GetAsyncKeyState, which a swallowed key does not change); key ups pass, so a key held when the
+//! box opened is let go normally.
+//!
+//! Commands are friendly aliases over what the menu and the dev command files already do (no new
+//! natives); anything else goes to the same handlers as devcmd.txt / eventcmd.txt / robcmd.txt /
+//! combatcmd.txt, so every dev command works here too (`/act dance`, `/dir list`, `/nat ...`).
+
+use crate::locate::Game;
+use crate::log;
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::time::{Duration, Instant};
+
+/// The key that opens the box: VK_OEM_2 ("/" on a US layout) or 0x54 (T).
+pub static KEY: AtomicU16 = AtomicU16::new(SLASH);
+const SLASH: u16 = 0xbf;
+const T: u16 = 0x54;
+static SHIFT: AtomicBool = AtomicBool::new(false);
+
+/// How long output stays on screen with the box closed; how many lines show.
+const SHOW: Duration = Duration::from_secs(8);
+const LINES: usize = 6;
+const MAX_INPUT: usize = 120;
+const WRAP: usize = 90;
+
+struct Chat {
+    open: bool,
+    buf: String,
+    hist: Vec<String>,
+    /// Index into `hist` while browsing with Up / Down.
+    at: Option<usize>,
+    log: VecDeque<(String, Instant)>,
+    pending: VecDeque<String>,
+}
+
+static CHAT: Mutex<Chat> = Mutex::new(Chat { open: false, buf: String::new(), hist: Vec::new(), at: None, log: VecDeque::new(), pending: VecDeque::new() });
+
+fn chat() -> std::sync::MutexGuard<'static, Chat> {
+    CHAT.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
+const COMMANDS: [&str; 59] = [
+    "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
+    "size", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey",
+    // dev verbs (bodyscale::run_line, director, moves, ...)
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach",
+];
+
+const HELP: [&str; 6] = [
+    "/e <emote> (/e list [filter], /e stop), /dance, /pose, /scene, /walk <style>, /mood <x>",
+    "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /dv, /fix, /clean, /flip",
+    "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
+    "/size <part> <k>, /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
+    "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
+    "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
+];
+
+// ---------------------------------------------------------------------------------------------
+// keyboard (menu.rs's low-level hook thread)
+
+/// Called for every key while the menu is closed and the game has focus. True = swallow it.
+pub fn on_key(vk: u16, down: bool, alt: bool) -> bool {
+    if matches!(vk, 0x10 | 0xa0 | 0xa1) {
+        SHIFT.store(down, Ordering::Relaxed);
+    }
+    let mut c = chat();
+    if !c.open {
+        if down && !alt && vk == KEY.load(Ordering::Relaxed) && !crate::menu::is_open() {
+            c.open = true;
+            c.buf = "/".into();
+            c.at = None;
+            return true;
+        }
+        return false;
+    }
+    // open: every key down is ours (Alt combinations and the Windows keys stay the system's)
+    if !down || alt || matches!(vk, 0x5b | 0x5c) {
+        return false;
+    }
+    match vk {
+        0x0d => {
+            let line = std::mem::take(&mut c.buf).trim().to_string();
+            c.open = false;
+            if !line.trim_start_matches('/').is_empty() {
+                if c.hist.last() != Some(&line) {
+                    c.hist.push(line.clone());
+                    if c.hist.len() > 50 {
+                        c.hist.remove(0);
+                    }
+                }
+                c.pending.push_back(line);
+            }
+        }
+        0x1b => {
+            c.open = false;
+            c.buf.clear();
+        }
+        0x08 => {
+            c.buf.pop();
+        }
+        0x26 | 0x28 => {
+            let n = c.hist.len();
+            if n > 0 {
+                let at = match (c.at, vk == 0x26) {
+                    (None, true) => Some(n - 1),
+                    (None, false) => None,
+                    (Some(i), true) => Some(i.saturating_sub(1)),
+                    (Some(i), false) => (i + 1 < n).then_some(i + 1),
+                };
+                c.at = at;
+                c.buf = at.map_or_else(|| "/".into(), |i| c.hist[i].clone());
+            }
+        }
+        0x09 => {
+            let (buf, hint) = complete(&c.buf);
+            c.buf = buf;
+            if let Some(h) = hint {
+                push(&mut c, &h);
+            }
+        }
+        _ => {
+            if let Some(ch) = char_of(vk, SHIFT.load(Ordering::Relaxed)) {
+                if c.buf.len() < MAX_INPUT {
+                    c.buf.push(ch);
+                }
+            }
+        }
+    }
+    true
+}
+
+/// The character a key types on a US layout.
+fn char_of(vk: u16, shift: bool) -> Option<char> {
+    const DIGITS: &[u8; 10] = b")!@#$%^&*(";
+    Some(match vk {
+        0x20 => ' ',
+        0x30..=0x39 if shift => DIGITS[usize::from(vk - 0x30)] as char,
+        0x30..=0x39 => (vk as u8) as char,
+        0x41..=0x5a if shift => (vk as u8) as char,
+        0x41..=0x5a => (vk as u8).to_ascii_lowercase() as char,
+        0x60..=0x69 => (b'0' + (vk - 0x60) as u8) as char,
+        0x6a => '*',
+        0x6b => '+',
+        0x6d => '-',
+        0x6e => '.',
+        0x6f => '/',
+        _ => {
+            const OEM: [(u16, char, char); 11] = [(0xba, ';', ':'), (0xbb, '=', '+'), (0xbc, ',', '<'), (0xbd, '-', '_'), (0xbe, '.', '>'), (0xbf, '/', '?'), (0xc0, '`', '~'), (0xdb, '[', '{'), (0xdc, '\\', '|'), (0xdd, ']', '}'), (0xde, '\'', '"')];
+            let o = OEM.iter().find(|o| o.0 == vk)?;
+            if shift { o.2 } else { o.1 }
+        }
+    })
+}
+
+/// Tab: the input with its command name completed, and a hint line when several fit.
+fn complete(buf: &str) -> (String, Option<String>) {
+    let t = buf.trim_start_matches('/');
+    if t.contains(' ') {
+        return (buf.into(), None);
+    }
+    let low = t.to_ascii_lowercase();
+    let hits: Vec<&str> = COMMANDS.iter().copied().filter(|c| c.starts_with(&low)).collect();
+    match hits.as_slice() {
+        [] => (buf.into(), None),
+        [one] => (format!("/{one} "), None),
+        many => {
+            let mut common = many[0].to_string();
+            for h in &many[1..] {
+                while !h.starts_with(&common) {
+                    common.pop();
+                }
+            }
+            (format!("/{}", if common.len() > low.len() { common.as_str() } else { t }), Some(many.join(" ")))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// output
+
+fn push(c: &mut Chat, text: &str) {
+    let now = Instant::now();
+    for l in text.lines().flat_map(wrap) {
+        c.log.push_back((l, now));
+    }
+    while c.log.len() > 50 {
+        c.log.pop_front();
+    }
+}
+
+fn wrap(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for w in line.split(' ') {
+        if !cur.is_empty() && cur.chars().count() + 1 + w.chars().count() > WRAP {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(w);
+    }
+    if !cur.is_empty() || out.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// A line in the chat log (and the worldsmith log).
+pub fn say(text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    push(&mut chat(), text);
+}
+
+/// The overlay should draw the box: open, or output newer than SHOW.
+pub fn visible() -> bool {
+    let c = chat();
+    c.open || c.log.back().is_some_and(|l| l.1.elapsed() < SHOW)
+}
+
+fn shown() -> Vec<String> {
+    let c = chat();
+    let mut v: Vec<String> = c.log.iter().filter(|l| c.open || l.1.elapsed() < SHOW).map(|l| l.0.clone()).collect();
+    let skip = v.len().saturating_sub(LINES);
+    v.drain(..skip);
+    if c.open {
+        v.push(format!("> {}_", c.buf));
+    }
+    v
+}
+
+/// Worker tick: runs one typed line.
+pub fn tick(g: &Game) {
+    let Some(line) = chat().pending.pop_front() else { return };
+    let out = crate::guard("chat command", || run(g, &line));
+    log!("chat: {line} -> {}", out.replace('\n', " | "));
+    say(&out);
+}
+
+// ---------------------------------------------------------------------------------------------
+// matching
+
+fn norm(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur.push((prev[j] + usize::from(ca != *cb)).min(prev[j + 1] + 1).min(cur[j] + 1));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+fn subsequence(q: &str, n: &str) -> bool {
+    let mut it = n.chars();
+    q.chars().all(|c| it.any(|x| x == c))
+}
+
+/// Fuzzy pick: exact, then prefix, then contains, then the letters in order, then a near miss
+/// (edit distance up to a third of the query); shortest name wins each tier.
+pub(crate) fn best_match(names: &[&str], query: &str) -> Option<usize> {
+    let q = norm(query);
+    if q.is_empty() {
+        return None;
+    }
+    let n: Vec<String> = names.iter().map(|s| norm(s)).collect();
+    let shortest = |f: &dyn Fn(&str) -> bool| n.iter().enumerate().filter(|(_, x)| f(x)).min_by_key(|(_, x)| x.len()).map(|(i, _)| i);
+    shortest(&|x| x == q)
+        .or_else(|| shortest(&|x| x.starts_with(&q)))
+        .or_else(|| shortest(&|x| x.contains(&q)))
+        .or_else(|| if q.len() >= 3 { shortest(&|x| subsequence(&q, x)) } else { None })
+        .or_else(|| {
+            let max = (q.len() / 3).max(1);
+            n.iter().enumerate().map(|(i, x)| (distance(&q, x), i)).filter(|d| d.0 <= max).min().map(|d| d.1)
+        })
+}
+
+fn list(names: &[&str], filter: &str, what: &str) -> String {
+    let f = norm(filter);
+    let hits: Vec<&str> = names.iter().copied().filter(|n| f.is_empty() || norm(n).contains(&f)).collect();
+    log!("chat: {what}: {}", hits.join(" "));
+    let mut s = format!("{} {what}: {}", hits.len(), hits.iter().take(40).copied().collect::<Vec<_>>().join(" "));
+    if hits.len() > 40 {
+        s += " ... (all in the worldsmith log; /e list <filter>)";
+    }
+    s
+}
+
+// ---------------------------------------------------------------------------------------------
+// commands
+
+fn words(s: &str) -> Vec<String> {
+    s.split_whitespace().map(str::to_string).collect()
+}
+
+/// The actions (act) and group activities (group) emotes pick from: (name, is group).
+fn emotes(g: &Game) -> Vec<(String, bool)> {
+    let acts = words(&crate::actions::run_by_name(g, "list", false));
+    let groups = words(&crate::moves::group_cmd(g, &["list"]));
+    acts.into_iter().map(|a| (a, false)).chain(groups.into_iter().map(|n| (n, true))).collect()
+}
+
+fn emote(g: &Game, query: &str, only: Option<&str>) -> String {
+    let all: Vec<(String, bool)> = emotes(g).into_iter().filter(|e| only.is_none_or(|o| e.0.contains(o))).collect();
+    let names: Vec<&str> = all.iter().map(|e| e.0.as_str()).collect();
+    if query.is_empty() {
+        return match names.first() {
+            Some(_) => emote_at(g, &all, 0),
+            None => "no emotes".into(),
+        };
+    }
+    match best_match(&names, query) {
+        Some(i) => emote_at(g, &all, i),
+        None => format!("no emote like {query} (/e list)"),
+    }
+}
+
+fn emote_at(g: &Game, all: &[(String, bool)], i: usize) -> String {
+    let (n, group) = &all[i];
+    let r = if *group { crate::moves::group_cmd(g, &[n]) } else { crate::actions::run_by_name(g, n, false) };
+    format!("{n}: {r}")
+}
+
+/// ROOT menu row by label (menu.rs run_action).
+fn row(g: &Game, label: &str) -> String {
+    match crate::menu::root_id(label) {
+        Some(i) => crate::menu::run_action(g, i),
+        None => format!("no menu row {label}"),
+    }
+}
+
+/// toggles.rs switch by name, as the menu row flips it.
+fn toggle(name: &str) -> String {
+    match crate::toggles::NAMES.iter().position(|n| *n == name) {
+        Some(i) => format!("{name}: {}", if crate::toggles::toggle(i) { "on" } else { "off" }),
+        None => format!("no toggle {name}"),
+    }
+}
+
+/// You: (entity, position, forward).
+fn me(g: &Game) -> Option<(u64, [f32; 3], [f32; 2])> {
+    let ped = crate::game::player_ped(g).ok()?;
+    let p = crate::game::world_position(ped)?;
+    let rot = crate::mem::read::<[[f32; 4]; 3]>(ped + 0x40)?;
+    Some((ped, p, [rot[1][0], rot[1][1]]))
+}
+
+/// The Director's selected person, else the nearest within 30 m.
+fn target(g: &Game, me: u64, at: [f32; 3]) -> Option<u64> {
+    if let Some(p) = crate::director::selected_ped() {
+        return Some(p);
+    }
+    let d = |e: &u64| crate::game::world_position(*e).map_or(f32::MAX, |q| (q[0] - at[0]).hypot(q[1] - at[1]));
+    crate::people::peds_near(g, me, at, 30.0).into_iter().filter(|e| d(e) < 30.0).min_by(|a, b| d(a).total_cmp(&d(b)))
+}
+
+fn spawn_car(g: &Game, query: &str, seat: bool) -> String {
+    if query.is_empty() {
+        return "usage: /car <model>".into();
+    }
+    let Some((name, hash, size)) = crate::menu::find_vehicle(query) else { return format!("no vehicle like {query}") };
+    let before = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
+    let r = crate::menu::spawn_entry(g, crate::menu::Kind::Vehicle, &name, hash, size);
+    if !seat {
+        return r;
+    }
+    let v = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
+    match me(g) {
+        Some((ped, ..)) if v != 0 && v != before && crate::spawn::seat_driver(g, ped, v) => format!("{r}, in the driver's seat"),
+        _ => format!("{r} (could not seat you)"),
+    }
+}
+
+fn delete_vehicle(g: &Game) -> String {
+    let Some(v) = crate::vehx::my_vehicle_now(g).or_else(|| crate::vehx::mine_or_nearest(g, 6.0)) else { return "no vehicle in or within 6 m".into() };
+    crate::spawn::delete_one(g, v);
+    "vehicle deleted".into()
+}
+
+fn teleport(g: &Game, args: &[&str]) -> String {
+    let Some((ped, ..)) = me(g) else { return "no player".into() };
+    match args {
+        [] | ["waypoint" | "wp" | "marker" | "map"] => crate::menu::teleport_waypoint(g, ped),
+        ["objective" | "mission"] => row(g, "To mission objective"),
+        [_, _, _] if crate::teleports::parse_coords(&args.join(" ")).is_some() => crate::teleports::to_coords(g, &args.join(" ")),
+        _ => {
+            let q = args.join(" ");
+            match best_match(&crate::teleports::PLACES, &q) {
+                Some(i) => crate::teleports::go(g, crate::teleports::IDS[i]),
+                None => format!("no landmark like {q}: {}", crate::teleports::PLACES.join(", ")),
+            }
+        }
+    }
+}
+
+fn bring_or_goto(g: &Game, bring: bool) -> String {
+    let Some((ped, p, f)) = me(g) else { return "no player".into() };
+    let Some(other) = target(g, ped, p) else { return "no person selected or within 30 m".into() };
+    let ok = if bring {
+        crate::spawn::teleport(g, other, [p[0] + f[0] * 1.5, p[1] + f[1] * 1.5, p[2]])
+    } else {
+        match crate::game::world_position(other) {
+            Some(q) => crate::spawn::teleport(g, ped, [q[0] - f[0] * 1.5, q[1] - f[1] * 1.5, q[2]]),
+            None => false,
+        }
+    };
+    match (ok, bring) {
+        (true, true) => "brought them to you".into(),
+        (true, false) => "went to them".into(),
+        (false, _) => "teleport failed".into(),
+    }
+}
+
+fn spawn_ped(g: &Game, query: &str) -> String {
+    if query.is_empty() {
+        return "usage: /spawnped <model> (names from ped-models.tsv)".into();
+    }
+    let models = crate::people::models();
+    let names: Vec<&str> = models.iter().map(|m| m.1.as_str()).collect();
+    let Some(i) = best_match(&names, query) else { return format!("no person model like {query}") };
+    crate::people::choose(models[i].0, &models[i].1);
+    format!("{}: {}", models[i].1, crate::people::spawn(g))
+}
+
+fn body_size(g: &Game, args: &[&str]) -> String {
+    let [part, k] = args else { return format!("usage: /size <part> <k>; parts: {}", crate::bodyscale::PARTS.join(", ")) };
+    let p = part.parse::<usize>().ok().filter(|&p| p < crate::bodyscale::PARTS.len()).or_else(|| best_match(&crate::bodyscale::PARTS, part));
+    match p {
+        Some(p) => crate::bodyscale::run_line(g, &format!("size {p} {k}")),
+        None => format!("no body part like {part}: {}", crate::bodyscale::PARTS.join(", ")),
+    }
+}
+
+fn pick_and_run(g: &Game, list_out: &str, args: &[&str], what: &str, run: impl Fn(&Game, &[&str]) -> String) -> String {
+    match args {
+        [] | ["list"] => list(&list_out.split_whitespace().collect::<Vec<_>>(), "", what),
+        ["list", f, ..] => list(&list_out.split_whitespace().collect::<Vec<_>>(), f, what),
+        ["stop", ..] => run(g, args),
+        [n, rest @ ..] => {
+            let names: Vec<&str> = list_out.split_whitespace().collect();
+            match best_match(&names, n) {
+                Some(i) => {
+                    let mut a = vec![names[i]];
+                    a.extend_from_slice(rest);
+                    format!("{}: {}", names[i], run(g, &a))
+                }
+                None => format!("no {what} like {n} (/{what} list)"),
+            }
+        }
+    }
+}
+
+fn set_key(arg: &str) -> String {
+    let k = match arg {
+        "slash" | "/" => Some(SLASH),
+        "t" => Some(T),
+        h => u16::from_str_radix(h.trim_start_matches("0x"), 16).ok().filter(|v| (0x30..=0xfe).contains(v)),
+    };
+    match k {
+        Some(k) => {
+            KEY.store(k, Ordering::Relaxed);
+            format!("chat opens with {}", key_label(k))
+        }
+        None => format!("chat key: {} (/chatkey slash|t|<vk hex>)", key_label(KEY.load(Ordering::Relaxed))),
+    }
+}
+
+fn key_label(k: u16) -> String {
+    match k {
+        SLASH => "/".into(),
+        0x41..=0x5a | 0x30..=0x39 => ((k as u8) as char).to_string(),
+        k => format!("key {k:#x}"),
+    }
+}
+
+/// The dev command channels' dispatch: dir / tp (director), event, rob, combat, the rest
+/// bodyscale::run_line (act, pose, group, scene, move, size, height, undress, restore, nat, menu...).
+pub(crate) fn dev(g: &Game, line: &str) -> String {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    match w.first().copied() {
+        Some("dir") => crate::director::devcmd(g, &w[1..]),
+        Some("tp") => crate::teleports::to_coords(g, line),
+        Some("event") => crate::events::run_line(g, line),
+        Some("rob") => crate::robbery::run_line(g, line),
+        Some("combat") => crate::combat::run_line(line),
+        _ => crate::bodyscale::run_line(g, line),
+    }
+}
+
+/// One typed line: its output (lines separated by '\n').
+fn run(g: &Game, line: &str) -> String {
+    let line = line.trim().trim_start_matches('/').trim();
+    let (cmd, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(c, r)| (c, r.trim()));
+    let cmd = cmd.to_ascii_lowercase();
+    let args: Vec<&str> = rest.split_whitespace().collect();
+    match (cmd.as_str(), args.as_slice()) {
+        ("help" | "?" | "commands", _) => HELP.join("\n"),
+        ("clear", _) => {
+            chat().log.clear();
+            String::new()
+        }
+        ("e" | "emote", [] | ["list"]) | ("emotes", []) => list(&emotes(g).iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), "", "emotes"),
+        ("e" | "emote", ["list", f, ..]) | ("emotes", [f, ..]) => list(&emotes(g).iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), f, "emotes"),
+        ("e" | "emote", ["stop" | "c" | "cancel"]) | ("stop", _) => crate::actions::run_by_name(g, "stop", false),
+        ("e" | "emote", _) => emote(g, rest, None),
+        ("dance", _) => emote(g, rest, Some("dance")),
+        ("pose", _) => pick_and_run(g, &crate::moves::pose_cmd(g, &["list"]), &args, "pose", crate::moves::pose_cmd),
+        ("scene", _) => pick_and_run(g, &crate::scene::run_by_name(g, &["list"]), &args, "scene", crate::scene::run_by_name),
+        ("tp" | "teleport", _) => teleport(g, &args),
+        ("car" | "spawn" | "veh", _) => spawn_car(g, rest, false),
+        ("givecar", _) => spawn_car(g, rest, true),
+        ("dv" | "delveh", _) => delete_vehicle(g),
+        ("fix" | "repair", _) => row(g, "Fix vehicle"),
+        ("clean", _) => toggle("Always clean vehicle"),
+        ("dirty", _) => row(g, "Make vehicle filthy"),
+        ("flip", _) => row(g, "Flip upright"),
+        ("heal", _) => row(g, "Heal"),
+        ("armor" | "armour", _) => row(g, "Armor"),
+        ("god", _) => row(g, "Invincible (god mode)"),
+        ("revive", _) => match me(g) {
+            Some((ped, ..)) if crate::player::heal(g, ped) => "revived: full health".into(),
+            Some(_) => "could not heal".into(),
+            None => "no player".into(),
+        },
+        ("noclip" | "fly", _) => toggle("Noclip"),
+        ("freeze", _) => toggle("Freeze time of day"),
+        ("weather", []) => format!("weather: {}", crate::toggles::WEATHERS.iter().map(|w| w.0).collect::<Vec<_>>().join(", ")),
+        ("weather", _) => {
+            let names: Vec<&str> = crate::toggles::WEATHERS.iter().map(|w| w.0).collect();
+            match best_match(&names, rest) {
+                Some(i) => crate::toggles::set_weather(i),
+                None => format!("no weather like {rest}: {}", names.join(", ")),
+            }
+        }
+        ("time", [h, ..]) => match h.split(':').next().and_then(|h| h.parse::<i32>().ok()).filter(|h| (0..24).contains(h)) {
+            Some(h) => {
+                crate::player::set_time(g, h);
+                format!("time {h:02}:00")
+            }
+            None => "usage: /time <0-23>".into(),
+        },
+        ("time", []) => "usage: /time <0-23>".into(),
+        ("size", _) => body_size(g, &args),
+        ("height", _) => crate::height::devcmd(g, &args),
+        ("undress", _) if crate::outfit::active() => "already undressed (/dress)".into(),
+        ("undress", _) => crate::outfit::toggle(g),
+        ("dress", _) if !crate::outfit::active() => "you are dressed".into(),
+        ("dress", _) => crate::outfit::toggle(g),
+        ("walk", _) => {
+            let names = crate::walk::walk_names();
+            match best_match(&names, rest) {
+                Some(k) => crate::walk::set_walk(g, k),
+                None => format!("walk styles: {}", names.join(", ")),
+            }
+        }
+        ("mood", _) => {
+            let names = crate::walk::mood_names();
+            match best_match(&names, rest) {
+                Some(k) => crate::walk::set_mood(k),
+                None => format!("moods: {}", names.join(", ")),
+            }
+        }
+        ("me", _) if !rest.is_empty() => format!("* {rest}"),
+        ("ooc", _) if !rest.is_empty() => format!("[OOC] you: {rest}"),
+        ("report", _) => {
+            log!("chat: report: {rest}");
+            "report noted in the worldsmith log (single player: nobody else reads it)".into()
+        }
+        ("giveweapon" | "weapons" | "weapon", _) => row(g, "Give weapons"),
+        ("spawnped" | "ped", _) => spawn_ped(g, rest),
+        ("bring", _) => bring_or_goto(g, true),
+        ("goto", _) => bring_or_goto(g, false),
+        ("chatkey", _) => set_key(rest),
+        ("attach", [] | ["list"]) => crate::weaponmods::devcmd(&["attach", "list"]),
+        ("attach", [n, ..]) => crate::weaponmods::devcmd(&["attach", n]),
+        ("detach", [n, ..]) => crate::weaponmods::devcmd(&["detach", n]),
+        _ => match dev(g, line) {
+            r if r == "unknown" => format!("unknown command /{cmd} (/help)"),
+            r => r,
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// settings
+
+pub fn to_settings() -> String {
+    format!("chat_key={:x}\n", KEY.load(Ordering::Relaxed))
+}
+
+pub fn from_settings(v: Option<&str>) {
+    if let Some(k) = v.and_then(|v| u16::from_str_radix(v.trim(), 16).ok()).filter(|v| (0x30..=0xfe).contains(v)) {
+        KEY.store(k, Ordering::Relaxed);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// drawing (menu.rs's overlay window, bottom left)
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// The box as premultiplied BGRA pixels: (width, height, pixels).
+pub fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::*;
+    let lines = shown();
+    if lines.is_empty() {
+        return None;
+    }
+    let open = chat().open;
+    let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);
+    let (w, line_h, pad) = ((760.0 * k) as i32, (24.0 * k) as i32, (8.0 * k) as i32);
+    let h = pad * 2 + line_h * lines.len() as i32;
+    let mut cover = vec![0u32; (w * h) as usize];
+    unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let dc = CreateCompatibleDC(screen);
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        let mut bits = std::ptr::null_mut();
+        let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if bmp.is_null() || bits.is_null() {
+            DeleteDC(dc);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            return None;
+        }
+        let old = SelectObject(dc, bmp);
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, 0x00ff_ffff);
+        let font = CreateFontW(-((17.0 * k) as i32), 0, 0, 0, 600, 0, 0, 0, 0, 0, 0, ANTIALIASED_QUALITY as u32, 0, wide("Consolas").as_ptr());
+        let old_font = SelectObject(dc, font);
+        for (n, l) in lines.iter().enumerate() {
+            let t = wide(l);
+            let mut r = RECT { left: pad, top: pad + line_h * n as i32, right: w - pad, bottom: pad + line_h * (n as i32 + 1) };
+            DrawTextW(dc, t.as_ptr(), (t.len() - 1) as i32, &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        }
+        GdiFlush();
+        let n = cover.len();
+        cover.copy_from_slice(std::slice::from_raw_parts(bits as *const u32, n));
+        // deselect before deleting (see hud.rs: a selected font is not freed)
+        SelectObject(dc, old_font);
+        SelectObject(dc, old);
+        DeleteObject(font);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        ReleaseDC(std::ptr::null_mut(), screen);
+    }
+    let input_top = if open { pad + line_h * (lines.len() as i32 - 1) } else { i32::MAX };
+    let px = cover
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            let t = (c >> 8 & 0xff) as f32 / 255.0;
+            let y = i as i32 / w;
+            // the input line sits on a darker band
+            let a = if y >= input_top { 0.78 } else { 0.5 } + 0.22 * t;
+            let v = (255.0 * t) as u32;
+            let a8 = (a.min(1.0) * 255.0) as u32;
+            a8 << 24 | v << 16 | v << 8 | v
+        })
+        .collect();
+    Some((w, h, px))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_matching() {
+        let n = ["dance_club", "dance", "wave", "sit_ground", "pushups", "Vice City airport", "Vice Beach"];
+        assert_eq!(best_match(&n, "dance"), Some(1), "exact wins");
+        assert_eq!(best_match(&n, "DANCE_CLUB"), Some(0));
+        assert_eq!(best_match(&n, "sit"), Some(3), "prefix");
+        assert_eq!(best_match(&n, "ground"), Some(3), "contains");
+        assert_eq!(best_match(&n, "airport"), Some(5));
+        assert_eq!(best_match(&n, "vcbeach"), Some(6), "letters in order");
+        assert_eq!(best_match(&n, "wabe"), Some(2), "near miss");
+        assert_eq!(best_match(&n, "zzzz"), None);
+        assert_eq!(best_match(&n, ""), None);
+        assert_eq!(best_match(&crate::teleports::PLACES, "strip"), crate::teleports::PLACES.iter().position(|p| *p == "Strip club"));
+    }
+
+    #[test]
+    fn keys_type_characters() {
+        assert_eq!(char_of(0x41, false), Some('a'));
+        assert_eq!(char_of(0x41, true), Some('A'));
+        assert_eq!(char_of(0x31, true), Some('!'));
+        assert_eq!(char_of(0xbf, false), Some('/'));
+        assert_eq!(char_of(0xbd, true), Some('_'));
+        assert_eq!(char_of(0x20, false), Some(' '));
+        assert_eq!(char_of(0x6d, false), Some('-'));
+        assert_eq!(char_of(0x70, false), None, "F1 types nothing");
+    }
+
+    #[test]
+    fn tab_completes() {
+        assert_eq!(complete("/wea"), ("/weather ".to_string(), None));
+        let (b, hint) = complete("/g");
+        assert!(b.starts_with("/g") && hint.is_some_and(|h| h.contains("god") && h.contains("goto")));
+        assert_eq!(complete("/emote dan").0, "/emote dan", "arguments are left alone");
+        assert_eq!(complete("/zzz").0, "/zzz");
+        let (b, _) = complete("/giv");
+        assert_eq!(b, "/give", "common prefix of givecar and giveweapon");
+    }
+
+    #[test]
+    fn wraps_long_output() {
+        let long = vec!["word"; 60].join(" ");
+        let w = wrap(&long);
+        assert!(w.len() > 1 && w.iter().all(|l| l.chars().count() <= WRAP));
+        assert_eq!(wrap(""), vec![String::new()]);
+    }
+
+    #[test]
+    fn rows_and_toggles_exist() {
+        for l in ["Fix vehicle", "Make vehicle filthy", "Flip upright", "Heal", "Armor", "Invincible (god mode)", "Give weapons", "To mission objective"] {
+            assert!(crate::menu::root_id(l).is_some(), "{l}");
+        }
+        for t in ["Always clean vehicle", "Noclip", "Freeze time of day"] {
+            assert!(crate::toggles::NAMES.contains(&t), "{t}");
+        }
+        for c in COMMANDS {
+            assert_eq!(COMMANDS.iter().filter(|x| **x == c).count(), 1, "{c} listed twice");
+        }
+    }
+
+    #[test]
+    fn chat_key_setting() {
+        assert_eq!(set_key("t"), "chat opens with T");
+        assert_eq!(to_settings(), "chat_key=54\n");
+        from_settings(Some("bf"));
+        assert_eq!(KEY.load(Ordering::Relaxed), SLASH);
+        from_settings(Some("5"));
+        assert_eq!(KEY.load(Ordering::Relaxed), SLASH, "out of range ignored");
+    }
+
+    #[test]
+    fn history_and_editing() {
+        // the hook only sees keys while the game has focus: drive on_key directly
+        let type_line = |s: &str| {
+            for ch in s.chars() {
+                let vk = match ch {
+                    'a'..='z' => ch.to_ascii_uppercase() as u16,
+                    ' ' => 0x20,
+                    _ => unreachable!(),
+                };
+                assert!(on_key(vk, true, false));
+            }
+        };
+        KEY.store(SLASH, Ordering::Relaxed);
+        assert!(!on_key(0x41, true, false), "closed: keys pass");
+        assert!(on_key(SLASH, true, false), "opens");
+        type_line("heal");
+        assert!(on_key(0x08, true, false));
+        type_line("l");
+        assert!(!on_key(0x41, false, false), "key ups pass");
+        assert!(on_key(0x0d, true, false));
+        assert!(!chat().open);
+        assert_eq!(chat().pending.pop_front().as_deref(), Some("/heal"));
+        assert!(on_key(SLASH, true, false));
+        assert!(on_key(0x26, true, false));
+        assert_eq!(chat().buf, "/heal", "Up recalls");
+        assert!(on_key(0x1b, true, false));
+        assert!(!chat().open && chat().pending.is_empty(), "Esc cancels");
+    }
+}

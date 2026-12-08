@@ -611,107 +611,113 @@ pub fn devcmd(g: &Game) {
     let text = std::fs::read_to_string(&work).unwrap_or_default();
     let _ = std::fs::remove_file(&work);
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let w: Vec<&str> = line.split_whitespace().collect();
-        let out = match w.as_slice() {
-            ["size", p, k] => match (p.parse::<usize>(), k.parse::<u8>()) {
-                (Ok(p), Ok(k)) if p < N => {
-                    let m = MODEL[0].load(Ordering::Relaxed);
-                    let mut st = STORE.lock().unwrap();
-                    let e = st.get_or_insert_with(HashMap::new).entry(m).or_insert(DEF);
-                    let (lo, hi, _) = range(p);
-                    e[p] = k.clamp(lo as u8, hi as u8);
-                    drop(st);
-                    publish();
-                    ensure_hook(g);
-                    format!("{m:08x} part {p} = {}", value(p, usize::from(k)))
-                }
-                _ => "bad size".into(),
-            },
-            ["undress"] => crate::outfit::toggle(g),
-            ["restore"] => crate::outfit::restore_all(g),
-            ["heading", d] => {
-                let d: f32 = d.parse().unwrap_or(0.0);
-                match crate::game::current_player_ped(g) {
-                    Ok(me) => format!("{:?}", crate::scriptthread::entity_cmd(g.base, me, 0xBA3B_9AE4_30D4_63F9, &[u64::from(d.to_bits())])),
-                    Err(e) => e,
-                }
-            }
-            ["playas", k, name] => match u64::from_str_radix(k, 16) {
-                Ok(k) => crate::swap::play_as(g, k, name),
-                Err(_) => "bad key".into(),
-            },
-            ["press", b, ms] => {
-                let mask = match *b {
-                    "a" => 0x4,
-                    "b" => 0x8,
-                    "x" => 0x10,
-                    "y" => 0x20,
-                    "menu" => 0x1,
-                    "view" => 0x2,
-                    "up" => 0x40,
-                    "down" => 0x80,
-                    "left" => 0x100,
-                    "right" => 0x200,
-                    _ => 0,
-                };
-                format!("{}", crate::larp::press(mask, ms.parse().unwrap_or(150)))
-            }
-            ["cam", "off"] => dev_cam(g, None),
-            ["cam", a, d, z, pitch] => dev_cam(g, Some([a.parse().unwrap_or(0.0), d.parse().unwrap_or(2.0), z.parse().unwrap_or(0.3), pitch.parse().unwrap_or(0.0)])),
-            ["camrot"] => {
-                let r = crate::scriptthread::call(|| crate::scriptthread::native(0xA7D6_A859_FDAD_2D4A, &[2]).map(|r| crate::scriptthread::to_v3(&r))).flatten();
-                let c = crate::scriptthread::call(|| crate::scriptthread::native(0xF467_A691_A6AC_DFDF, &[]).map(|r| crate::scriptthread::to_v3(&r))).flatten();
-                let me = crate::game::current_player_ped(g).ok();
-                format!("rot {r:?} coord {c:?} ped {:?} heading {:?}", me.and_then(crate::game::world_position), me.and_then(|m| crate::scriptthread::entity_cmd(g.base, m, 0x91D0_AAF8_3DCF_226A, &[])))
-            }
-            ["toggle", i] => i.parse::<usize>().map_or("bad".into(), |i| format!("{} {}", crate::toggles::NAMES.get(i).unwrap_or(&"?"), crate::toggles::toggle(i))),
-            ["level", k, n] => match (k.parse::<usize>(), n.parse::<u32>()) {
-                (Ok(k), Ok(n)) if k < 2 => {
-                    crate::toggles::set_level(k, n);
-                    crate::toggles::level_label(k)
-                }
-                _ => "bad".into(),
-            },
-            ["tp", x, y, z] => match (crate::game::current_player_ped(g), x.parse::<f32>(), y.parse::<f32>(), z.parse::<f32>()) {
-                (Ok(me), Ok(x), Ok(y), Ok(z)) => format!("{}", crate::spawn::teleport(g, me, [x, y, z])),
-                _ => "bad".into(),
-            },
-            ["hour", h] => {
-                crate::player::set_time(g, h.parse().unwrap_or(12));
-                "set".into()
-            }
-            ["back"] => crate::swap::back_to_me(),
-            ["lead"] => crate::swap::switch_lead(),
-            ["skin", rest @ ..] => skin(g, rest),
-            // raw: nat <hash hex> [f1.0 | i3 | hname]...: a native on the player ped, for probing
-            ["nat", h, rest @ ..] => match (crate::game::current_player_ped(g), u64::from_str_radix(h.trim_start_matches("0x"), 16)) {
-                (Ok(me), Ok(h)) => {
-                    let a: Vec<u64> = rest.iter().map(|x| arg(x)).collect();
-                    format!("{:x?}", crate::scriptthread::entity_cmd(g.base, me, h, &a))
-                }
-                _ => "bad".into(),
-            },
-            ["bones", which] => dump_bones(which),
-            ["probe"] => {
-                PROBE_ONCE.store(true, Ordering::Relaxed);
-                "next update logs every bone".into()
-            }
-            ["act", n] => crate::actions::run_by_name(g, n, false),
-            ["act", n, "all"] => crate::actions::run_by_name(g, n, true),
-            ["scene", rest @ ..] => crate::scene::run_by_name(g, rest),
-            ["move", rest @ ..] => crate::moves::devcmd(g, rest),
-            ["pose", rest @ ..] => crate::moves::pose_cmd(g, rest),
-            ["group", rest @ ..] => crate::moves::group_cmd(g, rest),
-            ["height", rest @ ..] => crate::height::devcmd(g, rest),
-            ["handling", rest @ ..] => crate::handling_vi::devcmd(g, rest),
-            ["vehicle", "mods", rest @ ..] => crate::vehmods::devcmd(g, rest),
-            ["pedtest", rest @ ..] => crate::pedtest::devcmd(g, rest),
-            ["stress", rest @ ..] => crate::stress::devcmd(g, rest),
-            ["menu", rest @ ..] => crate::menu::devcmd(rest),
-            ["mark", ..] => String::new(),
-            _ => "unknown".into(),
-        };
+        let out = run_line(g, line);
         log!("devcmd: {line} -> {out}");
+    }
+}
+
+/// One command line, as the file channel and the chat box run it.
+pub(crate) fn run_line(g: &Game, line: &str) -> String {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    match w.as_slice() {
+        ["size", p, k] => match (p.parse::<usize>(), k.parse::<u8>()) {
+            (Ok(p), Ok(k)) if p < N => {
+                let m = MODEL[0].load(Ordering::Relaxed);
+                let mut st = STORE.lock().unwrap();
+                let e = st.get_or_insert_with(HashMap::new).entry(m).or_insert(DEF);
+                let (lo, hi, _) = range(p);
+                e[p] = k.clamp(lo as u8, hi as u8);
+                drop(st);
+                publish();
+                ensure_hook(g);
+                format!("{m:08x} part {p} = {}", value(p, usize::from(k)))
+            }
+            _ => "bad size".into(),
+        },
+        ["undress"] => crate::outfit::toggle(g),
+        ["restore"] => crate::outfit::restore_all(g),
+        ["heading", d] => {
+            let d: f32 = d.parse().unwrap_or(0.0);
+            match crate::game::current_player_ped(g) {
+                Ok(me) => format!("{:?}", crate::scriptthread::entity_cmd(g.base, me, 0xBA3B_9AE4_30D4_63F9, &[u64::from(d.to_bits())])),
+                Err(e) => e,
+            }
+        }
+        ["playas", k, name] => match u64::from_str_radix(k, 16) {
+            Ok(k) => crate::swap::play_as(g, k, name),
+            Err(_) => "bad key".into(),
+        },
+        ["press", b, ms] => {
+            let mask = match *b {
+                "a" => 0x4,
+                "b" => 0x8,
+                "x" => 0x10,
+                "y" => 0x20,
+                "menu" => 0x1,
+                "view" => 0x2,
+                "up" => 0x40,
+                "down" => 0x80,
+                "left" => 0x100,
+                "right" => 0x200,
+                _ => 0,
+            };
+            format!("{}", crate::larp::press(mask, ms.parse().unwrap_or(150)))
+        }
+        ["cam", "off"] => dev_cam(g, None),
+        ["cam", a, d, z, pitch] => dev_cam(g, Some([a.parse().unwrap_or(0.0), d.parse().unwrap_or(2.0), z.parse().unwrap_or(0.3), pitch.parse().unwrap_or(0.0)])),
+        ["camrot"] => {
+            let r = crate::scriptthread::call(|| crate::scriptthread::native(0xA7D6_A859_FDAD_2D4A, &[2]).map(|r| crate::scriptthread::to_v3(&r))).flatten();
+            let c = crate::scriptthread::call(|| crate::scriptthread::native(0xF467_A691_A6AC_DFDF, &[]).map(|r| crate::scriptthread::to_v3(&r))).flatten();
+            let me = crate::game::current_player_ped(g).ok();
+            format!("rot {r:?} coord {c:?} ped {:?} heading {:?}", me.and_then(crate::game::world_position), me.and_then(|m| crate::scriptthread::entity_cmd(g.base, m, 0x91D0_AAF8_3DCF_226A, &[])))
+        }
+        ["toggle", i] => i.parse::<usize>().map_or("bad".into(), |i| format!("{} {}", crate::toggles::NAMES.get(i).unwrap_or(&"?"), crate::toggles::toggle(i))),
+        ["level", k, n] => match (k.parse::<usize>(), n.parse::<u32>()) {
+            (Ok(k), Ok(n)) if k < 2 => {
+                crate::toggles::set_level(k, n);
+                crate::toggles::level_label(k)
+            }
+            _ => "bad".into(),
+        },
+        ["tp", x, y, z] => match (crate::game::current_player_ped(g), x.parse::<f32>(), y.parse::<f32>(), z.parse::<f32>()) {
+            (Ok(me), Ok(x), Ok(y), Ok(z)) => format!("{}", crate::spawn::teleport(g, me, [x, y, z])),
+            _ => "bad".into(),
+        },
+        ["hour", h] => {
+            crate::player::set_time(g, h.parse().unwrap_or(12));
+            "set".into()
+        }
+        ["back"] => crate::swap::back_to_me(),
+        ["lead"] => crate::swap::switch_lead(),
+        ["skin", rest @ ..] => skin(g, rest),
+        // raw: nat <hash hex> [f1.0 | i3 | hname]...: a native on the player ped, for probing
+        ["nat", h, rest @ ..] => match (crate::game::current_player_ped(g), u64::from_str_radix(h.trim_start_matches("0x"), 16)) {
+            (Ok(me), Ok(h)) => {
+                let a: Vec<u64> = rest.iter().map(|x| arg(x)).collect();
+                format!("{:x?}", crate::scriptthread::entity_cmd(g.base, me, h, &a))
+            }
+            _ => "bad".into(),
+        },
+        ["bones", which] => dump_bones(which),
+        ["probe"] => {
+            PROBE_ONCE.store(true, Ordering::Relaxed);
+            "next update logs every bone".into()
+        }
+        ["act", n] => crate::actions::run_by_name(g, n, false),
+        ["act", n, "all"] => crate::actions::run_by_name(g, n, true),
+        ["scene", rest @ ..] => crate::scene::run_by_name(g, rest),
+        ["move", rest @ ..] => crate::moves::devcmd(g, rest),
+        ["pose", rest @ ..] => crate::moves::pose_cmd(g, rest),
+        ["group", rest @ ..] => crate::moves::group_cmd(g, rest),
+        ["height", rest @ ..] => crate::height::devcmd(g, rest),
+        ["handling", rest @ ..] => crate::handling_vi::devcmd(g, rest),
+        ["vehicle", "mods", rest @ ..] => crate::vehmods::devcmd(g, rest),
+        ["weapon", rest @ ..] => crate::weaponmods::devcmd(rest),
+        ["pedtest", rest @ ..] => crate::pedtest::devcmd(g, rest),
+        ["stress", rest @ ..] => crate::stress::devcmd(g, rest),
+        ["menu", rest @ ..] => crate::menu::devcmd(rest),
+        ["mark", ..] => String::new(),
+        _ => "unknown".into(),
     }
 }
 
