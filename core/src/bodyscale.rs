@@ -696,6 +696,7 @@ pub fn devcmd(g: &Game) {
             ["group", rest @ ..] => crate::moves::group_cmd(g, rest),
             ["height", rest @ ..] => crate::height::devcmd(g, rest),
             ["handling", rest @ ..] => crate::handling_vi::devcmd(g, rest),
+            ["vehicle", "mods", rest @ ..] => crate::vehmods::devcmd(g, rest),
             ["pedtest", rest @ ..] => crate::pedtest::devcmd(g, rest),
             ["stress", rest @ ..] => crate::stress::devcmd(g, rest),
             ["mark", ..] => String::new(),

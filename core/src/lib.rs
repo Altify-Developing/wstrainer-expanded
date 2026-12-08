@@ -77,6 +77,7 @@ mod cheats;
 mod playerx;
 mod vehtune;
 mod vehx;
+mod vehmods;
 mod guardx;
 mod phone;
 
@@ -192,6 +193,7 @@ pub extern "C" fn ws_stop() {
     wallet::restore();
     handling::restore_all();
     handling_lab::restore_all();
+    vehmods::restore_all();
     toggles::shutdown();
     camerafov::shutdown();
     worldx::shutdown();
