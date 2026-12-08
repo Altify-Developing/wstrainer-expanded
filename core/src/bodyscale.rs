@@ -1,0 +1,628 @@
+// worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
+//! Body sizes: per body part scale for the played character and the partner.
+//!
+//! The hook sits on the entry of the per skeleton update that runs the secondary motion
+//! (the same update that calls the node evaluation `jiggle` hooks). Its third argument is the
+//! skeleton context: +0xc0 track table, +0xc8 skeleton (bone hash tables, as `jiggle` reads),
+//! +0xd8 the posed vector pool, +0xe0 a bone to track index table (u16, bit 15 = no track).
+//! A track record (12 bytes at table + 0x20 + 12 * track) holds u16 pool indices for the bone's
+//! two other channels and its scale (+4), the skeleton data index (+8, low 6 bits) and the bone
+//! inside that data (+0xa, low 11 bits); a pool lane of all ones means "use the bone default"
+//! (skeleton data + 0x28, 0x50 bytes per bone, scale at +0x20). The hook multiplies the bone's
+//! local scale before the update composes the skeleton, so children follow the scaled bone.
+//! Every step checks the data it reads and leaves the bone alone when anything looks wrong.
+
+use crate::lang::tr;
+use crate::locate::Game;
+use crate::log;
+use crate::mem::{ptr_ok, read, read_bytes};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+const EXPECT: u64 = u64::from_le_bytes([0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54]);
+const GET_ENTITY_MODEL: u64 = 0x6DEF_2C9A_2589_560C;
+const MAX_BONES: u32 = 0x478;
+const MARK: u32 = u32::MAX;
+
+pub const PARTS: [&str; 11] = ["Chest", "Stomach", "Buttocks", "Thighs", "Calves", "Upper arms", "Forearms", "Hands", "Feet", "Neck", "Head"];
+pub const WHO: [&str; 2] = ["you", "partner"];
+pub const STEPS: [f32; 14] = [0.25, 0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
+const ONE: u8 = 4;
+const N: usize = PARTS.len();
+pub const ACTIONS: usize = 600;
+pub const RESET: usize = ACTIONS + 2 * N;
+
+const fn joaat(s: &str) -> u32 {
+    let b = s.as_bytes();
+    let (mut h, mut i) = (0u32, 0);
+    while i < b.len() {
+        h = h.wrapping_add(b[i].to_ascii_lowercase() as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+        i += 1;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+macro_rules! j {
+    ($($s:literal),*) => { &[$(joaat($s)),*] };
+}
+
+/// Bone groups per part, best first: the first group with any bone in the skeleton is used.
+/// Leaf "roll" helper bones come first where they exist so the limb grows thicker without growing
+/// longer; the main bone is the fallback (its children then scale with it).
+const BONES: [&[&[u32]]; N] = [
+    &[&[0xB9F6_05FE], j!("SKEL_L_Breast", "SKEL_R_Breast", "RB_L_Breast", "RB_R_Breast", "MH_L_Breast", "MH_R_Breast")],
+    &[j!("MH_Belly", "SKEL_Belly", "RB_Belly", "MH_Stomach", "SKEL_Stomach")],
+    &[&[0x3082_960E, 0xB2A7_CDA2, joaat("MH_R_Butt")]],
+    &[j!("RB_L_ThighRoll", "RB_R_ThighRoll"), j!("SKEL_L_Thigh", "SKEL_R_Thigh")],
+    &[j!("SKEL_L_Calf", "SKEL_R_Calf")],
+    &[j!("RB_L_ArmRoll", "RB_R_ArmRoll"), j!("SKEL_L_UpperArm", "SKEL_R_UpperArm")],
+    &[j!("RB_L_ForeArmRoll", "RB_R_ForeArmRoll"), j!("SKEL_L_Forearm", "SKEL_R_Forearm")],
+    &[j!("SKEL_L_Hand", "SKEL_R_Hand")],
+    &[j!("SKEL_L_Foot", "SKEL_R_Foot")],
+    &[j!("RB_Neck_1"), j!("SKEL_Neck_1")],
+    &[j!("SKEL_Head")],
+];
+
+static AT: AtomicU64 = AtomicU64::new(0);
+static GATEWAY: AtomicU64 = AtomicU64::new(0);
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+static TARGET: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static MODEL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+static FACTOR: [[AtomicU32; N]; 2] = [const { [const { AtomicU32::new(0x3f80_0000) }; N] }; 2];
+static SEEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static STORE: Mutex<Option<HashMap<u32, [u8; N]>>> = Mutex::new(None);
+static PEDS: Mutex<[(u64, u64); 2]> = Mutex::new([(0, 0); 2]);
+
+struct Bone {
+    slot: u64,
+    def: [f32; 3],
+}
+
+struct Cache {
+    tracks: u64,
+    age: u32,
+    parts: Vec<Vec<Bone>>,
+}
+
+#[derive(Default)]
+struct Hook {
+    cache: HashMap<u64, Cache>,
+    wrote: HashMap<u64, ([u32; 3], [u32; 3])>,
+}
+static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+
+fn step_of(who: usize, part: usize) -> usize {
+    let m = MODEL[who].load(Ordering::Relaxed);
+    STORE.lock().unwrap().as_ref().and_then(|s| s.get(&m)).map_or(ONE, |v| v[part]) as usize % STEPS.len()
+}
+
+fn fmt(f: f32) -> String {
+    format!("{}x", (f * 100.0).round() / 100.0)
+}
+
+pub fn label(i: usize) -> String {
+    let (who, part) = ((i - ACTIONS) / N, (i - ACTIONS) % N);
+    let v = if MODEL[who].load(Ordering::Relaxed) == 0 { "-".to_string() } else { fmt(STEPS[step_of(who, part)]) };
+    format!("{} ({}): {v}", tr(PARTS[part]), tr(WHO[who]))
+}
+
+pub fn slider(i: usize) -> (Option<usize>, usize) {
+    let (who, part) = ((i - ACTIONS) / N, (i - ACTIONS) % N);
+    (Some(step_of(who, part)), STEPS.len())
+}
+
+pub fn step(g: &Game, i: usize, up: bool) -> String {
+    let (who, part) = ((i - ACTIONS) / N, (i - ACTIONS) % N);
+    let m = MODEL[who].load(Ordering::Relaxed);
+    if m == 0 {
+        return if who == 0 { "no player".into() } else { "no partner nearby".into() };
+    }
+    {
+        let mut s = STORE.lock().unwrap();
+        let e = s.get_or_insert_with(HashMap::new).entry(m).or_insert([ONE; N]);
+        let k = usize::from(e[part]).min(STEPS.len() - 1);
+        e[part] = if up { (k + 1).min(STEPS.len() - 1) } else { k.saturating_sub(1) } as u8;
+        if e.iter().all(|&v| v == ONE) {
+            s.as_mut().unwrap().remove(&m);
+        }
+    }
+    publish();
+    ensure_hook(g);
+    label(i)
+}
+
+pub fn reset(g: &Game) -> String {
+    let mut s = STORE.lock().unwrap();
+    if let Some(s) = s.as_mut() {
+        for m in &MODEL {
+            s.remove(&m.load(Ordering::Relaxed));
+        }
+    }
+    drop(s);
+    publish();
+    let _ = g;
+    "body sizes back to the game's".into()
+}
+
+pub fn reset_all() {
+    *STORE.lock().unwrap() = None;
+    publish();
+}
+
+fn publish() {
+    let s = STORE.lock().unwrap();
+    for who in 0..2 {
+        let m = MODEL[who].load(Ordering::Relaxed);
+        let v = s.as_ref().and_then(|s| s.get(&m)).copied().unwrap_or([ONE; N]);
+        for (p, k) in v.iter().enumerate() {
+            FACTOR[who][p].store(STEPS[usize::from(*k) % STEPS.len()].to_bits(), Ordering::SeqCst);
+        }
+    }
+}
+
+fn any_scaled() -> bool {
+    FACTOR.iter().flatten().any(|f| f.load(Ordering::Relaxed) != 1.0f32.to_bits())
+}
+
+pub fn to_settings() -> String {
+    let s = STORE.lock().unwrap();
+    let mut v: Vec<String> = s.iter().flatten().map(|(m, k)| format!("{m:08x}:{}", k.iter().map(|x| format!("{x:x}")).collect::<String>())).collect();
+    v.sort();
+    format!("body_sizes={}\n", v.join(","))
+}
+
+fn parse(text: &str) -> HashMap<u32, [u8; N]> {
+    text.split(',')
+        .filter_map(|e| {
+            let (m, k) = e.trim().split_once(':')?;
+            let m = u32::from_str_radix(m, 16).ok()?;
+            let d: Vec<u8> = k.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect::<Option<_>>()?;
+            let mut a = [ONE; N];
+            for (p, x) in d.iter().take(N).enumerate() {
+                a[p] = (*x).min(STEPS.len() as u8 - 1);
+            }
+            (m != 0 && a.iter().any(|&x| x != ONE)).then_some((m, a))
+        })
+        .collect()
+}
+
+pub fn from_settings(g: &Game, get: &dyn Fn(&str) -> Option<String>) {
+    let m = parse(&get("body_sizes").unwrap_or_default());
+    let any = !m.is_empty();
+    *STORE.lock().unwrap() = Some(m);
+    publish();
+    if any {
+        tick_now(g);
+    }
+}
+
+/// Worker tick: who is played, who is the partner, which skeleton context belongs to each.
+pub fn tick(g: &Game) {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    {
+        let mut l = LAST.lock().unwrap();
+        if l.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500)) {
+            return;
+        }
+        *l = Some(std::time::Instant::now());
+    }
+    tick_now(g);
+}
+
+fn tick_now(g: &Game) {
+    let has_store = STORE.lock().unwrap().as_ref().is_some_and(|s| !s.is_empty());
+    let Ok(me) = crate::game::player_ped(g) else {
+        clear_targets();
+        return;
+    };
+    let mut peds = *PEDS.lock().unwrap();
+    if peds[0].0 != me {
+        peds[0] = (me, 0);
+        MODEL[0].store(model_of(g, me).unwrap_or(0), Ordering::Relaxed);
+    }
+    static PARTNER_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    {
+        let mut t = PARTNER_AT.lock().unwrap();
+        if t.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3)) || (peds[1].0 != 0 && !alive(peds[1].0)) {
+            *t = Some(std::time::Instant::now());
+            let p = partner(g, me, MODEL[0].load(Ordering::Relaxed));
+            if p.map(|p| p.0) != Some(peds[1].0) {
+                peds[1] = (p.map_or(0, |p| p.0), 0);
+                MODEL[1].store(p.map_or(0, |p| p.1), Ordering::Relaxed);
+            }
+        }
+    }
+    publish();
+    if has_store && any_scaled() {
+        ensure_hook(g);
+    }
+    let seen = SEEN.lock().unwrap().clone();
+    for who in 0..2 {
+        let (ped, ctx) = peds[who];
+        let want = ped != 0 && FACTOR[who].iter().any(|f| f.load(Ordering::Relaxed) != 1.0f32.to_bits());
+        if !want {
+            TARGET[who].store(if ped != 0 { ctx } else { 0 }, Ordering::SeqCst);
+            continue;
+        }
+        if ctx != 0 && seen.contains(&ctx) {
+            TARGET[who].store(ctx, Ordering::SeqCst);
+            continue;
+        }
+        let found = find_ctx(ped, &seen).unwrap_or(0);
+        if found != ctx {
+            log!("body sizes: {} skeleton {}", WHO[who], if found != 0 { format!("found at {found:#x}") } else { "not found yet".into() });
+        }
+        peds[who].1 = found;
+        TARGET[who].store(found, Ordering::SeqCst);
+    }
+    *PEDS.lock().unwrap() = peds;
+    SEEN.lock().unwrap().clear();
+}
+
+fn clear_targets() {
+    for t in &TARGET {
+        t.store(0, Ordering::SeqCst);
+    }
+}
+
+fn alive(ped: u64) -> bool {
+    read::<u8>(ped + 0x30) == Some(3)
+}
+
+fn model_of(g: &Game, ped: u64) -> Option<u32> {
+    crate::scriptthread::entity_cmd(g.base, ped, GET_ENTITY_MODEL, &[]).map(|r| r[0] as u32).filter(|&m| m != 0)
+}
+
+/// The other lead within 60 m: the partner.
+fn partner(g: &Game, me: u64, my_model: u32) -> Option<(u64, u32)> {
+    let p = crate::game::world_position(me)?;
+    let near = crate::people::peds_near(g, me, p, 60.0);
+    let base = g.base;
+    crate::scriptthread::call(move || {
+        near.into_iter().find_map(|e| {
+            let m = crate::scriptthread::native(GET_ENTITY_MODEL, &crate::scriptthread::handle_of(base, e))?[0] as u32;
+            (crate::character::LEADS.contains(&m) && m != my_model).then_some((e, m))
+        })
+    })
+    .flatten()
+}
+
+/// The skeleton context the hook has seen that the ped points to (directly or one pointer deep).
+fn find_ctx(ped: u64, seen: &[u64]) -> Option<u64> {
+    if seen.is_empty() || !ptr_ok(ped) {
+        return None;
+    }
+    let words = |b: &[u8]| b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>();
+    let top = words(&read_bytes(ped, 0x2000).or_else(|| read_bytes(ped, 0x1000))?);
+    if let Some(&c) = top.iter().find(|v| seen.contains(v)) {
+        return Some(c);
+    }
+    for &p in top.iter().filter(|&&p| ptr_ok(p) && p != ped) {
+        if let Some(b) = read_bytes(p, 0x400)
+            && let Some(&c) = words(&b).iter().find(|v| seen.contains(v))
+        {
+            return Some(c);
+        }
+    }
+    None
+}
+
+fn ensure_hook(g: &Game) {
+    if AT.load(Ordering::SeqCst) != 0 || crate::toggles::dev_off(crate::toggles::DEV_JIGGLE) {
+        return;
+    }
+    let site = g.base + g.build.offsets.skel_update;
+    let ok = crate::vmhook::patch_with(
+        site,
+        EXPECT,
+        |t, back| {
+            GATEWAY.store(t + 16, Ordering::SeqCst);
+            stub(detour as extern "system" fn(u64, u64, u64, u64, u64) -> u64 as usize as u64, back)
+        },
+        3,
+    );
+    if ok {
+        AT.store(site, Ordering::SeqCst);
+        log!("body sizes: hooked");
+    } else {
+        log!("body sizes: not hooked");
+    }
+}
+
+fn stub(detour: u64, back: u64) -> Vec<u8> {
+    let mut c = vec![0x48, 0xb8];
+    c.extend(detour.to_le_bytes());
+    c.extend([0xff, 0xe0, 0xcc, 0xcc, 0xcc, 0xcc]);
+    c.extend(EXPECT.to_le_bytes());
+    c.extend([0xff, 0x25, 0, 0, 0, 0]);
+    c.extend(back.to_le_bytes());
+    c
+}
+
+pub fn remove() {
+    clear_targets();
+    let site = AT.swap(0, Ordering::SeqCst);
+    if site != 0 {
+        unsafe { crate::vmhook::store_code(site, EXPECT) };
+        log!("body sizes: unhooked");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    while IN_FLIGHT.load(Ordering::SeqCst) != 0 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    if let Some(h) = HOOK.lock().unwrap().take() {
+        for (slot, (orig, new)) in h.wrote {
+            let _ = put(slot, new, orig);
+        }
+    }
+}
+
+extern "system" fn detour(a: u64, b: u64, ctx: u64, d: u64, e: u64) -> u64 {
+    IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    crate::guard("body sizes", || before(ctx));
+    let original: extern "system" fn(u64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(GATEWAY.load(Ordering::SeqCst) as usize) };
+    let r = original(a, b, ctx, d, e);
+    IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    r
+}
+
+fn before(ctx: u64) {
+    if !ptr_ok(ctx) {
+        return;
+    }
+    if let Ok(mut s) = SEEN.try_lock()
+        && s.len() < 1024
+        && !s.contains(&ctx)
+    {
+        s.push(ctx);
+    }
+    let Some(who) = TARGET.iter().position(|t| t.load(Ordering::Relaxed) == ctx) else { return };
+    let f: [f32; N] = std::array::from_fn(|p| f32::from_bits(FACTOR[who][p].load(Ordering::Relaxed)));
+    let Ok(mut h) = HOOK.try_lock() else { return };
+    let h = h.get_or_insert_with(Hook::default);
+    if f.iter().all(|&x| x == 1.0) && h.wrote.is_empty() {
+        return;
+    }
+    let Some(tracks) = read::<u64>(ctx + 0xc0) else { return };
+    let stale = h.cache.get(&ctx).is_none_or(|c| c.tracks != tracks || c.age > 600);
+    if stale {
+        if h.cache.len() > 16 {
+            h.cache.clear();
+        }
+        match build(ctx) {
+            Some(c) => {
+                let found: Vec<usize> = c.parts.iter().map(Vec::len).collect();
+                if h.cache.get(&ctx).is_none_or(|o| o.tracks != tracks) {
+                    log!("body sizes: {} bones per part {found:?}", WHO[who]);
+                }
+                h.cache.insert(ctx, c);
+            }
+            None => {
+                h.cache.remove(&ctx);
+                return;
+            }
+        }
+    }
+    let Hook { cache, wrote } = h;
+    let Some(c) = cache.get_mut(&ctx) else { return };
+    c.age += 1;
+    for (p, bones) in c.parts.iter().enumerate() {
+        for bone in bones {
+            apply(bone, f[p], wrote);
+        }
+    }
+}
+
+fn apply(bone: &Bone, f: f32, wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
+    let Some(cur) = read::<[u32; 3]>(bone.slot) else { return };
+    let prev = wrote.get(&bone.slot).copied();
+    let orig = match prev {
+        Some((o, w)) if w == cur => o,
+        _ => cur,
+    };
+    if f == 1.0 {
+        if let Some((o, w)) = prev {
+            if w == cur {
+                let _ = put(bone.slot, w, o);
+            }
+            wrote.remove(&bone.slot);
+        }
+        return;
+    }
+    let Some(new) = scaled(orig, bone.def, f) else { return };
+    if put(bone.slot, cur, new) {
+        wrote.insert(bone.slot, (orig, new));
+    } else {
+        wrote.remove(&bone.slot);
+    }
+}
+
+fn scaled(orig: [u32; 3], def: [f32; 3], f: f32) -> Option<[u32; 3]> {
+    let mut out = [0u32; 3];
+    for i in 0..3 {
+        let base = if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) };
+        if !sane(base) {
+            return None;
+        }
+        out[i] = (base * f.clamp(STEPS[0], STEPS[STEPS.len() - 1])).to_bits();
+    }
+    Some(out)
+}
+
+fn sane(s: f32) -> bool {
+    s.is_finite() && (0.05..=20.0).contains(&s)
+}
+
+/// Swap three lanes from `old` to `new`, lane by lane, only while they still hold `old`.
+fn put(slot: u64, old: [u32; 3], new: [u32; 3]) -> bool {
+    if !ptr_ok(slot) || read::<[u32; 3]>(slot).is_none() {
+        return false;
+    }
+    (0..3).all(|i| {
+        let at = unsafe { &*((slot + 4 * i as u64) as *const AtomicU32) };
+        old[i] == new[i] || at.compare_exchange(old[i], new[i], Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    })
+}
+
+fn build(ctx: u64) -> Option<Cache> {
+    let tracks = read::<u64>(ctx + 0xc0).filter(|&p| ptr_ok(p))?;
+    let s = read::<u64>(ctx + 0xc8).filter(|&p| ptr_ok(p))?;
+    let pool = read::<u64>(ctx + 0xd8).filter(|&p| ptr_ok(p))?;
+    let total = bone_count(s)?.min(MAX_BONES);
+    let map = read_bytes(ctx + 0xe0, total as usize * 2)?;
+    let track = |b: u32| u16::from_le_bytes([map[2 * b as usize], map[2 * b as usize + 1]]);
+    let mut uses: HashMap<u16, u32> = HashMap::new();
+    for b in 0..total {
+        let t = track(b);
+        if t & 0x8000 == 0
+            && let Some(w) = read::<[u16; 6]>(tracks + 0x20 + 12 * u64::from(t))
+        {
+            *uses.entry(w[2] & 0x7fff).or_insert(0) += 1;
+        }
+    }
+    let resolve = |hash: u32| -> Option<Bone> {
+        let (b, k, v) = bone_lookup(s, hash)??;
+        if b >= total {
+            return None;
+        }
+        let t = track(b);
+        if t & 0x8000 != 0 {
+            return None;
+        }
+        let w = read::<[u16; 6]>(tracks + 0x20 + 12 * u64::from(t))?;
+        if u32::from(w[4] & 0x3f) != k || u32::from(w[5] & 0x7ff) != v {
+            return None;
+        }
+        let idx = w[2] & 0x7fff;
+        if uses.get(&idx) != Some(&1) {
+            return None;
+        }
+        let slot = pool + 4 * u64::from(idx);
+        let sd = read::<u64>(s + 0x18 + 8 * u64::from(k)).filter(|&p| ptr_ok(p))?;
+        let defs = read::<u64>(sd + 0x28).filter(|&p| ptr_ok(p))?;
+        let d = read::<[f32; 4]>(defs + 0x50 * u64::from(v) + 0x20)?;
+        let def = [d[0], d[1], d[2]];
+        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { slot, def })
+    };
+    let parts = BONES
+        .iter()
+        .map(|groups| groups.iter().map(|g| g.iter().filter_map(|&h| resolve(h)).collect::<Vec<_>>()).find(|v| !v.is_empty()).unwrap_or_default())
+        .collect();
+    Some(Cache { tracks, age: 0, parts })
+}
+
+fn bone_count(s: u64) -> Option<u32> {
+    let datas = read::<u32>(s + 0x14)?;
+    if datas > 16 {
+        return None;
+    }
+    let mut n = 0u32;
+    for k in 0..u64::from(datas) {
+        let sd = read::<u64>(s + 0x18 + 8 * k).filter(|&p| ptr_ok(p))?;
+        n += u32::from(read::<u16>(sd + 0x6c)?);
+    }
+    Some(n)
+}
+
+/// As `jiggle::bone_index`, also returning the skeleton data index and the bone inside it.
+fn bone_lookup(s: u64, hash: u32) -> Option<Option<(u32, u32, u32)>> {
+    let datas = read::<u32>(s + 0x14)?;
+    if datas > 16 {
+        return None;
+    }
+    let mut base = 0u32;
+    for k in 0..datas {
+        let sd = read::<u64>(s + 0x18 + 8 * u64::from(k)).filter(|&p| ptr_ok(p))?;
+        let (size, used, tab) = (read::<u32>(sd + 0x18)?, read::<u32>(sd + 0x1c)?, read::<u64>(sd + 0x20)?);
+        if used != 0 && size != 0 {
+            if !size.is_power_of_two() || size > 0x1_0000 || !ptr_ok(tab) {
+                return None;
+            }
+            let mut i = hash & (size - 1);
+            for _ in 0..size {
+                let [h, v] = read::<[u32; 2]>(tab + 8 * u64::from(i))?;
+                if h == u32::MAX {
+                    break;
+                }
+                if h == hash {
+                    return Some(Some((base + v, k, v)));
+                }
+                i = (i + 1) & (size - 1);
+            }
+        }
+        base += u32::from(read::<u16>(sd + 0x6c)?);
+    }
+    Some(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joaat_matches_known_bones() {
+        assert_eq!(joaat("MH_L_Butt"), 0x3082_960E);
+        assert_eq!(joaat("jason"), crate::garage::joaat("jason"));
+        assert_eq!(joaat("SKEL_L_Thigh"), crate::garage::joaat("skel_l_thigh"));
+    }
+
+    #[test]
+    fn steps_and_range() {
+        assert_eq!(STEPS[ONE as usize], 1.0);
+        assert_eq!(STEPS[0], 0.25);
+        assert_eq!(STEPS[STEPS.len() - 1], 5.0);
+        assert!(STEPS.windows(2).all(|w| w[0] < w[1]));
+        assert!(STEPS.len() <= 16);
+        assert_eq!(RESET, ACTIONS + 22);
+    }
+
+    #[test]
+    fn scale_math() {
+        let one = 1.0f32.to_bits();
+        assert_eq!(scaled([one, one, one], [1.0; 3], 2.0), Some([2.0f32.to_bits(); 3]));
+        assert_eq!(scaled([MARK, MARK, MARK], [1.0; 3], 0.5), Some([0.5f32.to_bits(); 3]));
+        assert_eq!(scaled([f32::NAN.to_bits(), one, one], [1.0; 3], 2.0), None);
+        assert_eq!(scaled([0.0f32.to_bits(), one, one], [1.0; 3], 2.0), None);
+        assert_eq!(scaled([one, one, one], [1.0; 3], 100.0), Some([5.0f32.to_bits(); 3]));
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let m = parse("2fe5af54:4444444444d, 257e5bac:0123456789a,bad,00000000:5,deadbeef:44444444444");
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[&0x2fe5_af54][10], 13);
+        assert_eq!(m[&0x257e_5bac][3], 3);
+        *STORE.lock().unwrap() = Some(m.clone());
+        let line = to_settings();
+        let back = parse(line.trim().strip_prefix("body_sizes=").unwrap());
+        assert_eq!(back, m);
+        *STORE.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn stub_layout() {
+        let c = stub(0x1122_3344_5566_7788, 0xaabb);
+        assert_eq!(&c[2..10], &0x1122_3344_5566_7788u64.to_le_bytes());
+        assert_eq!(&c[16..24], &EXPECT.to_le_bytes());
+        assert_eq!(&c[24..26], &[0xff, 0x25]);
+        assert_eq!(&c[30..38], &0xaabbu64.to_le_bytes());
+    }
+
+    #[test]
+    fn entry_bytes_match_exe() {
+        use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_AS_IMAGE_RESOURCE, LoadLibraryExW};
+        let Some(exe) = std::env::var_os("WORLDSMITH_GAME_EXE") else { return };
+        let wide: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(exe.as_os_str()).chain([0]).collect();
+        let h = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_AS_IMAGE_RESOURCE) };
+        assert!(!h.is_null());
+        let base = h as u64 & !3;
+        let got = read::<u64>(base + crate::build::BUILDS[0].offsets.skel_update);
+        unsafe { windows_sys::Win32::Foundation::FreeLibrary(h) };
+        assert_eq!(got, Some(EXPECT));
+    }
+}

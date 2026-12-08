@@ -237,11 +237,11 @@ const TOGGLE: usize = 100;
 const SUB: usize = 900;
 const TOP: usize = 12;
 
-const SECTIONS: [(&str, &str, &[usize]); 25] = [
+const SECTIONS: [(&str, &str, &[usize]); 26] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 12, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere", &[49, 27, TOGGLE, SUB + 13, TOGGLE + 24]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove", &[SUB + 14, SUB + 15, SUB + 16, SUB + 17, 2, 10, 3, 40, 4, 11]),
-    ("Character & body", "Switch character, play as someone else, your clothes, body", &[76, 77, SUB + 18, SUB + 19, SUB + 20]),
+    ("Character & body", "Switch character, play as someone else, your clothes, body", &[76, 77, SUB + 18, SUB + 19, SUB + 20, SUB + 25]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby", &[64, 45, 46, 44, 88, 89, 63, 47, 66, 48, 61, 54]),
     ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
@@ -263,7 +263,18 @@ const SECTIONS: [(&str, &str, &[usize]); 25] = [
     ("Spawn", "Props and buildings", &[0, 1]),
     ("Money", "Cash, bank, wallet & bank status, no wallet limit, empty the bank", &[85, 13, TOGGLE + 30, 35, 86]),
     ("Keys", "Rebind the menu keys", &[92, 93, 99]),
+    ("Body sizes", "Size of each body part for you and your partner, 0.25x to 5x, saved per character", &BODY_SIZES),
 ];
+
+const BODY_SIZES: [usize; 23] = {
+    let mut a = [0; 23];
+    let mut k = 0;
+    while k < 23 {
+        a[k] = crate::bodyscale::ACTIONS + k;
+        k += 1;
+    }
+    a
+};
 
 fn parent(k: usize) -> Option<usize> {
     SECTIONS.iter().position(|x| x.2.contains(&(SUB + k)))
@@ -570,6 +581,8 @@ fn row_label(m: &Menu, r: &Row) -> String {
             }
             t @ (105 | 106) => crate::toggles::level_label(t - 105),
             143 => crate::toggles::vignette_label(),
+            t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::label(t),
+            crate::bodyscale::RESET => tr("Reset body sizes").into(),
             k @ TOGGLE.. => format!("{}: {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::is_on(k - TOGGLE) { "on" } else { "off" }),
             40 => if HERE.lock().unwrap().locked { tr("Unlock car") } else { tr("Lock car") }.into(),
             41 => format!("{}: {}", tr(ROOT[41]), tr(crate::toggles::WEATHERS[crate::toggles::WEATHER.load(Ordering::Relaxed) as usize % crate::toggles::WEATHERS.len()].0)),
@@ -707,6 +720,8 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
     match i {
         t @ (105 | 106) => crate::toggles::cycle_level(t - 105),
         143 => crate::toggles::step_vignette(true),
+        t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, true),
+        crate::bodyscale::RESET => crate::bodyscale::reset(g),
         t if t == TOGGLE + crate::toggles::JETPACK && !crate::toggles::is_on(crate::toggles::JETPACK) && crate::toggles::in_vehicle() => "get out of the car first".into(),
         k @ TOGGLE.. => format!("{} {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::toggle(k - TOGGLE) { tr("on") } else { tr("off") }),
         40 => match crate::spawn::nearest_vehicle(g, 3.0) {
@@ -1016,6 +1031,7 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         43 => at(toggles::FLY_SPEED.load(Ordering::Relaxed) as usize, toggles::FLY.len()),
         t @ (105 | 106) => at(toggles::LEVEL[t - 105].load(Ordering::Relaxed) as usize, toggles::LEVELS.len()),
         143 => at(toggles::VIGNETTE.load(Ordering::Relaxed) as usize, toggles::VIGNETTES.len()),
+        t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => Some(crate::bodyscale::slider(t)),
         41 => at(toggles::WEATHER.load(Ordering::Relaxed) as usize, toggles::WEATHERS.len()),
         55 => at(esp::MODE.load(Ordering::Relaxed), esp::MODES.len()),
         56 => at(esp::RANGE.load(Ordering::Relaxed), 4),
@@ -1040,6 +1056,7 @@ fn slide_back(g: &Game, i: usize) -> String {
         43 => toggles::prev_fly(),
         t @ (105 | 106) => toggles::prev_level(t - 105),
         143 => toggles::step_vignette(false),
+        t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, false),
         41 => toggles::prev_weather(),
         55 => esp::prev(),
         56 => esp::prev_range(),
@@ -1257,6 +1274,7 @@ pub fn tick(g: &Game) {
     let press = KEYS.lock().unwrap().pop_front();
     let mut job: Option<Box<dyn FnOnce() -> String>> = None;
     crate::outfit::note_player(g);
+    crate::bodyscale::tick(g);
     refresh_here(g);
     watch(g);
     {
@@ -1572,6 +1590,8 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
         Row::Section(k) => SECTIONS[*k].1,
         Row::Action(i) => match *i {
             143 => "Left / Right: the game's own, off, or a black, red, pink, cyan or orange edge (saved)",
+            crate::bodyscale::ACTIONS..crate::bodyscale::RESET => "Left / Right: size of this part, saved for this character",
+            crate::bodyscale::RESET => "Sets every part back to the game's size",
             t @ TOGGLE.. => ["The clip never runs dry", "Never fall over", "Falls do not hurt", "Focus meter always full", "Explosions do not hurt you", "People walking around: Left / Right", "Moving cars: Left / Right; parked cars stay", "Nitrous never runs out", "Retired", "The police leave you alone", "Bullets explode", "The car you drive takes no damage", "Repairs the car you drive every second", "Keeps the car you drive spotless", "Everything moves in slow motion", "The clock stops", "Health comes back quickly", "Nobody reacts to you", "Hits, bumps and blasts do not knock you over", "Bullets do not hurt you", "Fire does not hurt you", "The tank of the car you drive stays full", "Clear sky, held", "Fly through anything: WASD, Space up, Ctrl down, Shift faster", "Weapons out where the game holsters them", "Retired: Reputation > Relationship status", "Keeps the suspect stars you have now", "Holds skip while a cutscene plays", "Presses Skip on the mission failed screen (offered from the third fail)", "First-person camera, on foot and in cars", "Cash on hand has no $20,000 cap", "Your speed in km/h and mph while you drive (menu closed)", "Sprint up to half again as fast", "You turn half see-through", "Drivers around you drive fast and hard", "Fly the camera: mouse turns, WASD, Space up, Ctrl down, Shift faster", "No HUD on screen", "Bullets set people on fire (the game's own cheat)", "Your punches and kicks send people flying", "Real flight: WASD along the camera, Space up, Ctrl down, Shift faster; no key hovers", "People within 40 m arm up and fight each other; off calms them", "Story characters around you can be killed (missions may break); off protects them again"].get(t - TOGGLE).copied().unwrap_or(""),
             2 => "Pick any vehicle by name",
             10 => "Sit in the vehicle you spawned last",
@@ -2601,12 +2621,12 @@ mod tests {
         v.extend(ROOT.iter().copied().filter(|r| !["Jason", "Lucia"].contains(r)));
         v.extend(toggles::NAMES);
         v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "D-pad down"]));
-        v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS));
+        v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS).chain(&crate::bodyscale::PARTS).chain(&crate::bodyscale::WHO));
         v.extend(TIMES.iter().map(|t| t.1).chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
         v.extend(toggles::WEATHERS.iter().map(|w| w.0).chain(toggles::VIGNETTES.iter().map(|w| w.0)).chain(toggles::FLY.iter().map(|w| w.0)).chain(esp::MODES.iter().map(|m| m.0)));
         {
             let m = MENU.lock().unwrap();
-            let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).map(Row::Action));
+            let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).chain(crate::bodyscale::ACTIONS..=crate::bodyscale::RESET).map(Row::Action));
             for r in rows.chain([Row::Search, Row::Slot(0), Row::Saved(0), Row::Pick(0, 0), Row::Pick(0, 1)]) {
                 v.push(help_en(&m, &r));
             }
