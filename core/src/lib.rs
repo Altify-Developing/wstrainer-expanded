@@ -22,6 +22,7 @@ mod esp;
 mod game;
 mod garage;
 mod gamethread;
+mod handling;
 mod hotkey;
 mod scriptthread;
 mod settings;

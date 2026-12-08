@@ -237,10 +237,10 @@ const TOGGLE: usize = 100;
 const SUB: usize = 900;
 const TOP: usize = 12;
 
-const SECTIONS: [(&str, &str, &[usize]); 25] = [
+const SECTIONS: [(&str, &str, &[usize]); 26] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 12, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere", &[49, 27, TOGGLE, SUB + 13, TOGGLE + 24]),
-    ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove", &[SUB + 14, SUB + 15, SUB + 16, SUB + 17, 2, 10, 3, 40, 4, 11]),
+    ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11]),
     ("Character & body", "Switch character, play as someone else, your clothes, body", &[76, 77, SUB + 18, SUB + 19, SUB + 20]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby", &[64, 45, 46, 44, 88, 89, 63, 47, 66, 48, 61, 54]),
     ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41]),
@@ -263,6 +263,7 @@ const SECTIONS: [(&str, &str, &[usize]); 25] = [
     ("Spawn", "Props and buildings", &[0, 1]),
     ("Money", "Cash, bank, wallet & bank status, no wallet limit, empty the bank", &[85, 13, TOGGLE + 30, 35, 86]),
     ("Keys", "Rebind the menu keys", &[92, 93, 99]),
+    ("Handling", "Mass, drive force, top speed, brakes, grip, suspension of the car you are in; reset to stock", &[150, 151, 152, 153, 154, 155, 156, 157, 158, 159]),
 ];
 
 fn parent(k: usize) -> Option<usize> {
@@ -568,6 +569,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
                 let f = [&crate::player::GOD, &crate::player::AMMO, &crate::player::STAMINA][*i - 26];
                 format!("{}: {}", tr(ROOT[*i]), if f.load(std::sync::atomic::Ordering::Relaxed) { "on" } else { "off" })
             }
+            h @ 150..=159 => crate::handling::label(h),
             t @ (105 | 106) => crate::toggles::level_label(t - 105),
             143 => crate::toggles::vignette_label(),
             k @ TOGGLE.. => format!("{}: {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::is_on(k - TOGGLE) { "on" } else { "off" }),
@@ -705,6 +707,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
     }
     let Some((ped, p, f)) = me(g) else { return "no player".into() };
     match i {
+        h @ 150..=159 => crate::handling::step(g, h, true),
         t @ (105 | 106) => crate::toggles::cycle_level(t - 105),
         143 => crate::toggles::step_vignette(true),
         t if t == TOGGLE + crate::toggles::JETPACK && !crate::toggles::is_on(crate::toggles::JETPACK) && crate::toggles::in_vehicle() => "get out of the car first".into(),
@@ -1013,6 +1016,7 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
     let at = |v: usize, n: usize| Some((Some(v % n), n));
     let at1 = |v: usize, n: usize| Some((v.checked_sub(1), n));
     match i {
+        150..=158 => Some((None, 1)),
         43 => at(toggles::FLY_SPEED.load(Ordering::Relaxed) as usize, toggles::FLY.len()),
         t @ (105 | 106) => at(toggles::LEVEL[t - 105].load(Ordering::Relaxed) as usize, toggles::LEVELS.len()),
         143 => at(toggles::VIGNETTE.load(Ordering::Relaxed) as usize, toggles::VIGNETTES.len()),
@@ -1037,6 +1041,7 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
 fn slide_back(g: &Game, i: usize) -> String {
     use crate::{esp, jiggle, people, toggles};
     match i {
+        h @ 150..=158 => crate::handling::step(g, h, false),
         43 => toggles::prev_fly(),
         t @ (105 | 106) => toggles::prev_level(t - 105),
         143 => toggles::step_vignette(false),
@@ -1253,6 +1258,7 @@ fn row_key(r: &Row) -> usize {
 }
 
 pub fn tick(g: &Game) {
+    crate::handling::remember(g);
     let now = [crate::pressed(KEY_OPEN.load(Ordering::Relaxed)), false, false, false, false, false];
     let press = KEYS.lock().unwrap().pop_front();
     let mut job: Option<Box<dyn FnOnce() -> String>> = None;
@@ -2600,6 +2606,7 @@ mod tests {
         v.extend(SECTIONS.iter().flat_map(|s| [s.0, s.1]));
         v.extend(ROOT.iter().copied().filter(|r| !["Jason", "Lucia"].contains(r)));
         v.extend(toggles::NAMES);
+        v.extend(crate::handling::names());
         v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "D-pad down"]));
         v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS));
         v.extend(TIMES.iter().map(|t| t.1).chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
