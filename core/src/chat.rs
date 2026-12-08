@@ -48,19 +48,20 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 59] = [
+const COMMANDS: [&str; 71] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey",
     // dev verbs (bodyscale::run_line, director, moves, ...)
-    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach",
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach",
 ];
 
-const HELP: [&str; 6] = [
+const HELP: [&str; 7] = [
     "/e <emote> (/e list [filter], /e stop), /dance, /pose, /scene, /walk <style>, /mood <x>",
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /dv, /fix, /clean, /flip",
     "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
     "/size <part> <k>, /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
     "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
+    "/flip auto, /loadout save|load <n>, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop",
     "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
 ];
 
@@ -518,6 +519,7 @@ fn run(g: &Game, line: &str) -> String {
         }
         ("e" | "emote", [] | ["list"]) | ("emotes", []) => list(&emotes(g).iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), "", "emotes"),
         ("e" | "emote", ["list", f, ..]) | ("emotes", [f, ..]) => list(&emotes(g).iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), f, "emotes"),
+        ("stop", _) if crate::toggles::in_vehicle() => crate::trainerx::stop_car(),
         ("e" | "emote", ["stop" | "c" | "cancel"]) | ("stop", _) => crate::actions::run_by_name(g, "stop", false),
         ("e" | "emote", _) => emote(g, rest, None),
         ("dance", _) => emote(g, rest, Some("dance")),
@@ -530,6 +532,7 @@ fn run(g: &Game, line: &str) -> String {
         ("fix" | "repair", _) => row(g, "Fix vehicle"),
         ("clean", _) => toggle("Always clean vehicle"),
         ("dirty", _) => row(g, "Make vehicle filthy"),
+        ("flip", ["auto"]) => crate::trainerx::toggle_auto_flip(),
         ("flip", _) => row(g, "Flip upright"),
         ("heal", _) => row(g, "Heal"),
         ("armor" | "armour", _) => row(g, "Armor"),
@@ -588,6 +591,29 @@ fn run(g: &Game, line: &str) -> String {
         ("bring", _) => bring_or_goto(g, true),
         ("goto", _) => bring_or_goto(g, false),
         ("chatkey", _) => set_key(rest),
+        ("loadout", ["save", n]) => n.parse::<usize>().map_or("usage: /loadout save|load <n>".into(), |n| crate::trainerx::save_loadout(n.saturating_sub(1))),
+        ("loadout", ["load", n]) => n.parse::<usize>().map_or("usage: /loadout save|load <n>".into(), |n| crate::trainerx::load_loadout(g, n.saturating_sub(1))),
+        ("loadout", _) => "usage: /loadout save|load <n>".into(),
+        ("giveall", _) => crate::people::give_weapons(g),
+        ("forcefield", _) => crate::trainerx::toggle_force_field(g),
+        ("timescale", [x, ..]) => match x.trim_end_matches('x').parse::<f32>() {
+            Ok(x) => crate::trainerx::set_time_scale(time_scale_step(x)),
+            Err(_) => "usage: /timescale <1|0.8|0.6|0.4|0.2|0.1>".into(),
+        },
+        ("timescale", []) => crate::trainerx::set_time_scale(0),
+        ("getin", _) => crate::trainerx::into_nearest_vehicle(g),
+        ("kill", _) => crate::trainerx::kill_me(),
+        ("airstrike", _) => crate::trainerx::toggle_airstrike(),
+        ("snow", _) => match rest {
+            "" | "off" | "0" => crate::trainerx::set_snow(0),
+            "light" | "1" => crate::trainerx::set_snow(1),
+            "medium" | "2" => crate::trainerx::set_snow(2),
+            "heavy" | "3" => crate::trainerx::set_snow(3),
+            _ => "usage: /snow off|light|medium|heavy (0-3)".into(),
+        },
+        ("lightning", _) => crate::trainerx::lightning(),
+        ("windows", _) => crate::trainerx::toggle_windows(),
+        ("hop", _) => crate::trainerx::car_hop(),
         ("attach", [] | ["list"]) => crate::weaponmods::devcmd(&["attach", "list"]),
         ("attach", [n, ..]) => crate::weaponmods::devcmd(&["attach", n]),
         ("detach", [n, ..]) => crate::weaponmods::devcmd(&["detach", n]),
@@ -596,6 +622,12 @@ fn run(g: &Game, line: &str) -> String {
             r => r,
         },
     }
+}
+
+/// trainerx time scale step nearest to x (0 = 1.0x, then 0.8 .. 0.1).
+fn time_scale_step(x: f32) -> usize {
+    const S: [f32; 6] = [1.0, 0.8, 0.6, 0.4, 0.2, 0.1];
+    (0..S.len()).min_by(|&a, &b| (S[a] - x).abs().total_cmp(&(S[b] - x).abs())).unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------------------------
