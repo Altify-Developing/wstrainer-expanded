@@ -133,7 +133,7 @@ const LOWER_BREAST: [u32; 2] = [0x15B4_A0CF, 0x5E8B_E823];
 /// Nipple bones at the breast tip (496 / 503): counter-scaled so the areola stays near its
 /// natural size; they inherit the breast's scale, so they get 1 / that, but never below 0.6.
 const NIPPLES: [u32; 2] = [0x357C_CAC0, 0xC20A_F69B];
-const NIPPLE_MIN: f32 = 0.35;
+const NIPPLE_MIN: f32 = 0.22;
 
 const fn part(main: &'static [u32], soft: &'static [u32], shape: [f32; 3], gain: f32, share: f32, push: [f32; 3], cap: f32, limb: Option<[f32; 3]>) -> Part {
     Part { main, soft, shape, gain, share, push, cap, limb }
@@ -987,15 +987,21 @@ fn chain_of(k: u32, v: u32, own_lane: u16, tracks: u64, defs: u64, total: u32) -
 /// Dev bone-isolation test (Numpad + / -): shrinks one candidate pair near the top's knot to
 /// 0.5 so the user can say which one sits under the skin patches.
 static ISO: AtomicUsize = AtomicUsize::new(0);
-const ISO_BONES: [(&str, [u32; 2]); 5] = [
+const ISO_BONES: [(&str, [u32; 2]); 7] = [
     ("off", [0, 0]),
     ("1: bone 531, chest front centre below the breasts", [0x142C_5DE5, 0]),
     ("2: bones 460 / 462, below-outer breast", [0x7260_A99F, 0xD319_5E21]),
     ("3: bones 498 / 505, breast neighbour helpers", [0xD162_4A07, 0xEC1E_6328]),
     ("4: bones 497 / 504, lower breast", [0x15B4_A0CF, 0x5E8B_E823]),
+    ("5: bones 496 / 503, breast tip (nipple?)", [0x357C_CAC0, 0xC20A_F69B]),
+    ("6: bones 495 / 502, main breast bones", [0xB9F6_05FE, 0x9588_B38E]),
 ];
 /// Candidates only in the list for the isolation test: otherwise left alone.
-const ISO_ONLY: [u32; 5] = [0x142C_5DE5, 0x7260_A99F, 0xD319_5E21, 0x2419_545A, 0xA686_292D];
+const ISO_ONLY: [u32; 3] = [0x142C_5DE5, 0x2419_545A, 0xA686_292D];
+/// Outer-lower breast helpers (460 / 462) and the lower breast bones (497 / 504): side and
+/// under fullness.
+const UNDER: [u32; 4] = [0x7260_A99F, 0xD319_5E21, 0x15B4_A0CF, 0x5E8B_E823];
+const UNDER_SHARE: f32 = 0.55;
 /// Second list (Numpad * and /): candidates near the shorts' hem at the bottom of the cleft.
 static ISO2: AtomicUsize = AtomicUsize::new(0);
 const ISO_BUTT: [(&str, [u32; 2]); 6] = [
@@ -1224,20 +1230,25 @@ fn build(ctx: u64) -> Option<Cache> {
                 if ISO_ONLY.contains(&h) {
                     bone.share = 0.0;
                 }
+                if UNDER.contains(&h) {
+                    bone.share = UNDER_SHARE;
+                    bone.shape = EVEN;
+                }
                 bone.lower = LOWER_BREAST.contains(&h);
                 // outer hip (78 / 84, waistband height) less, upper thigh (29 / 65) more: growth
                 // tapers toward the waistband and sits low on the outer cheek
                 if OUTER_HIPS.contains(&h) {
                     let low = LOW_HIPS.contains(&h);
-                    bone.share = if low { 1.0 } else { HIP_SHARE * 0.6 };
+                    // the outer hip helpers reach the waistband: keep them small
+                    bone.share = if low { 1.0 } else { 0.4 };
                     // the upper-thigh helpers would also grow inward and close the thigh gap:
                     // little sideways scale, the width comes from an outward shift instead
                     if low {
                         bone.shape = [0.7, 0.6, 0.5];
                     }
-                    bone.push = outward([0.0, 0.0, if low { HIP_OUT_M * 0.8 } else { HIP_OUT_M }], bone);
+                    bone.push = outward([0.0, 0.0, if low { HIP_OUT_M } else { HIP_OUT_M * 0.3 }], bone);
                 }
-                if TUCKS.iter().any(|t| t.0 == h) || [0x4FE9_3649_u32, 0x3AC8_C682].contains(&h) {
+                if TUCKS.iter().any(|t| t.0 == h && !UNDER.contains(&h)) || [0x4FE9_3649_u32, 0x3AC8_C682].contains(&h) {
                     bone.share = SHRINK;
                     bone.push = [0.0; 3];
                     bone.shape = EVEN;
