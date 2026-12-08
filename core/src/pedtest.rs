@@ -622,7 +622,7 @@ zzzz\t00000000\ta_f_y_aa_bad_key_mixed_mid_00\tpacks.rpf/x\n";
         assert_eq!(classify("a_f_x_aa_trailerpark_casual_xxl_low_00"), Some((Sex::Female, 'x', "xxl")));
         assert_eq!(classify("a_f_y_aa_odd_outfit_kl_mid_00"), Some((Sex::Female, 'y', "other")));
         // not ambient adult humans
-        for n in ["a_c_dog_mixed_00", "cs_mandy", "s_f_x_pg_stripclubdancers_00", "?", "player_story000_01", "a_m_y_aa_kid_casual_mixed_low_00", "a_f_y_aa_sugarbaby_swim_mixed_high_00", "a_f_q_aa_x_y_mixed_mid_00", "a_f_y"] {
+        for n in ["a_c_dog_mixed_00", "cs_mandy", "s_f_x_pg_stripclubdancers_00", "?", "player_story000_01", "a_m_y_aa_kid_casual_mixed_low_00", "a_f_q_aa_x_y_mixed_mid_00", "a_f_y"] {
             assert_eq!(classify(n), None, "{n}");
         }
     }
@@ -638,6 +638,7 @@ zzzz\t00000000\ta_f_y_aa_bad_key_mixed_mid_00\tpacks.rpf/x\n";
                 "a_f_y_aa_localsexy_swim_athletic_mid_00",
                 "a_f_x_aa_tourist_swim_xxl_mid_00",
                 "a_f_y_aa_touristglam_sexy_heavy_mid_00",
+                "a_f_y_aa_sugarbaby_beachpop_mixed_high_00",
                 "a_m_y_aa_gym_sport_athletic_mid_00",
                 "a_m_o_aa_retiree_casual_mixed_low_00",
                 "a_m_x_aa_trucker_casual_xxl_low_00",
@@ -653,7 +654,7 @@ zzzz\t00000000\ta_f_y_aa_bad_key_mixed_mid_00\tpacks.rpf/x\n";
     fn pick_filters_caps_and_varies_builds() {
         let m = parse_models(TSV);
         let f = pick(&m, 10, Some(Sex::Female), 7);
-        assert_eq!(f.len(), 5);
+        assert_eq!(f.len(), 6);
         assert!(f.iter().all(|x| x.sex == Sex::Female));
         // the first four cover four different builds before any repeats
         let mut b: Vec<&str> = f.iter().take(4).map(|x| x.build).collect();
@@ -670,7 +671,7 @@ zzzz\t00000000\ta_f_y_aa_bad_key_mixed_mid_00\tpacks.rpf/x\n";
         let n = keys.len();
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!((n, keys.len()), (8, 8));
+        assert_eq!((n, keys.len()), (9, 9));
         assert!(pick(&m, 0, None, 1).is_empty());
     }
 

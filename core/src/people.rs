@@ -131,8 +131,11 @@ pub(crate) fn adult(_g: &Game, key: u64) -> bool {
 }
 
 /// A named model whose name has none of the child words (also used by pedtest's filter).
+/// Checked per `_` token, so adult archetypes whose token only contains a child word
+/// (`sugarbaby`, `kidnap` / `kidnp` victims) are not dropped.
 pub(crate) fn adult_name(name: &str) -> bool {
-    name != "?" && !["baby", "toddler", "kid", "child", "teen", "minor"].iter().any(|w| name.contains(w))
+    const ADULT: [&str; 3] = ["sugarbaby", "kidnap", "kidnp"];
+    name != "?" && !name.split('_').any(|t| !ADULT.iter().any(|a| t.starts_with(a)) && ["baby", "toddler", "kid", "child", "teen", "minor"].iter().any(|w| t.contains(w)))
 }
 
 fn chosen() -> (u64, String) {
@@ -1249,6 +1252,16 @@ pub fn saved_activate(g: &Game, k: usize, over: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn adult_name_by_token() {
+        for n in ["a_f_y_aa_sugarbaby_swim_mixed_high_00", "m_mny_kidnp_f_00", "cs_nicole_kidnap1", "a_m_x_aa_tourist_swim_xxl_mid_00"] {
+            assert!(super::adult_name(n), "{n}");
+        }
+        for n in ["cs_kat_baby", "cs_tomas_kid", "cs_tomas_toddler", "a_m_y_aa_kid_casual_mixed_low_00", "a_f_y_teenager_00", "?"] {
+            assert!(!super::adult_name(n), "{n}");
+        }
+    }
+
     #[test]
     fn saved_slots_parse() {
         assert_eq!(super::parse_saved("95460bfdb3907738,1a2b"), Some((0x9546_0bfd_b390_7738, 0x1a2b)));
