@@ -707,8 +707,17 @@ fn unit(q: [f32; 4]) -> Option<[f32; 4]> {
 mod tests {
     use super::*;
 
+    /// MODELS, PEDS and WHO are process globals and cargo runs tests in parallel: every test that
+    /// writes them holds this, or one test's reset_all lands between another's set and its check.
+    static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn globals() -> std::sync::MutexGuard<'static, ()> {
+        GLOBALS.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     #[test]
     fn devcmd_set_who_does_not_self_deadlock() {
+        let _g = globals();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             WHO.lock().unwrap()[0] = (0x1000, 0xdead_beef);
@@ -749,6 +758,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
+        let _g = globals();
         from_settings(&|k| (k == "height").then(|| "2fe5af54:9,257e5bac:0,bad,00000000:3,deadbeef:6".to_string()));
         let line = to_settings();
         assert_eq!(line, "height=257e5bac:0,2fe5af54:9\n");
