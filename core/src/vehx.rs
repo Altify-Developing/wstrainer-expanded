@@ -89,8 +89,10 @@ struct State {
     drove: Option<([u64; 2], f32, Instant)>,
 }
 static STATE: Mutex<State> = Mutex::new(State { gripless: None, belted: None, drove: None });
-/// Rainbow paint (worker thread): the car being painted and the paint it had.
-static PAINTED: Mutex<Option<(u64, u32)>> = Mutex::new(None);
+/// Rainbow paint (worker thread): the car being painted, the paint it had and its model. The
+/// paint jobs run on the game thread and paint only if the pointer is still a car of that model
+/// (spawn::set_paint_on), so a car deleted since, or its reused slot, is left alone.
+static PAINTED: Mutex<Option<(u64, u32, Option<u64>)>> = Mutex::new(None);
 /// The game, from the worker tick, for the paint put-back at unload.
 static GAME: Mutex<Option<Game>> = Mutex::new(None);
 /// (slot, name) of the saved cars, for the slot label, which is drawn every menu frame: read from
@@ -376,15 +378,21 @@ pub fn tick(g: &Game) {
     // only the car you are in: the nearest car can be one beside you in traffic
     let car = my_vehicle(g);
     let old = *PAINTED.lock().unwrap();
-    if old.is_some_and(|(v, _)| Some(v) != car) {
+    if old.is_some_and(|(v, _, _)| Some(v) != car) {
         unpaint(g);
     }
     let Some(v) = car else { return };
-    if PAINTED.lock().unwrap().is_none() {
-        let Some(was) = crate::spawn::paint_now(g, v, 0x38) else { return };
-        *PAINTED.lock().unwrap() = Some((v, was));
-    }
-    crate::spawn::set_paint(g, v, None);
+    let known = PAINTED.lock().unwrap().and_then(|p| p.2);
+    let model = match known {
+        Some(m) => m,
+        None => {
+            let Some(m) = crate::spawn::vehicle_model_hash(v) else { return };
+            let Some(was) = crate::spawn::paint_now(g, v, 0x38) else { return };
+            *PAINTED.lock().unwrap() = Some((v, was, Some(m)));
+            m
+        }
+    };
+    crate::spawn::set_paint_on(g, v, None, Some(model));
 }
 
 /// The car the player is in (GET_VEHICLE_PED_IS_USING), as a vehicle pointer: the script handle
@@ -420,9 +428,10 @@ fn pick_handle(near: &[u64], want: [u64; 2], handle: impl Fn(u64) -> [u64; 2]) -
 
 /// Put back the paint rainbow mode found on the car.
 fn unpaint(g: &Game) {
-    let Some((v, was)) = PAINTED.lock().unwrap().take() else { return };
+    let Some((v, was, model)) = PAINTED.lock().unwrap().take() else { return };
+    // checked again on the game thread, where the write happens
     if crate::spawn::is_live_vehicle(g, v) {
-        crate::spawn::set_paint(g, v, Some(was));
+        crate::spawn::set_paint_on(g, v, Some(was), model);
     }
 }
 

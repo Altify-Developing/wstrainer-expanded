@@ -1287,7 +1287,7 @@ fn random_respray(g: &Game, veh: u64, vs: u64) -> Option<u32> {
     let all = palette(g, veh, vs);
     (0..8).find_map(|_| {
         let &c = all.get((random() % all.len().max(1) as u64) as usize)?;
-        respray(g, veh, vs, Some(c))
+        respray(g, veh, vs, Some(c), None)
     })
 }
 
@@ -1617,17 +1617,37 @@ pub fn clear_slot(g: &Game, veh: u64, slot: u32) -> usize {
 }
 
 pub fn set_paint(g: &Game, veh: u64, hash: Option<u32>) -> Option<u32> {
-    respray(g, veh, 0x38, hash)
+    respray(g, veh, 0x38, hash, None)
+}
+
+/// set_paint, only if the car is still of `model` when the game thread gets to it (a car
+/// pointer kept from an earlier tick, as rainbow paint's, may be a deleted car's reused slot).
+pub fn set_paint_on(g: &Game, veh: u64, hash: Option<u32>, model: Option<u64>) -> Option<u32> {
+    respray(g, veh, 0x38, hash, model)
 }
 
 pub fn set_finish(g: &Game, veh: u64, hash: Option<u32>) -> Option<u32> {
-    respray(g, veh, 0x20, hash)
+    respray(g, veh, 0x20, hash, None)
+}
+
+/// Game thread, before a paint read or write: `veh` is still a car in the vehicle pool and, if
+/// `model` is given, still that model. Checked inside the game-thread job, so the car cannot be
+/// deleted between the check and the write.
+fn still_there(g: &Game, veh: u64, model: Option<u64>) -> bool {
+    may_touch(is_live_vehicle(g, veh), model, || vehicle_model_hash(veh))
+}
+
+fn may_touch(live: bool, want: Option<u64>, model: impl FnOnce() -> Option<u64>) -> bool {
+    live && want.is_none_or(|m| model() == Some(m))
 }
 
 /// The paint (vs 0x38) or finish (vs 0x20) the car has now, as set_paint / set_finish take it.
 pub fn paint_now(g: &Game, veh: u64, vs: u64) -> Option<u32> {
     let g = *g;
     crate::gamethread::call(move || unsafe {
+        if !still_there(&g, veh, None) {
+            return None;
+        }
         let comp_of: unsafe extern "system" fn(u32) -> u64 = std::mem::transmute(g.base + 0x04e6_8150);
         let comp = comp_of(read::<u32>(veh + 0x9c).unwrap_or(0));
         if !ptr_ok(comp) {
@@ -1669,9 +1689,13 @@ fn paint_entries(comp: u64, vs: u64) -> Vec<(u64, u64, u64, u64)> {
         .collect()
 }
 
-fn respray(g: &Game, veh: u64, vs: u64, hash: Option<u32>) -> Option<u32> {
+fn respray(g: &Game, veh: u64, vs: u64, hash: Option<u32>, model: Option<u64>) -> Option<u32> {
     let g = *g;
     crate::gamethread::call(move || unsafe {
+        if !still_there(&g, veh, model) {
+            log!("respray {vs:#x}: {veh:#x} is no longer that car, left alone");
+            return None;
+        }
         let comp_of: unsafe extern "system" fn(u32) -> u64 = std::mem::transmute(g.base + 0x04e6_8150);
         let comp = comp_of(read::<u32>(veh + 0x9c).unwrap_or(0));
         if !ptr_ok(comp) {
@@ -1753,4 +1777,17 @@ pub fn nearest_vehicle(g: &Game, r: f32) -> Option<u64> {
         .filter(|x| x.1 < r)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|x| x.0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn paint_only_a_car_that_is_still_there() {
+        use super::may_touch;
+        assert!(may_touch(true, None, || None), "live, any model");
+        assert!(!may_touch(false, None, || Some(7)), "deleted car: left alone");
+        assert!(may_touch(true, Some(7), || Some(7)));
+        assert!(!may_touch(true, Some(7), || Some(8)), "slot reused by another model: left alone");
+        assert!(!may_touch(true, Some(7), || None));
+    }
 }
