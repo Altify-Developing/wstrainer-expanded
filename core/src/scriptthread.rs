@@ -36,7 +36,10 @@ pub fn game_base() -> u64 {
 type Job = Box<dyn FnOnce() + Send>;
 static QUEUE: Mutex<Vec<Job>> = Mutex::new(Vec::new());
 
-type Affine = (u64, fn() -> bool, Box<dyn FnOnce(u64) + Send>);
+/// (thread id or 0, want, job number, job). The job number lets a timed-out call_in take back
+/// only its own job, never another caller's queued for the same thread and want.
+type Affine = (u64, fn() -> bool, u64, Box<dyn FnOnce(u64) + Send>);
+static AFFINE_NEXT: AtomicU64 = AtomicU64::new(1);
 static AFFINE: Mutex<Vec<Affine>> = Mutex::new(Vec::new());
 static AT: AtomicU64 = AtomicU64::new(0);
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
@@ -124,18 +127,18 @@ extern "system" fn on_tick() {
 }
 
 fn run_affine() {
-    let mine: Vec<Affine> = {
+    let (id, mine) = {
         let Ok(mut q) = AFFINE.try_lock() else { return };
         if q.is_empty() {
             return;
         }
         let Some(id) = native(GET_ID_OF_THIS_THREAD, &[]).map(|r| r[0] as u32 as u64) else { return };
         let all = std::mem::take(&mut *q);
-        let (mine, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(t, want, _)| *t == id || (*t == 0 && want()));
+        let (mine, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(t, want, _, _)| *t == id || (*t == 0 && want()));
         *q = rest;
-        mine.into_iter().map(|(_, w, j)| (id, w, j)).collect()
+        (id, mine.into_iter().map(|(_, _, _, j)| j).collect::<Vec<_>>())
     };
-    for (id, _, j) in mine {
+    for j in mine {
         j(id);
     }
 }
@@ -145,12 +148,14 @@ pub fn call_in<R: Send + 'static>(thread: u64, want: fn() -> bool, wait: Duratio
         return None;
     }
     let (tx, rx) = mpsc::channel();
-    AFFINE.lock().unwrap().push((thread, want, Box::new(move |id| {
+    let n = AFFINE_NEXT.fetch_add(1, Ordering::Relaxed);
+    AFFINE.lock().unwrap().push((thread, want, n, Box::new(move |id| {
         let _ = tx.send((f(), id));
     })));
     let r = rx.recv_timeout(wait).ok();
     if r.is_none() {
-        AFFINE.lock().unwrap().retain(|(t, w, _)| !(*t == thread && std::ptr::fn_addr_eq(*w, want)));
+        // only our own job: another caller's job for the same thread and want stays queued
+        AFFINE.lock().unwrap().retain(|(_, _, k, _)| *k != n);
     }
     r
 }
