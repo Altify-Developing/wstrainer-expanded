@@ -820,3 +820,6 @@ font = "Microsoft YaHei UI"
 "Left / Right: highest gear the car you are in may use; all puts it back (untested)" = "Left / Right：所乘车辆可用的最高挡位；全部即恢复（未测试）"
 "Left / Right: livery of the car you are in, if the model has any; cannot be put back (untested)" = "Left / Right：所乘车辆的涂装（若该车型有）；无法恢复（未测试）"
 "Shows gears, ratios, top speed, drive (front / rear) and torque of the car you are in; changes nothing" = "显示所乘车辆的挡位数、齿比、极速、驱动（前 / 后）和扭矩；不做任何更改"
+
+# English placeholders (handling editor), to be translated
+"could not read" = "could not read"

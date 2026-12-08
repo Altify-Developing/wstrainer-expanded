@@ -808,3 +808,6 @@ language = "Türkçe"
 "Left / Right: highest gear the car you are in may use; all puts it back (untested)" = "Left / Right: bindiğin aracın çıkabileceği en yüksek vites; tümü eski haline getirir (denenmedi)"
 "Left / Right: livery of the car you are in, if the model has any; cannot be put back (untested)" = "Left / Right: bindiğin aracın kaplaması, modelde varsa; geri alınamaz (denenmedi)"
 "Shows gears, ratios, top speed, drive (front / rear) and torque of the car you are in; changes nothing" = "Bindiğin aracın vites sayısı, oranları, azami hızı, çekişi (ön / arka) ve torkunu gösterir; hiçbir şeyi değiştirmez"
+
+# English placeholders (handling editor), to be translated
+"could not read" = "could not read"

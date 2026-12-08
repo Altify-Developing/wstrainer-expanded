@@ -701,6 +701,7 @@ pub fn devcmd(g: &Game) {
             ["vehicle", "mods", rest @ ..] => crate::vehmods::devcmd(g, rest),
             ["pedtest", rest @ ..] => crate::pedtest::devcmd(g, rest),
             ["stress", rest @ ..] => crate::stress::devcmd(g, rest),
+            ["menu", rest @ ..] => crate::menu::devcmd(rest),
             ["mark", ..] => String::new(),
             _ => "unknown".into(),
         };

@@ -808,3 +808,6 @@ language = "Русский"
 "Left / Right: highest gear the car you are in may use; all puts it back (untested)" = "Left / Right: высшая разрешённая передача вашей машины; «все» возвращает как было (не проверено)"
 "Left / Right: livery of the car you are in, if the model has any; cannot be put back (untested)" = "Left / Right: ливрея вашей машины, если у модели они есть; вернуть нельзя (не проверено)"
 "Shows gears, ratios, top speed, drive (front / rear) and torque of the car you are in; changes nothing" = "Показывает передачи, передаточные числа, макс. скорость, привод (перед / зад) и крутящий момент вашей машины; ничего не меняет"
+
+# English placeholders (handling editor), to be translated
+"could not read" = "could not read"
