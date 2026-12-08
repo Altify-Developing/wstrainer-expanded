@@ -1078,7 +1078,9 @@ fn before(ctx: u64, args: [u64; 3]) {
     let Some(c) = cache.get_mut(&slot_key) else { return };
     let probing = PROBE_ONCE.load(Ordering::Relaxed);
     for p in [0usize, 2] {
-        let v: Vec<f32> = c.parts[p].iter().filter(|b| !b.soft).filter_map(|b| natural_scale(pool + b.slot, b.def, wrote)).collect();
+        // chest: the main breast bones; butt: the outer hip helpers (the cheek lanes stay at the
+        // default on every body, the hip helpers carry the body's heaviness)
+        let v: Vec<f32> = c.parts[p].iter().filter(|b| if p == 0 { !b.soft } else { BUTT_GAUGE.contains(&b.hash) }).filter_map(|b| natural_scale(pool + b.slot, b.def, wrote)).collect();
         if !v.is_empty() {
             let m = v.iter().sum::<f32>() / v.len() as f32;
             let old = f32::from_bits(NATURAL[who][p].load(Ordering::Relaxed));
@@ -1437,12 +1439,20 @@ const ISO_BUTT: [(&str, [u32; 2]); 8] = [
 static NATURAL: [[AtomicU32; 3]; 2] = [const { [const { AtomicU32::new(0x3f80_0000) }; 3] }; 2];
 const NATURAL_EXP: f32 = 2.8;
 
+/// Outer hip helpers (78 / 84) measured for the butt, and the slim-body value they read as 1x
+/// (the twerk tourist 1.16, the heavy glam tourist 1.33).
+const BUTT_GAUGE: [u32; 2] = [0xDC0A_C9BD, 0xFDC3_79BB];
+const BUTT_REF: f32 = 1.16;
+const BUTT_EXP: f32 = 2.5;
+
 fn natural_share(who: usize, part: usize) -> f32 {
-    if part != 0 && part != 2 {
-        return 1.0;
-    }
-    let m = f32::from_bits(NATURAL[who][part].load(Ordering::Relaxed));
-    if m.is_finite() && m > 1.0 { m.powf(-NATURAL_EXP).clamp(0.35, 1.0) } else { 1.0 }
+    let (r, e) = match part {
+        0 => (1.0, NATURAL_EXP),
+        2 => (BUTT_REF, BUTT_EXP),
+        _ => return 1.0,
+    };
+    let m = f32::from_bits(NATURAL[who][part].load(Ordering::Relaxed)) / r;
+    if m.is_finite() && m > 1.0 { m.powf(-e).clamp(0.35, 1.0) } else { 1.0 }
 }
 
 /// The natural (game-posed) scale of a bone before this file's write, as a volume mean: the
