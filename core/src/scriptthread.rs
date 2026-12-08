@@ -3,6 +3,7 @@
 use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
@@ -43,6 +44,11 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static ELECTED: AtomicU64 = AtomicU64::new(u64::MAX);
 static ELECTED_SEEN: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+thread_local! {
+    /// Set while this thread is inside our hook (queued jobs and the per-frame work run there).
+    static ON_SCRIPT: Cell<bool> = const { Cell::new(false) };
+}
 
 #[repr(C)]
 struct Ctx {
@@ -95,6 +101,7 @@ fn scan(base: u64) -> HashMap<u64, u64> {
 extern "system" fn on_tick() {
     IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     if OPEN.load(Ordering::SeqCst) && BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        ON_SCRIPT.with(|c| c.set(true));
         crate::guard("script thread tick", || {
             if elected() {
                 let jobs = QUEUE.try_lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
@@ -110,6 +117,7 @@ extern "system" fn on_tick() {
             run_affine();
             crate::people::tick();
         });
+        ON_SCRIPT.with(|c| c.set(false));
         BUSY.store(false, Ordering::SeqCst);
     }
     IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
@@ -234,6 +242,21 @@ pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option
     rx.recv_timeout(Duration::from_secs(5)).ok()
 }
 
+/// True on a game script thread inside our hook: a job queued with `call` from here would only
+/// run on a later frame, after `call` had given up waiting for it.
+pub fn on_script_thread() -> bool {
+    ON_SCRIPT.with(Cell::get)
+}
+
+/// As `call`, but runs `f` at once when already on the script thread instead of queueing it and
+/// waiting (up to 5 s) for a frame that cannot come while this one is still running.
+pub fn run<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    if on_script_thread() {
+        return Some(f());
+    }
+    call(f)
+}
+
 /// Wait for repeating worker-tick reads (menu context, ESP, HUD, larp context, world ticks): the
 /// next tick asks again, so a stalled script thread costs the menu at most this, not 5 s.
 pub const POLL: Duration = Duration::from_secs(1);
@@ -306,3 +329,19 @@ pub const SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS: u64 = 0x56B7_0723_DC7E_6882;
 pub const SET_VEHICLE_TINT_RGB: u64 = 0xF572_D40E_6E37_C972;
 pub const IS_PED_IN_VEHICLE: u64 = 0xD864_4624_5C11_B5F8;
 pub const IS_PED_SITTING_IN_ANY_VEHICLE: u64 = 0x1246_0107_7D95_5A79;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_on_the_script_thread_does_not_queue() {
+        // tests have no hook: off the script thread a job cannot run, on it it runs at once
+        assert!(!on_script_thread());
+        assert_eq!(run(|| 5), None);
+        ON_SCRIPT.with(|c| c.set(true));
+        assert_eq!(run(|| 5), Some(5));
+        assert!(QUEUE.lock().unwrap().is_empty());
+        ON_SCRIPT.with(|c| c.set(false));
+    }
+}

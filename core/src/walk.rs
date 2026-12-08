@@ -254,11 +254,12 @@ pub fn step(g: &Game, i: usize, fwd: bool) -> String {
     label(i)
 }
 
-/// Reset everything / unload: you and the selected person walk the game's way again.
+/// Reset everything / unload: you and the selected person walk the game's way again. Runs the
+/// natives at once when called on the script thread (no 5 s wait for a queued job).
 pub fn reset() {
     FACE.store(0, Ordering::Relaxed);
     if let Some(h) = FACE_ON.lock().unwrap().take() {
-        crate::scriptthread::call(move || {
+        crate::scriptthread::run(move || {
             if exists(h) {
                 face(h, 0);
             }
@@ -270,7 +271,7 @@ pub fn reset() {
     if mine == GAME && other.is_none() {
         return;
     }
-    crate::scriptthread::call(move || {
+    crate::scriptthread::run(move || {
         if mine != GAME
             && let Some(r) = native(PLAYER_PED_ID, &[])
         {
