@@ -30,6 +30,7 @@ const IS_PED_HUMAN: u64 = 0x566D_8862_467F_F9E2;
 /// Script slot -> method hash -> name (openrage names-methods.tsv).
 struct M(u64, [u8; 8]);
 const LOAD: M = M(0x019a_b850, [0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x01, 0x48]); // slot 0, 0x903552FE Load()
+const IS_LOADING: M = M(0x05ab_f7b0, [0x56, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8b, 0x01]); // slot 1, 0x152D01D0 IsLoading(0)
 const IS_LOADED: M = M(0x04bf_d760, [0x56, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8b, 0x01]); // slot 2, 0xC5177966 IsLoaded(0)
 const START: M = M(0x04bf_e460, [0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x01, 0x48]); // slot 26, 0xB72C5E85 Start()
 const ABORT: M = M(0x04bf_e530, [0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x11, 0x4c]); // slot 28, 0xB0DE2385 Abort(1,0,0)
@@ -196,7 +197,7 @@ pub static CAST: Mutex<Cast> = Mutex::new(Cast::You);
 static LIVE: Mutex<Vec<(u64, Vec<[u64; 2]>)>> = Mutex::new(Vec::new());
 
 fn ok(base: u64) -> bool {
-    [&LOAD, &IS_LOADED, &START, &ABORT, &IS_FINISHED, &SET_ORIGIN, &SET_ENTITY, &SET_BOOL, &SET_STRING]
+    [&LOAD, &IS_LOADING, &IS_LOADED, &START, &ABORT, &IS_FINISHED, &SET_ORIGIN, &SET_ENTITY, &SET_BOOL, &SET_STRING]
         .iter()
         .all(|m| crate::mem::read::<[u8; 8]>(base + m.0) == Some(m.1))
 }
@@ -237,6 +238,100 @@ fn nearest(g: &Game, n: usize) -> Vec<u64> {
     near.into_iter().take(n * 3 + 4).map(|x| x.1).collect()
 }
 
+/// How far a ped this mod spawned may be and still be cast.
+const SPAWNED_RANGE: f32 = 40.0;
+
+/// The role the player takes when cast as "you": the customer, else the club's second role (the
+/// watching player on a stage / cage scene), else the first role.
+fn player_role(d: &Def) -> usize {
+    d.roles.iter().position(|r| *r == Customer).or_else(|| d.roles.iter().position(|r| *r == Fixed(SECOND))).unwrap_or(0)
+}
+
+/// Casting order: peds the mod spawned (nearest first), then the nearest live people; never the
+/// player (`me`), no one twice, only those `valid` accepts.
+fn order_cast(me: [u64; 2], spawned: &[(f32, [u64; 2])], ambient: &[[u64; 2]], valid: impl Fn([u64; 2]) -> bool) -> Vec<[u64; 2]> {
+    let mut s: Vec<(f32, [u64; 2])> = spawned.iter().filter(|x| x.0 <= SPAWNED_RANGE).copied().collect();
+    s.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<[u64; 2]> = Vec::new();
+    for p in s.into_iter().map(|x| x.1).chain(ambient.iter().copied()) {
+        if p[0] != 0 && p != me && !out.contains(&p) && valid(p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Role index -> actor. `You`: the player takes `player_role`; every other role (and every role
+/// for the other modes) goes to the candidates in order. Roles nobody fills are left out.
+fn assign(d: &Def, cast: Cast, me: [u64; 2], cands: &[[u64; 2]]) -> Vec<Vec<(usize, [u64; 2])>> {
+    if d.roles.len() == 1 {
+        // One-role scene: you, the nearest one, or one scene each for the two nearest.
+        let n = if cast == Cast::TwoNearest { 2 } else { 1 };
+        return match cast {
+            Cast::You => vec![vec![(0, me)]],
+            _ => cands.iter().take(n).map(|&p| vec![(0, p)]).collect(),
+        };
+    }
+    let mine = (cast == Cast::You).then(|| player_role(d));
+    let mut it = cands.iter().copied();
+    let grp: Vec<(usize, [u64; 2])> = (0..d.roles.len())
+        .filter_map(|k| if Some(k) == mine { Some((k, me)) } else { it.next().map(|p| (k, p)) })
+        .collect();
+    if grp.is_empty() { Vec::new() } else { vec![grp] }
+}
+
+/// Where a scene belongs. `authored`: the scene is placed in the world by the game (the club script
+/// never calls SetOrigin on it), so we do not either and it only plays there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub at: [f32; 3],
+    pub authored: bool,
+}
+
+/// Club spots from program 0x074C5C69 (SCENES.md "Scene locations").
+const MAIN_STAGE: [f32; 3] = [-6368.23, 3558.76, 7.09];
+const CAGE: [f32; 3] = [-6371.40, 3589.69, 7.09];
+const SECOND_STAGE: [f32; 3] = [-6365.5, 3573.4, 7.54];
+const CLUB_FLOOR: [f32; 3] = [-6382.16, 3563.26, 6.69];
+
+pub fn spot(name: &str) -> Option<Spot> {
+    let (at, authored) = match name {
+        "stage" | "stage3" | "tip" | "tip2" | "tip3" | "tip4" => (MAIN_STAGE, true),
+        "stage2" => (SECOND_STAGE, true),
+        "cage" | "tip5" => (CAGE, true),
+        "private" | "private2" | "lapdance" | "lapdance2" | "vipdance" | "vipdance2" | "vipdance3" | "vipdance4" | "vipseat" | "vipfinale"
+        | "vipfinale2" | "vippole" | "vipintro" | "vipwait" => (CLUB_FLOOR, false),
+        _ => return None,
+    };
+    Some(Spot { at, authored })
+}
+
+/// Puts the player (and the spawned peds within 20 m of them, same offsets) at `at`.
+fn go_to(g: &Game, at: [f32; 3]) -> Result<(), String> {
+    let me = crate::game::player_ped(g).map_err(|_| "no player".to_string())?;
+    let p = crate::game::world_position(me).ok_or("no player")?;
+    if !crate::spawn::teleport(g, me, [at[0], at[1], at[2] + 0.5]) {
+        return Err("teleport failed".into());
+    }
+    let list = crate::people::spawned();
+    st::call(move || {
+        for e in list {
+            if !yes(DOES_ENTITY_EXIST, &e) {
+                continue;
+            }
+            let Some(q) = native(GET_ENTITY_COORDS, &[e[0], e[1], 1]).map(|r| st::to_v3(&r)) else { continue };
+            if (q[0] - p[0]).hypot(q[1] - p[1]) > 20.0 {
+                continue;
+            }
+            let w = st::v3([at[0] + q[0] - p[0], at[1] + q[1] - p[1], at[2] + 0.5]);
+            native(st::SET_ENTITY_COORDS, &[e[0], e[1], w[0], w[1], 0, 1, 1, 0, u64::from((-1.0f32).to_bits())]);
+        }
+    });
+    // Let the interior and the people settle before the scene is made.
+    crate::nap(Duration::from_millis(1500));
+    Ok(())
+}
+
 pub fn play(g: &Game, i: usize, cast: Cast) -> String {
     let d = &LIST[i];
     if !ok(g.base) {
@@ -247,34 +342,33 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
         Cast::Nearest => d.roles.len(),
         Cast::TwoNearest => d.roles.len().max(2),
     };
-    let (base, cands) = (g.base, nearest(g, need));
+    let authored = spot(d.name).is_some_and(|s| s.authored);
+    let (base, near) = (g.base, nearest(g, need));
+    let spawned = crate::people::spawned();
     let started = st::call(move || {
         let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;
-        let mut people: Vec<[u64; 2]> = Vec::new();
-        if cast == Cast::You {
-            people.push(me);
-        }
-        for e in cands {
-            if people.len() >= need + usize::from(cast == Cast::You) {
-                break;
-            }
-            let p = st::handle_of(base, e);
-            if p[0] == 0 || p == me || people.contains(&p) || !yes(DOES_ENTITY_EXIST, &p) || yes(IS_PED_DEAD_OR_DYING, &[p[0], p[1], 1]) || !yes(IS_PED_HUMAN, &p) {
-                continue;
-            }
-            people.push(p);
-        }
-        if people.is_empty() {
+        let here = native(GET_ENTITY_COORDS, &[me[0], me[1], 1]).map(|r| st::to_v3(&r))?;
+        let valid = |p: [u64; 2]| yes(DOES_ENTITY_EXIST, &p) && !yes(IS_PED_DEAD_OR_DYING, &[p[0], p[1], 1]) && yes(IS_PED_HUMAN, &p);
+        let mine: Vec<(f32, [u64; 2])> = spawned
+            .iter()
+            .filter(|&&p| yes(DOES_ENTITY_EXIST, &p))
+            .filter_map(|&p| native(GET_ENTITY_COORDS, &[p[0], p[1], 1]).map(|r| st::to_v3(&r)).map(|q| ((q[0] - here[0]).hypot(q[1] - here[1]), p)))
+            .collect();
+        let ambient: Vec<[u64; 2]> = near.iter().map(|&e| st::handle_of(base, e)).collect();
+        let cands = order_cast(me, &mine, &ambient, valid);
+        let groups = assign(d, cast, me, &cands);
+        if groups.is_empty() || (cast != Cast::You && groups.iter().all(|g| g.is_empty())) {
             return Some(Err("nobody near enough".to_string()));
         }
-        // One scene for a one-role scene played by two people; otherwise one scene, roles in order.
-        let groups: Vec<Vec<[u64; 2]>> = if d.roles.len() == 1 { people.iter().map(|&p| vec![p]).collect() } else { vec![people.clone()] };
+        let from_spawned = groups.iter().flatten().filter(|x| mine.iter().any(|m| m.1 == x.1)).count();
         let mut ids = Vec::new();
         for grp in groups {
             // Variant by the customer's sex, or by the first actor's when there is no customer role.
-            let who = d.roles.iter().position(|r| *r == Customer).and_then(|k| grp.get(k)).or(grp.first()).copied();
+            let who = d.roles.iter().position(|r| *r == Customer).and_then(|k| grp.iter().find(|x| x.0 == k)).or(grp.first()).map(|x| x.1);
             let male = who.is_none_or(|p| yes(IS_PED_MALE, &p));
             let hash = d.scene[usize::from(!male)];
+            // The club script's order (SCENES.md "Call order"): create, SetOrigin, SetEntity per
+            // role, SetString / SetBool, Load, poll IsLoaded, Start.
             let r = native(CREATE_ANIM_SCENE, &[u64::from(hash), d.flags, 0, 0, 1])?;
             if r[0] == 0 {
                 return Some(Err(format!("{}: the game made no scene {hash:#x}", d.label)));
@@ -283,9 +377,15 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
             if id == 0 {
                 return Some(Err(format!("{}: scene object without an id", d.label)));
             }
-            for (k, &p) in grp.iter().enumerate() {
-                let Some(role) = d.roles.get(k) else { break };
-                let role = match *role {
+            if !authored {
+                // Where the dancer / robot stands, facing as they face (rotation order 2).
+                let o = grp.iter().find(|x| x.0 == d.origin).unwrap_or(&grp[0]).1;
+                let at = native(GET_ENTITY_COORDS, &[o[0], o[1], 1])?;
+                let rot = native(GET_ENTITY_ROTATION, &[o[0], o[1], 2])?;
+                method(&SET_ORIGIN, id, &[at[0], at[1], rot[0], rot[1], 2]);
+            }
+            for &(k, p) in &grp {
+                let role = match d.roles[k] {
                     Customer => if yes(IS_PED_MALE, &p) { CUSTOMER_M } else { CUSTOMER_F },
                     Fixed(h) => h,
                 };
@@ -301,29 +401,35 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
             for &(k, v) in d.bools {
                 method(&SET_BOOL, id, &[u64::from(k), v, 0]);
             }
-            // Origin (SetOrigin, rotation order 2): where the dancer / robot stands, facing as they
-            // face, like the scripts; the first actor if that role is not cast.
-            let o = grp.get(d.origin).unwrap_or(&grp[0]);
-            let at = native(GET_ENTITY_COORDS, &[o[0], o[1], 1])?;
-            let rot = native(GET_ENTITY_ROTATION, &[o[0], o[1], 2])?;
-            method(&SET_ORIGIN, id, &[at[0], at[1], rot[0], rot[1], 2]);
             method(&LOAD, id, &[]);
-            ids.push((id, grp));
+            ids.push((id, grp.iter().map(|x| x.1).collect::<Vec<_>>()));
         }
-        Some(Ok(ids))
+        Some(Ok((ids, from_spawned)))
     })
     .flatten();
-    let ids = match started {
+    let (ids, from_spawned) = match started {
         Some(Ok(v)) => v,
         Some(Err(e)) => return e,
         None => return "the script thread did not answer".into(),
     };
-    // Wait for the scene's clips, then start (up to 10 s).
+    // Poll IsLoaded(0) like the script (up to 10 s); if it is neither loaded nor loading, Load again.
     let want: Vec<u64> = ids.iter().map(|x| x.0).collect();
     let mut loaded = false;
     for _ in 0..400 {
         let w = want.clone();
-        match st::call(move || w.iter().all(|&id| method(&IS_LOADED, id, &[0]) & 0xff != 0)) {
+        let r = st::call(move || {
+            let mut all = true;
+            for &id in &w {
+                if method(&IS_LOADED, id, &[0]) & 0xff == 0 {
+                    all = false;
+                    if method(&IS_LOADING, id, &[0]) & 0xff == 0 {
+                        method(&LOAD, id, &[]);
+                    }
+                }
+            }
+            all
+        });
+        match r {
             Some(true) => {
                 loaded = true;
                 break;
@@ -343,7 +449,8 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
         }
     });
     LIVE.lock().unwrap().extend(ids);
-    if loaded { format!("{}: {n} people", d.label) } else { format!("{}: started before it reported loaded ({n} people)", d.label) }
+    let who = format!("{n} people, {from_spawned} spawned");
+    if loaded { format!("{}: {who}", d.label) } else { format!("{}: started before it reported loaded ({who})", d.label) }
 }
 
 pub fn stop() -> String {
@@ -378,24 +485,87 @@ pub fn running() -> usize {
     l.len()
 }
 
-/// devcmd: `scene <name> [you|near|two]`, `scene stop`, `scene list`.
+/// devcmd: `scene <name> [you|near|two] [at club]`, `scene stop`, `scene list`, `scene where <name>`.
+/// `at club` (or `club`) first moves you, and the peds you spawned within 20 m, to the scene's spot.
 pub fn run_by_name(g: &Game, args: &[&str]) -> String {
-    match args {
+    let (args, club) = split_club(args);
+    match args.as_slice() {
         ["stop"] => stop(),
         ["list"] | [] => LIST.iter().map(|d| d.name).collect::<Vec<_>>().join(" "),
         ["status"] => format!("{} scenes running", running()),
+        ["where", n] => match spot(n) {
+            Some(s) => format!("{n}: {:.2}, {:.2}, {:.2}{}", s.at[0], s.at[1], s.at[2], if s.authored { " (placed by the game)" } else { "" }),
+            None => format!("{n}: no known spot (plays where its first actor stands)"),
+        },
         [n, rest @ ..] => {
             let cast = match rest.first() {
                 Some(c) => match Cast::parse(c) {
                     Some(c) => c,
-                    None => return format!("roles: you | near | two, not {c}"),
+                    None => return format!("roles: you | near | two [at club], not {c}"),
                 },
                 None => *CAST.lock().unwrap(),
             };
-            match LIST.iter().position(|d| d.name == *n) {
-                Some(i) => play(g, i, cast),
-                None => format!("no scene {n} (scene list)"),
+            let Some(i) = LIST.iter().position(|d| d.name == *n) else { return format!("no scene {n} (scene list)") };
+            if club {
+                let Some(s) = spot(n) else { return format!("{n}: not a club scene (scene where {n})") };
+                if let Err(e) = go_to(g, s.at) {
+                    return e;
+                }
             }
+            play(g, i, cast)
+        }
+    }
+}
+
+/// Takes a trailing `at club` / `club` off the arguments.
+fn split_club<'a>(args: &[&'a str]) -> (Vec<&'a str>, bool) {
+    let mut v = args.to_vec();
+    if v.last() == Some(&"club") {
+        v.pop();
+        if v.last() == Some(&"at") {
+            v.pop();
+        }
+        return (v, true);
+    }
+    (v, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ME: [u64; 2] = [1, 0];
+
+    #[test]
+    fn spawned_peds_come_first_then_ambient_never_me() {
+        let spawned = [(5.0, [30, 0]), (2.0, [20, 0]), (60.0, [90, 0])];
+        let ambient = [[10, 0], ME, [20, 0], [11, 0]];
+        let c = order_cast(ME, &spawned, &ambient, |p| p != [11, 0]);
+        assert_eq!(c, vec![[20, 0], [30, 0], [10, 0]]);
+    }
+
+    #[test]
+    fn player_takes_the_players_role() {
+        let stage = LIST.iter().find(|d| d.name == "stage").unwrap();
+        assert_eq!(assign(stage, Cast::You, ME, &[[20, 0]]), vec![vec![(0, [20, 0]), (1, ME)]]);
+        let lap = LIST.iter().find(|d| d.name == "lapdance").unwrap();
+        assert_eq!(assign(lap, Cast::You, ME, &[[20, 0]]), vec![vec![(0, ME), (1, [20, 0])]]);
+        assert_eq!(assign(lap, Cast::Nearest, ME, &[[20, 0], [21, 0]]), vec![vec![(0, [20, 0]), (1, [21, 0])]]);
+        let pole = LIST.iter().find(|d| d.name == "vippole").unwrap();
+        assert_eq!(assign(pole, Cast::TwoNearest, ME, &[[20, 0], [21, 0]]), vec![vec![(0, [20, 0])], vec![(0, [21, 0])]]);
+    }
+
+    #[test]
+    fn club_spots_and_at_club() {
+        assert_eq!(spot("stage"), Some(Spot { at: MAIN_STAGE, authored: true }));
+        assert_eq!(spot("cage").unwrap().at, [-6371.40, 3589.69, 7.09]);
+        assert!(!spot("lapdance").unwrap().authored);
+        assert_eq!(spot("robots"), None);
+        assert_eq!(split_club(&["stage", "near", "at", "club"]), (vec!["stage", "near"], true));
+        assert_eq!(split_club(&["stage", "club"]), (vec!["stage"], true));
+        assert_eq!(split_club(&["stage", "you"]), (vec!["stage", "you"], false));
+        for d in &LIST {
+            assert!(d.origin < d.roles.len() && player_role(d) < d.roles.len(), "{}", d.name);
         }
     }
 }

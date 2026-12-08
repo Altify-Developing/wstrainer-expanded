@@ -37,6 +37,22 @@ const SET_PED_AMMO_BY_TYPE: u64 = 0xEE18_9281_A02E_1E0F;
 const SOLDIER: (u64, &str) = (0x3fdc_a8bf_d9f8_00ae, "soldier");
 static MODEL: Mutex<(u64, String)> = Mutex::new((0, String::new()));
 pub static LAST: Mutex<Option<[u64; 2]>> = Mutex::new(None);
+/// Every ped this mod made (newest last, at most 64): anim scenes cast these before ambient people.
+static SPAWNED: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
+
+/// Handles of the peds this mod spawned, newest first (may include dead or deleted ones).
+pub fn spawned() -> Vec<[u64; 2]> {
+    SPAWNED.lock().unwrap().iter().rev().copied().collect()
+}
+
+fn remember(ped: [u64; 2]) {
+    let mut l = SPAWNED.lock().unwrap();
+    l.retain(|&p| p != ped);
+    l.push(ped);
+    if l.len() > 64 {
+        l.remove(0);
+    }
+}
 pub const COUNTS: [usize; 3] = [1, 10, 20];
 pub static COUNT: AtomicUsize = AtomicUsize::new(0);
 const SQUAD: usize = 5;
@@ -219,6 +235,7 @@ fn create(g: &Game, model: u64, at: [f32; 3], heading: f32, setup: fn([u64; 2], 
         log!("people: no ped from model {model:016x}");
         return None;
     }
+    remember(ped);
     crate::scriptthread::call_in(thread, has_ped_task, std::time::Duration::from_secs(5), move || {
         let me = native(PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]);
         native(FREEZE_WAITING_ON_COLLISION, &[ped[0], ped[1], 1]);
