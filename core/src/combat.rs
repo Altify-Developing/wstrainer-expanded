@@ -75,8 +75,13 @@ const SET_CONTROL_VALUE_NEXT_FRAME: u64 = 0x045C_4FA1_175D_A798;
 // the getter, sets 0, and restores it: we do the same.
 const SET_AI_WEAPON_DAMAGE_MODIFIER: u64 = 0x78ED_A361_3BAC_C1C1;
 const GET_AI_WEAPON_DAMAGE_MODIFIER: u64 = 0x5EB8_5DCA_9490_F214;
-// PED::SET_PED_ACCURACY (listing): (ped, int 0..100)
-const SET_PED_ACCURACY: u64 = 0xE2B6_2149_851E_47A3;
+// PED::SET_PED_ACCURACY (listing, handlers.tsv): (ped, int 0..100). Was 0xE2B6_2149_851E_47A3, a typo
+// of this hash that no handler answers.
+const SET_PED_ACCURACY: u64 = 0xE2B6_2149_8510_47A3;
+// PED::GET_PED_ACCURACY (listing, handlers.tsv): (ped) -> int
+const GET_PED_ACCURACY: u64 = 0x1343_F329_C80B_52A9;
+/// Peds remembered with their own accuracy; past this the oldest is forgotten (not restored).
+const MAX_CALMED: usize = 256;
 const INPUT_ATTACK: u64 = joaat("INPUT_ATTACK") as u64;
 const BONES: [(&str, u32, f32); 2] = [("head", joaat("SKEL_Head"), 0.65), ("chest", joaat("SKEL_Spine3"), 0.3)];
 
@@ -159,8 +164,8 @@ struct State {
     ai_orig: Option<f32>,
     /// AI damage modifier last set (None = the game's)
     ai_set: Option<f32>,
-    /// bad enemy aim: peds already given accuracy 0, and the frame counter
-    calmed: Vec<[u64; 2]>,
+    /// bad enemy aim: peds already given accuracy 0 with their accuracy before, and the frame counter
+    calmed: Vec<([u64; 2], u64)>,
     aim_frame: u32,
 }
 static STATE: Mutex<State> = Mutex::new(State { peds: Vec::new(), scanned: None, held: None, was_shooting: false, rapid_frame: 0, boosted: 1.0, boost_frame: 0, tp_seen: None, tp_left: 0, ai_orig: None, ai_set: None, calmed: Vec::new(), aim_frame: 0 });
@@ -247,7 +252,7 @@ pub fn help(t: usize) -> &'static str {
         TELEPORT => "You land where your bullet hits",
         DAMAGE => tr("Left / Right: your weapons do 1.5x to 10x damage (One-shot kill overrides it; experimental)"),
         AI_DAMAGE => tr("Left / Right: AI weapons do 50% to 0% of their damage (experimental)"),
-        BAD_AIM => tr("People fighting you get accuracy 0; it stays on them after you switch it off (experimental)"),
+        BAD_AIM => tr("People fighting you get accuracy 0; switching it off gives them their own accuracy back (experimental)"),
         _ => "",
     }
 }
@@ -336,7 +341,7 @@ pub fn reset_all() {
     AI_DAMAGE_I.store(0, Ordering::Relaxed);
     let mut s = STATE.lock().unwrap();
     s.held = None;
-    s.calmed.clear();
+    // calmed stays: the next frame() puts their accuracy back (BAD_AIM is off now)
 }
 
 /// The damage modifier the switches ask for: one-shot kill, else the multiplier.
@@ -556,6 +561,20 @@ pub fn frame() {
     let want = damage_wanted();
     let ai_want = ai_damage_wanted();
     let ai_set = STATE.lock().unwrap().ai_set;
+    // Enemies miss switched off: give the peds we changed their own accuracy back (those still there)
+    if !on(BAD_AIM) {
+        let back = std::mem::take(&mut STATE.lock().unwrap().calmed);
+        if !back.is_empty() {
+            let mut n = 0;
+            for (p, acc) in back {
+                if yes(DOES_ENTITY_EXIST, &p) {
+                    native(SET_PED_ACCURACY, &[p[0], p[1], acc]);
+                    n += 1;
+                }
+            }
+            crate::log!("combat: accuracy restored on {n} ped(s)");
+        }
+    }
     if bits == 0 && boosted == 1.0 && want == 1.0 && ai_want.is_none() && ai_set.is_none() {
         return;
     }
@@ -604,22 +623,24 @@ pub fn frame() {
             refresh(me, false);
             let (peds, done) = {
                 let s = STATE.lock().unwrap();
-                (s.peds.clone(), s.calmed.clone())
+                (s.peds.clone(), s.calmed.iter().map(|c| c.0).collect::<Vec<_>>())
             };
             let mut newly = Vec::new();
             for p in fresh(&peds, &done) {
                 if yes(IS_PED_IN_COMBAT, &[p[0], p[1], me[0], me[1]]) {
+                    let Some(acc) = native(GET_PED_ACCURACY, &[p[0], p[1]]).map(|r| r[0] & 0xffff_ffff) else { continue };
                     native(SET_PED_ACCURACY, &[p[0], p[1], 0]);
-                    newly.push(p);
+                    newly.push((p, acc));
                 }
             }
             if !newly.is_empty() {
                 crate::log!("combat: accuracy 0 on {} ped(s) fighting you", newly.len());
             }
+            // keep peds that left the scan range too: dropping them would re-read 0 as "their own"
+            // accuracy when they come back, and they could not be restored
+            let gone: Vec<[u64; 2]> = done.iter().copied().filter(|p| !yes(DOES_ENTITY_EXIST, p)).collect();
             let mut s = STATE.lock().unwrap();
-            let live = s.peds.clone();
-            s.calmed.retain(|h| live.contains(h));
-            s.calmed.extend(newly);
+            remember_calmed(&mut s.calmed, &gone, newly);
         }
     }
     let in_car = native(GET_VEHICLE_PED_IS_USING, &[me[0], me[1], 0]).is_some_and(|r| r[0] != 0);
@@ -766,6 +787,18 @@ pub fn frame() {
     }
 }
 
+/// Adds newly calmed peds (with their accuracy before), forgets `gone` ones, keeps at most MAX_CALMED.
+fn remember_calmed(calmed: &mut Vec<([u64; 2], u64)>, gone: &[[u64; 2]], newly: Vec<([u64; 2], u64)>) {
+    calmed.retain(|c| !gone.contains(&c.0));
+    for n in newly {
+        if !calmed.iter().any(|c| c.0 == n.0) {
+            calmed.push(n);
+        }
+    }
+    let over = calmed.len().saturating_sub(MAX_CALMED);
+    calmed.drain(..over);
+}
+
 /// Peds in `peds` not yet in `done`.
 fn fresh(peds: &[[u64; 2]], done: &[[u64; 2]]) -> Vec<[u64; 2]> {
     peds.iter().copied().filter(|p| !done.contains(p)).collect()
@@ -774,6 +807,21 @@ fn fresh(peds: &[[u64; 2]], done: &[[u64; 2]]) -> Vec<[u64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calmed_peds_keep_their_first_accuracy() {
+        let mut c = Vec::new();
+        remember_calmed(&mut c, &[], vec![([1, 0], 60), ([2, 0], 40)]);
+        // a second sighting never replaces the saved accuracy (it would be our 0)
+        remember_calmed(&mut c, &[[2, 0]], vec![([1, 0], 0), ([3, 0], 50)]);
+        assert_eq!(c, vec![([1, 0], 60), ([3, 0], 50)]);
+        let many: Vec<([u64; 2], u64)> = (10..10 + MAX_CALMED as u64).map(|i| ([i, 0], 1)).collect();
+        remember_calmed(&mut c, &[], many);
+        assert_eq!(c.len(), MAX_CALMED);
+        // the two oldest are forgotten
+        assert_eq!(c[0].0, [10, 0]);
+        assert_eq!(SET_PED_ACCURACY, 0xE2B6_2149_8510_47A3);
+    }
 
     #[test]
     fn ai_damage_logic() {
