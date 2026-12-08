@@ -1271,19 +1271,21 @@ static HERE: Mutex<Here> = Mutex::new(Here { car: false, damaged: false, flipped
 /// None when the script thread did not answer within POLL (menu tick: keep the last state).
 fn sense(g: &Game) -> Option<Here> {
     let near = crate::spawn::nearest_vehicle(g, 3.0);
-    TRACKED.store(near.is_some_and(|v| crate::spawn::has_item(g, v, crate::spawn::ADVANCED_TRACKER)), Ordering::Relaxed);
+    // the cars around you, to turn the car you are in (a script handle) back into a pointer for
+    // the tracker flag: in your car the nearest car can be one beside you in traffic
+    let around = crate::vehx::cars_near_me(g);
     let base = g.base;
-    crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
+    let (here, mine) = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
         use crate::scriptthread::{PLAYER_PED_ID, native};
         let lo = |r: Option<[u64; 4]>| r.map_or(0.0, |r| f32::from_bits(r[0] as u32));
-        let Some(r) = native(PLAYER_PED_ID, &[]) else { return Here::default() };
+        let Some(r) = native(PLAYER_PED_ID, &[]) else { return (Here::default(), None) };
         let p = [r[0], r[1]];
         let inside = native(0xE5D1_5782_9F6B_52FE, &[p[0], p[1], 0]).map(|r| [r[0], r[1]]).filter(|v| v[0] != 0);
         let car = inside.or(near.map(|v| crate::scriptthread::handle_of(base, v)));
         let int = |r: Option<[u64; 4]>| r.map_or(0, |r| r[0] as u32 as i32);
         let health = int(native(0x158C_3F08_7DC9_7878, &p));
         let max = int(native(0x17CD_B10C_B8FF_5BE9, &p));
-        Here {
+        let here = Here {
             car: car.is_some(),
             damaged: car.is_some_and(|v| lo(native(0x81CC_3E91_BDEE_C47A, &v)) < 0.99),
             flipped: car.is_some_and(|v| lo(native(0xAE9F_3C41_A9C6_7419, &v)) < 0.5),
@@ -1297,8 +1299,19 @@ fn sense(g: &Game) -> Option<Here> {
             crime: crate::wanted::crime_tier(p),
             waypoint: native(crate::scriptthread::IS_WAYPOINT_ACTIVE, &[]).is_some_and(|r| r[0] & 0xff != 0),
             route: crate::spawn::MISSION_GPS_SLOTS.iter().any(|&s| native(0xA622_71C0_366E_CBA9, &[s]).is_some_and(|r| r[0] & 0xff != 0)),
-        }
-    })
+        };
+        let mine = inside.and_then(|h| crate::vehx::pick_handle(&around, h, |e| crate::scriptthread::handle_of(base, e)));
+        (here, mine)
+    })?;
+    TRACKED.store(tracker_car(here.inside, mine, near).is_some_and(|v| crate::spawn::has_item(g, v, crate::spawn::ADVANCED_TRACKER)), Ordering::Relaxed);
+    Some(here)
+}
+
+/// The car the tracker flag (and its "remove tracker" row) is about: the car you are in, or on
+/// foot the nearest car. In a car that could not be matched to a pointer: none, rather than the
+/// car beside you.
+fn tracker_car(inside: bool, mine: Option<u64>, near: Option<u64>) -> Option<u64> {
+    if inside { mine } else { near }
 }
 
 fn applies(i: usize, h: &Here) -> bool {
@@ -2750,6 +2763,15 @@ pub fn remove() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracker_flag_follows_the_car_you_are_in() {
+        // review11 (Review 10 open #2): in your car the car beside you is never the one asked about
+        assert_eq!(tracker_car(true, Some(1), Some(2)), Some(1));
+        assert_eq!(tracker_car(true, None, Some(2)), None, "in a car not matched: not the neighbour");
+        assert_eq!(tracker_car(false, None, Some(2)), Some(2), "on foot: the nearest car");
+        assert_eq!(tracker_car(false, None, None), None);
+    }
 
     #[test]
     fn banner_unpacks_and_resizes() {

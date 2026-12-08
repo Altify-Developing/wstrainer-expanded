@@ -729,7 +729,7 @@ pub fn car_gearbox(base: u64, v: u64) -> Result<(u32, String), String> {
 
 /// devcmd `handling gears`: log the gearbox summary of the car you are in (or nearest within 3 m).
 fn gears_cmd(g: &Game) -> String {
-    let Some(v) = crate::spawn::nearest_vehicle(g, 3.0) else { return "no vehicle within 3 m".into() };
+    let Some(v) = crate::vehx::mine_or_nearest(g, 3.0) else { return "no vehicle within 3 m".into() };
     match car_gearbox(g.base, v) {
         Ok((name, line)) => {
             crate::log!("handling gears {name:08x}: {line}");

@@ -417,20 +417,26 @@ pub(crate) fn my_vehicle(g: &Game) -> Option<u64> {
 
 /// my_vehicle's answer: Some(None) = on foot or no car near, None = the script thread did not answer.
 fn ask_my_vehicle(g: &Game) -> Option<Option<u64>> {
-    let Some(p) = crate::game::player_ped(g).ok().and_then(crate::game::world_position) else { return Some(None) };
-    let dist = |v: u64| crate::game::world_position(v).map_or(f32::MAX, |q| (q[0] - p[0]).hypot(q[1] - p[1]));
-    let mut near: Vec<(u64, f32)> = crate::spawn::vehicles_near(g, [p[0], p[1]], 6.0).into_iter().filter(|&v| v != 0).map(|v| (v, dist(v))).collect();
+    let near = cars_near_me(g);
     if near.is_empty() {
         return Some(None);
     }
-    near.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let near: Vec<u64> = near.into_iter().map(|x| x.0).collect();
     let base = g.base;
     crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
         let me = native(PLAYER_PED_ID, &[])?;
         let v = native(GET_VEHICLE_PED_IS_USING, &[me[0], me[1], 0])?;
         pick_handle(&near, [v[0], v[1]], |e| crate::scriptthread::handle_of(base, e))
     })
+}
+
+/// The cars within 6 m of you, nearest first: the candidates a GET_VEHICLE_PED_IS_USING handle
+/// is matched against (`pick_handle`). Empty when there is no player.
+pub(crate) fn cars_near_me(g: &Game) -> Vec<u64> {
+    let Some(p) = crate::game::player_ped(g).ok().and_then(crate::game::world_position) else { return Vec::new() };
+    let dist = |v: u64| crate::game::world_position(v).map_or(f32::MAX, |q| (q[0] - p[0]).hypot(q[1] - p[1]));
+    let mut near: Vec<(u64, f32)> = crate::spawn::vehicles_near(g, [p[0], p[1]], 6.0).into_iter().filter(|&v| v != 0).map(|v| (v, dist(v))).collect();
+    near.sort_by(|a, b| a.1.total_cmp(&b.1));
+    near.into_iter().map(|x| x.0).collect()
 }
 
 /// my_vehicle's last answer and when it came.
@@ -488,7 +494,7 @@ fn refresh_mine(g: &Game) {
 }
 
 /// The first of `near` whose script handle is `want` (none for the null handle).
-fn pick_handle(near: &[u64], want: [u64; 2], handle: impl Fn(u64) -> [u64; 2]) -> Option<u64> {
+pub(crate) fn pick_handle(near: &[u64], want: [u64; 2], handle: impl Fn(u64) -> [u64; 2]) -> Option<u64> {
     if want[0] == 0 {
         return None;
     }
