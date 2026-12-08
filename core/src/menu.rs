@@ -1877,14 +1877,16 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             if t.as_ref().is_none_or(|(s, _)| *s != status) {
                 *t = Some((status.clone(), std::time::Instant::now()));
             }
-            t.as_ref().filter(|(s, at)| !s.is_empty() && (s == "working..." || at.elapsed().as_secs() < 4)).map(|(s, _)| s.clone())
+            t.as_ref().filter(|(s, at)| !s.is_empty() && (s == "working..." || at.elapsed().as_secs() < 4 + (s.chars().count() / 40) as u64)).map(|(s, _)| s.clone())
         };
 
         let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);
         let s = |v: i32| (v as f32 * k).round() as i32;
         let pw = s(440);
         let (head, bar, rh, foot, gap, toast_h) = (banner_height(pw).unwrap_or(s(96)), s(36), s(38), s(34), s(10), s(46));
-        let hint_h = if hint.is_empty() { 0 } else { s(34) };
+        let wrap_lines = |t: &str, per: usize| (t.chars().count().max(1) + per - 1) / per;
+        let hint_h = if hint.is_empty() { 0 } else { s(12) + s(20) * wrap_lines(&hint, 54) as i32 };
+        let toast_h = match &toast { Some(t) => s(18) + s(26) * wrap_lines(t, 38) as i32, None => toast_h };
         let rows_h = rh * (lines.len().max(1) as i32) + hint_h;
         let list_h = rows_h - hint_h;
         let panel_h = head + bar + rows_h + foot;
@@ -2014,6 +2016,12 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             SetTextColor(dc, bgr(col));
             DrawTextW(dc, t.as_ptr(), (t.len() - 1) as i32, &mut r, fmt | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
         };
+        let wrap_text = |s_: &str, mut r: RECT, col: u32, f: HFONT| {
+            let t = wide(s_);
+            SelectObject(dc, f);
+            SetTextColor(dc, bgr(col));
+            DrawTextW(dc, t.as_ptr(), (t.len() - 1) as i32, &mut r, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+        };
         let pad = s(20);
         if !banner {
             text("WORLDSMITH", rect(s(2), s(3), w + s(2), head + s(3)), 0x6a1040, f_title, DT_CENTER);
@@ -2094,7 +2102,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             text(l, rect(pad, y, label_end, y + rh), fg, f_row, DT_LEFT);
         }
         if hint_h > 0 {
-            text(hint, rect(pad, head + bar + list_h, w - pad, head + bar + rows_h), 0xc4b8d4, f_foot, DT_LEFT);
+            wrap_text(hint, rect(pad, head + bar + list_h + s(6), w - pad, head + bar + rows_h), 0xc4b8d4, f_foot);
         }
         let close = key_name(KEY_OPEN.load(Ordering::Relaxed));
         let keys = match foot_keys {
@@ -2105,7 +2113,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
         };
         text(&keys, rect(0, head + bar + rows_h + s(2), w, panel_h), DIM, f_foot, DT_CENTER);
         if let Some(t) = &toast {
-            text(t, rect(pad, panel_h + gap, w - pad, hh), 0xf0f0f4, f_row, DT_LEFT);
+            wrap_text(t, rect(pad, panel_h + gap + s(9), w - pad, hh), 0xf0f0f4, f_row);
         }
         GdiFlush();
         for f in [f_title, f_bar, f_row, f_small, f_foot, f_arrow, f_credit] {
