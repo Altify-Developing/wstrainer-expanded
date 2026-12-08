@@ -567,6 +567,14 @@ static VIGNETTE_AT: AtomicU64 = AtomicU64::new(0);
 static VIGNETTE_PAGE: AtomicU64 = AtomicU64::new(0);
 static VIGNETTE_SLOT: AtomicU64 = AtomicU64::new(0);
 static VIGNETTE_FAILED: AtomicBool = AtomicBool::new(false);
+/// Vignette stub pages whose hook is out but which are not retired yet: turned off on the script
+/// thread (which must not wait), or still busy after 1 s. Retired by the next vignette_off off
+/// the script thread, at the latest at unload (lib.rs ws_stop), so free_retired can free them.
+static VIGNETTE_PENDING: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
+fn vignette_pending() -> std::sync::MutexGuard<'static, Vec<u64>> {
+    VIGNETTE_PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 pub fn set_vignette(k: usize) {
     let k = k % VIGNETTES.len();
@@ -589,7 +597,8 @@ fn vignette(on: bool) {
         return vignette_off();
     }
     let k = (VIGNETTE.load(Ordering::Relaxed) as usize % VIGNETTES.len()).max(1);
-    if VIGNETTE_AT.load(Ordering::SeqCst) == 0 && !VIGNETTE_FAILED.load(Ordering::Relaxed) {
+    // unload has begun (or already turned it off): never hook again
+    if VIGNETTE_AT.load(Ordering::SeqCst) == 0 && !VIGNETTE_FAILED.load(Ordering::Relaxed) && !crate::stopping() {
         let b = crate::scriptthread::game_base();
         let site = b + TC_TASK;
         let ok = crate::mem::read::<[u8; 16]>(site) == Some(TC_TASK_CODE)
@@ -647,31 +656,67 @@ pub fn vignette_off() {
         VIGNETTE_SLOT.store(0, Ordering::SeqCst);
         unsafe { crate::vmhook::store_code(site, u64::from_le_bytes(TC_TASK_CODE[..8].try_into().unwrap())) };
         crate::log!("toggles: vignette back to the game's (timecycle task restored)");
-        // the script thread must not wait here (the timecycle task may wait on it); the page is
-        // then left unretired and the next vignette gets a fresh one if its code differs
-        if !crate::scriptthread::on_script_thread() {
-            retire_vignette(site);
+        let page = VIGNETTE_PAGE.load(Ordering::SeqCst);
+        if page != 0 {
+            let mut p = vignette_pending();
+            if !p.contains(&page) {
+                p.push(page);
+            }
         }
+    }
+    // the script thread must not wait here (the timecycle task may wait on it): its pages wait
+    // in VIGNETTE_PENDING for the next call off the script thread (at the latest, the unload)
+    if !crate::scriptthread::on_script_thread() {
+        retire_vignette_pages();
     }
 }
 
-/// Waits (up to 1 s) until no thread is inside the vignette stub, then retires its page.
-fn retire_vignette(site: u64) {
-    let page = VIGNETTE_PAGE.load(Ordering::SeqCst);
-    if page == 0 {
+/// The pending pages to look at now: each once, never the page the hook currently jumps into
+/// (`active`, after the vignette was turned on again and reused that page).
+fn pages_to_retire(pending: Vec<u64>, active: Option<u64>) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::with_capacity(pending.len());
+    for p in pending {
+        if p != 0 && Some(p) != active && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn active_vignette_page() -> Option<u64> {
+    (VIGNETTE_AT.load(Ordering::SeqCst) != 0).then(|| VIGNETTE_PAGE.load(Ordering::SeqCst))
+}
+
+/// Retires every pending vignette page once no thread is inside it (waits up to 1 s per page,
+/// counted by the stub's BUSY slot). A page still busy stays pending (logged).
+fn retire_vignette_pages() {
+    let list = pages_to_retire(std::mem::take(&mut *vignette_pending()), active_vignette_page());
+    if list.is_empty() {
         return;
     }
     // a thread that has just taken the jump has not counted itself yet
     std::thread::sleep(std::time::Duration::from_millis(50));
-    let busy = unsafe { &*((page + BUSY as u64) as *const AtomicU64) };
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    while busy.load(Ordering::SeqCst) != 0 {
-        if std::time::Instant::now() > end {
-            return crate::log!("toggles: vignette stub still busy after 1 s; its page is kept");
+    let mut kept = Vec::new();
+    for page in list {
+        let busy = unsafe { &*((page + BUSY as u64) as *const AtomicU64) };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let mut idle = true;
+        while busy.load(Ordering::SeqCst) != 0 {
+            if std::time::Instant::now() > end {
+                idle = false;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        if !idle {
+            crate::log!("toggles: vignette stub still busy after 1 s; its page is kept");
+            kept.push(page);
+        } else if active_vignette_page() != Some(page) {
+            // (turned on again meanwhile and reusing this page: it is in use, leave it)
+            crate::vmhook::retire_page(page);
+        }
     }
-    crate::vmhook::retire(site);
+    vignette_pending().extend(kept);
 }
 
 fn restore(i: usize, c: &Ctx) {
@@ -1147,6 +1192,15 @@ fn cam_off() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pending_vignette_pages_skip_the_active_one() {
+        use super::pages_to_retire;
+        assert_eq!(pages_to_retire(vec![], None), Vec::<u64>::new());
+        assert_eq!(pages_to_retire(vec![0x1000, 0x2000], None), vec![0x1000, 0x2000]);
+        assert_eq!(pages_to_retire(vec![0x1000, 0x2000], Some(0x2000)), vec![0x1000], "hooked again on that page");
+        assert_eq!(pages_to_retire(vec![0x1000, 0, 0x1000], Some(0x3000)), vec![0x1000], "zero and repeats dropped");
+    }
+
     #[test]
     fn vignette_stub_counts_threads_in_and_out() {
         let c = super::vignette_stub(0x1_4000_0000, 0x1_3000_0000, 2);
