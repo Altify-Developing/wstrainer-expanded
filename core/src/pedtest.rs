@@ -271,6 +271,10 @@ fn start(g: &Game, n: usize, sex: Option<Sex>, seed: u64) -> String {
     if run_lock().is_some() {
         return "pedtest: already running (pedtest stop)".into();
     }
+    // stress refuses to start under a pedtest; the other way round too (both spawn people)
+    if crate::stress::running() {
+        return "pedtest: stress is running (stress stop)".into();
+    }
     if n == 0 {
         return "pedtest: n must be 1 or more".into();
     }

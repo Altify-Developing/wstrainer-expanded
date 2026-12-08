@@ -476,7 +476,8 @@ pub fn tick(_g: &Game) {
         return;
     }
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(r))) {
-        Ok(None) => r.next = Instant::now() + TICK,
+        // a step may have set a later time itself (HOLD, the reload interval): keep that
+        Ok(None) => r.next = later(r.next, Instant::now() + TICK),
         Ok(Some(why)) => {
             drop(s);
             stop(&why);
@@ -488,6 +489,11 @@ pub fn tick(_g: &Game) {
             log!("stress: a step panicked: {}", stop("panic"));
         }
     }
+}
+
+/// The later of the time a step asked for and the next tick.
+fn later(asked: Instant, tick: Instant) -> Instant {
+    asked.max(tick)
 }
 
 /// Where the k-th entity of a cycle goes: a ring 8..20 m around you.
@@ -508,6 +514,8 @@ fn step(r: &mut Run) -> Option<String> {
         Stage::Peds => {
             let Some(p) = me(&g) else {
                 r.errors.push("no player".into());
+                // the next cycle starts its counts from 0 again
+                r.made = 0;
                 r.stage = Stage::Row;
                 return None;
             };
@@ -551,7 +559,12 @@ fn step(r: &mut Run) -> Option<String> {
             }
             if r.made >= r.plan.props {
                 r.made = 0;
-                r.stage = if r.veh_models.is_empty() { Stage::Hold } else { Stage::Vehicles };
+                if r.veh_models.is_empty() {
+                    r.stage = Stage::Hold;
+                    r.next = Instant::now() + HOLD;
+                } else {
+                    r.stage = Stage::Vehicles;
+                }
             }
         }
         Stage::Vehicles => {
@@ -768,6 +781,16 @@ mod tests {
             let d = (s[0] - 100.0).hypot(s[1] - 200.0);
             assert!((7.9..20.1).contains(&d), "{k} {d}");
         }
+    }
+
+    #[test]
+    fn a_step_set_wait_is_not_cut_short() {
+        // review11: tick used to overwrite HOLD and the reload interval with TICK
+        let now = Instant::now();
+        let asked = now + Duration::from_secs(5);
+        assert_eq!(later(asked, now + TICK), asked);
+        // a step that set nothing (next is in the past): the next tick
+        assert_eq!(later(now - Duration::from_secs(1), now + TICK), now + TICK);
     }
 
     #[test]
