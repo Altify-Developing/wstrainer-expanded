@@ -20,6 +20,9 @@ const GET_GAMEPLAY_CAM_COORD: u64 = 0xF467_A691_A6AC_DFDF;
 const GET_GAMEPLAY_CAM_ROT: u64 = 0xA7D6_A859_FDAD_2D4A;
 const SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE: u64 = 0x3B5B_B7C7_A8F1_CA0A;
 const SET_CINEMATIC_CAM_SHAKE_AMPLITUDE: u64 = 0x3536_80C7_EFF9_88BE;
+// gaps3: a shake already running is stopped too (natives-gta6-merged.json, listing; as combat.rs)
+const IS_GAMEPLAY_CAM_SHAKING: u64 = 0x5F5B_2410_15B3_A0B5;
+const STOP_GAMEPLAY_CAM_SHAKING: u64 = 0x6F04_9A06_1F21_BC2D;
 /// toggles.rs "Free camera".
 const FREECAM_TOGGLE: usize = 35;
 
@@ -82,6 +85,9 @@ pub fn frame() {
     if NO_SHAKE.load(Ordering::Relaxed) {
         native(SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE, &[0]);
         native(SET_CINEMATIC_CAM_SHAKE_AMPLITUDE, &[0]);
+        if native(IS_GAMEPLAY_CAM_SHAKING, &[]).is_some_and(|r| r[0] & 0xff != 0) {
+            native(STOP_GAMEPLAY_CAM_SHAKING, &[1]);
+        }
     }
     let k = K.load(Ordering::Relaxed);
     if k == 0 || crate::toggles::is_on(FREECAM_TOGGLE) {

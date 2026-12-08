@@ -243,7 +243,7 @@ pub fn ext_help(i: usize) -> &'static str {
 pub fn ext_activate(g: &Game, i: usize) -> String {
     match i {
         t @ BASE..END => activate(g, t),
-        t @ crate::hud::BASE..crate::hud::END => crate::hud::activate(t),
+        t @ crate::hud::BASE..crate::hud::END => crate::hud::activate(t, true),
         t @ crate::camerafov::BASE..crate::camerafov::END => crate::camerafov::activate(t, true),
         t @ crate::walk::BASE..crate::walk::END => crate::walk::step(g, t, true),
         t @ crate::teleports::BASE..crate::teleports::END => crate::teleports::go(g, t),
@@ -259,6 +259,7 @@ pub fn ext_activate(g: &Game, i: usize) -> String {
 pub fn ext_slider(i: usize) -> Option<(Option<usize>, usize)> {
     match i {
         t @ BASE..END => slider(t),
+        t @ crate::hud::BASE..crate::hud::END => crate::hud::slider(t),
         t @ crate::camerafov::BASE..crate::camerafov::END => crate::camerafov::slider(t),
         t @ crate::walk::BASE..crate::walk::END => crate::walk::slider(t),
         crate::teleports::BASE..crate::teleports::END => Some((None, 1)),
@@ -273,6 +274,7 @@ pub fn ext_slider(i: usize) -> Option<(Option<usize>, usize)> {
 pub fn ext_slide_back(g: &Game, i: usize) -> String {
     match i {
         t @ BASE..END => slide_back(t),
+        t @ crate::hud::BASE..crate::hud::END => crate::hud::activate(t, false),
         t @ crate::camerafov::BASE..crate::camerafov::END => crate::camerafov::activate(t, false),
         t @ crate::walk::BASE..crate::walk::END => crate::walk::step(g, t, false),
         t @ crate::teleports::BASE..crate::teleports::END => crate::teleports::record(g, t),
