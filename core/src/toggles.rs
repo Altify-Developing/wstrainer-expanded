@@ -1113,3 +1113,5 @@ mod tests {
         assert!(c.len() <= 0x1000);
     }
 }
+
+pub const RESET_ENTITY_ALPHA_ID: u64 = 0xB886_2654_8BB4_610B;

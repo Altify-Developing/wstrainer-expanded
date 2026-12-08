@@ -152,6 +152,23 @@ pub fn is_borrowed() -> bool {
     ORIGINAL.lock().unwrap().is_some()
 }
 
+const SET_ENTITY_ALPHA: u64 = 0xE261_8458_F208_96D4;
+const RESET_ENTITY_ALPHA: u64 = crate::toggles::RESET_ENTITY_ALPHA_ID;
+const SET_ENTITY_COLLISION_ID: u64 = 0xF6BA_C473_0990_7DF6;
+const FREEZE_ENTITY_POSITION_ID: u64 = 0x294E_68AB_8261_0485;
+
+/// Hides the lead the partner replaces (invisible, no collision, frozen) or brings her back.
+/// Runs on the script thread.
+fn hide_lead(own: [u64; 2], hide: bool) {
+    if hide {
+        native(SET_ENTITY_ALPHA, &[own[0], own[1], 0, 0]);
+    } else {
+        native(RESET_ENTITY_ALPHA, &[own[0], own[1]]);
+    }
+    native(SET_ENTITY_COLLISION_ID, &[own[0], own[1], u64::from(!hide), 0, 0]);
+    native(FREEZE_ENTITY_POSITION_ID, &[own[0], own[1], u64::from(hide)]);
+}
+
 pub fn back_to_me() -> String {
     let Some(own) = *ORIGINAL.lock().unwrap() else { return "you are yourself".into() };
     let r = crate::scriptthread::call(move || {
@@ -162,11 +179,13 @@ pub fn back_to_me() -> String {
         if let Some(why) = busy(me) {
             return Some(Err(why));
         }
+        hide_lead(own, false);
         Some(if become_ped(me, own) { Ok(()) } else { Err("the game did not switch") })
     })
     .flatten();
     match r {
         Some(Ok(())) => {
+            PARTNER_ON.store(false, Ordering::Relaxed);
             *ORIGINAL.lock().unwrap() = None;
             if let Some(b) = BORROWED.lock().unwrap().take() {
                 crate::people::delete(b);
@@ -281,6 +300,9 @@ pub fn tick(g: &Game) {
     if is_borrowed() {
         PARTNER_DONE.store(true, Ordering::Relaxed);
         PARTNER_ON.store(true, Ordering::Relaxed);
+        if let Some(own) = *ORIGINAL.lock().unwrap() {
+            crate::scriptthread::call(move || hide_lead(own, true));
+        }
     }
     dbg(&format!("tried: {msg}"));
     log!("swap: switched to Lucia, partner replacement: {msg}");
@@ -294,7 +316,9 @@ fn forget_borrowed() {
         PARTNER_ON.store(true, Ordering::Relaxed);
         return;
     }
-    *ORIGINAL.lock().unwrap() = None;
+    if let Some(own) = ORIGINAL.lock().unwrap().take() {
+        crate::scriptthread::call(move || hide_lead(own, false));
+    }
     if let Some(b) = BORROWED.lock().unwrap().take() {
         crate::people::delete(b);
     }
