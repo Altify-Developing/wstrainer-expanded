@@ -593,6 +593,15 @@ pub fn pose_stop(g: &Game, ped: u64) {
     }
 }
 
+/// The ped is gone: drop its pose entry without touching it (pose_stop would unfreeze a stale
+/// entity address through handle_of).
+pub fn pose_forget(ped: u64) {
+    if let Some(m) = RUNS.lock().unwrap().as_mut() {
+        m.remove(&ped);
+        ACTIVE.store(!m.is_empty(), Ordering::SeqCst);
+    }
+}
+
 /// What a ped is doing now, if anything.
 pub fn pose_of(ped: u64) -> Option<(What, f32)> {
     RUNS.lock().unwrap().as_ref()?.get(&ped).map(|r| (r.what, r.k))

@@ -19,6 +19,8 @@ pub const MAX_N: usize = 30;
 const STEP: Duration = Duration::from_millis(1500);
 /// After the spawn: time for the model and its clothes to stream in.
 const SETTLE: Duration = Duration::from_secs(3);
+/// After a delete, before the next spawn (several frames).
+const AFTER_DELETE: Duration = Duration::from_secs(2);
 const PROBE_POLL: Duration = Duration::from_millis(250);
 const PROBE_WAIT: Duration = Duration::from_secs(4);
 /// What runs on each model: an everyday action, an everyday pose, a one-person gym scene.
@@ -324,8 +326,51 @@ pub fn shutdown() {
     }
 }
 
+/// Why the current person can no longer be used (None: still the same live entity). Pure part
+/// of `gone`: `handle` the handle looks valid, `alive` DOES_ENTITY_EXIST, `ent` the entity
+/// address cached at Settle (0 before), `now` what the handle resolves to now.
+fn gone_why(handle: bool, alive: bool, ent: u64, now: Option<u64>) -> Option<&'static str> {
+    if !handle {
+        Some("no valid handle (0 or -1)")
+    } else if !alive {
+        Some("person gone (deleted or despawned)")
+    } else if ent != 0 && now != Some(ent) {
+        Some("entity address changed or out of reach")
+    } else {
+        None
+    }
+}
+
+/// Checked before every stage that calls a native or reads the entity: a stale handle or a
+/// freed entity address must never reach the game (crash c5169d, read of 0xffffffffffffffff).
+fn gone(g: &Game, c: &Cur) -> Option<&'static str> {
+    let handle = crate::people::handle_ok(c.ped);
+    let alive = handle && crate::people::exists(c.ped);
+    let now = if alive && c.ent != 0 { crate::outfit::entity_of(g, c.ped) } else { None };
+    gone_why(handle, alive, c.ent, now)
+}
+
+/// The person vanished: drop every cached handle and entity address without any native on them.
+fn forget(c: &mut Cur) {
+    crate::bodyscale::probe_clear();
+    crate::moves::pose_forget(c.ent);
+    c.posed = false;
+    if c.scene && crate::scene::has_cast(c.ped) {
+        // scene::stop checks DOES_ENTITY_EXIST per cast member
+        crate::scene::stop();
+    }
+    c.scene = false;
+    crate::outfit::forget(c.ped);
+    c.undressed = false;
+    c.ent = 0;
+}
+
 /// Puts back whatever is still applied to the current person, then deletes it.
 fn cleanup(g: &Game, c: &mut Cur) -> String {
+    if let Some(why) = gone(g, c) {
+        forget(c);
+        return format!("{:?}", Some(format!("deleted (already gone: {why})")));
+    }
     if c.posed {
         crate::moves::pose_stop(g, c.ent);
         c.posed = false;
@@ -373,6 +418,18 @@ fn later(r: &mut Run, stage: Stage, wait: Duration) {
 /// Runs the due stage; false when the list is done.
 fn step(r: &mut Run) -> bool {
     let g = r.g;
+    if let Some(col) = stage_col(r.stage)
+        && let Some(c) = r.cur.as_ref()
+        && let Some(why) = gone(&g, c)
+    {
+        let mut c = r.cur.take().expect("checked above");
+        log!("pedtest: {} {why} before {col}, skipping the rest of its row", c.row.get("model"));
+        c.row.fail(col, why);
+        forget(&mut c);
+        c.row.set("delete", "skip: already gone");
+        finish(r, c.row);
+        return true;
+    }
     match r.stage {
         Stage::Spawn => {
             let Some(m) = r.list.get(r.at).cloned() else { return false };
@@ -538,9 +595,27 @@ fn step(r: &mut Run) -> bool {
     true
 }
 
+/// The row column a stage fills in, for stages that use the spawned person (Spawn makes it,
+/// Delete runs cleanup, which checks for itself).
+fn stage_col(s: Stage) -> Option<&'static str> {
+    match s {
+        Stage::Spawn | Stage::Delete => None,
+        Stage::Settle => Some("entity"),
+        Stage::Probe => Some("skeleton"),
+        Stage::ClothesOff => Some("clothes_off"),
+        Stage::ClothesOn => Some("clothes_on"),
+        Stage::Action => Some("action"),
+        Stage::Pose => Some("pose"),
+        Stage::Scene => Some("scene"),
+        Stage::Skin => Some("skin"),
+    }
+}
+
 fn next_model(r: &mut Run) -> bool {
     r.at += 1;
-    later(r, Stage::Spawn, STEP);
+    // a delete only takes effect at the end of the game's frame and the model is released
+    // after it: never spawn the next one within the next few frames
+    later(r, Stage::Spawn, AFTER_DELETE);
     r.at < r.list.len()
 }
 
@@ -750,6 +825,36 @@ zzzz\t00000000\ta_f_y_aa_bad_key_mixed_mid_00\tpacks.rpf/x\n";
         let mut r = Row::new(&m);
         probe_row(&mut r, &probe(Some("no skeleton"), "kept", &all), true);
         assert_eq!((r.get("skeleton"), r.get("bones"), r.get("scale_write")), ("fail: no skeleton", "-", "-"));
+    }
+
+    #[test]
+    fn gone_why_catches_stale_people() {
+        assert_eq!(gone_why(true, true, 0, None), None, "before Settle no address is cached");
+        assert_eq!(gone_why(true, true, 0x10, Some(0x10)), None);
+        assert!(gone_why(false, true, 0x10, Some(0x10)).is_some_and(|w| w.contains("handle")));
+        assert!(gone_why(true, false, 0x10, Some(0x10)).is_some_and(|w| w.contains("gone")));
+        assert!(gone_why(true, true, 0x10, Some(0x20)).is_some());
+        assert!(gone_why(true, true, 0x10, None).is_some());
+    }
+
+    #[test]
+    fn handles_zero_and_minus_one_are_refused() {
+        use crate::people::handle_ok;
+        assert!(!handle_ok([0, 0]));
+        assert!(!handle_ok([u64::MAX, 0]));
+        assert!(!handle_ok([u64::MAX, u64::MAX]));
+        assert!(!handle_ok([0xffff_ffff, 0]));
+        assert!(handle_ok([0x1234, 0]));
+        assert!(handle_ok([0x0001_0203, 7]));
+    }
+
+    #[test]
+    fn every_person_stage_has_a_column() {
+        for s in [Stage::Settle, Stage::Probe, Stage::ClothesOff, Stage::ClothesOn, Stage::Action, Stage::Pose, Stage::Scene, Stage::Skin] {
+            let col = stage_col(s).expect("stage uses the person");
+            assert!(HEADER.contains(&col), "{col}");
+        }
+        assert_eq!((stage_col(Stage::Spawn), stage_col(Stage::Delete)), (None, None));
     }
 
     #[test]
