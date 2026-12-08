@@ -215,6 +215,7 @@ pub const PART_SIZE: &[(&str, u64)] = &[
     ("Suspension", 0x48),
     ("SuspensionInfo", 0xf0),
     ("TyreInfo", 0x34),
+    ("TyreDef", 0x20),
     ("Fuel", 0x30),
     ("VehicleDamage", 0x28),
 ];
@@ -246,7 +247,79 @@ pub fn elem(name: &str) -> Option<&'static Elem> {
     ELEMS.iter().find(|e| e.name == name)
 }
 
-/// Static field map. Evidence per row is in HANDLING.md sections 12 and 13.
+/// Tyre definitions (HANDLING.md section 14): a table sorted by name hash of 0xAC-byte records
+/// `{u32 name, 0xA8-byte definition}` at `[exe+0xa4b9980]`, u16 count at exe+0xa4b9988, searched by
+/// 0x140faf700 (lower bound; returns record + 4). The per-wheel tyre simulation keeps the definition
+/// pointer at wheel+0xae0. Global data shared by every car using that tyre: read-only here, never
+/// validated for writes.
+pub const TYRE_DEFS: u64 = 0x0a4b_9980;
+pub const TYRE_DEF_COUNT: u64 = 0x0a4b_9988;
+pub const TYRE_DEF_STRIDE: u64 = 0xac;
+/// Grip blocks of a definition (parser class 8D26DFF3, 0x20 bytes): road at +0x00 (fills TyreInfo
+/// fRoadTraction*), off-road at +0x20 (fills fOffRoadTraction*).
+pub const TYRE_DEF_BLOCKS: &[(&str, u64)] = &[("road", 0x00), ("offroad", 0x20)];
+/// A count above this means the table pointer/count is not what we think: read nothing.
+pub const MAX_TYRE_DEFS: u16 = 4096;
+
+/// Blocks that are not inside a part but reached through one: (class, part that must be present).
+pub const GLOBAL_BLOCKS: &[(&str, &str)] = &[("TyreDef", "Wheels")];
+
+/// Part that must be in the entry for blocks of `class` to exist.
+pub fn owner_of(class: &str) -> &str {
+    if let Some(g) = GLOBAL_BLOCKS.iter().find(|g| g.0 == class) {
+        return g.1;
+    }
+    elem(class).map_or(class, |e| e.owner)
+}
+
+/// Definition (record + 4) of the tyre named `name`, found the way the game does (lower bound over
+/// the sorted table). None when absent, when `name` is 0 or when the table looks wrong.
+pub fn tyre_def(m: &impl Mem, base: u64, name: u32) -> Option<u64> {
+    if name == 0 {
+        return None;
+    }
+    let n = m.u16(base + TYRE_DEF_COUNT)?;
+    if n == 0 || n > MAX_TYRE_DEFS {
+        return None;
+    }
+    let table = m.ptr(base + TYRE_DEFS)?;
+    let (mut lo, mut hi) = (0u64, u64::from(n));
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if m.u32(table + mid * TYRE_DEF_STRIDE)? < name {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo < u64::from(n) && m.u32(table + lo * TYRE_DEF_STRIDE)? == name).then_some(table + lo * TYRE_DEF_STRIDE + 4)
+}
+
+/// One "TyreDef.<name>.road" / ".offroad" block per distinct TyreName of the TyreInfo blocks in `insts`.
+pub fn tyre_def_insts(m: &impl Mem, base: u64, insts: &[Inst], notes: &mut Vec<String>) -> Vec<Inst> {
+    let mut names: Vec<u32> = Vec::new();
+    for i in insts.iter().filter(|i| i.class == "TyreInfo") {
+        if let Some(h) = m.u32(i.base)
+            && !names.contains(&h)
+        {
+            names.push(h);
+        }
+    }
+    let mut out = Vec::new();
+    for h in names {
+        match tyre_def(m, base, h) {
+            Some(d) => {
+                for &(tag, off) in TYRE_DEF_BLOCKS {
+                    out.push(Inst { label: format!("TyreDef.{h:08x}.{tag}"), class: "TyreDef", base: d + off, axles: None });
+                }
+            }
+            None => notes.push(format!("TyreDef {h:08x}: not found in the tyre table")),
+        }
+    }
+    out
+}
+
+/// Static field map. Evidence per row is in HANDLING.md sections 12, 13 and 14.
 #[rustfmt::skip]
 pub const FIELDS: &[Field] = &[
     fld("fMass", "fMass", "Chassis", 0x08, F32, High, 0.1, 500_000.0),
@@ -255,8 +328,13 @@ pub const FIELDS: &[Field] = &[
     fld("InertiaMultiplier", "vecInertiaMultiplier", "Chassis", 0x30, Vec3, High, 0.1, 5.0),
     fld("Flags", "strHandlingFlags (part)", "Chassis", 0xa0, Hex32, High, NINF, INF),
     fld("derived drag speed (runtime)", "", "Chassis", 0xa8, F32, Medium, 0.0, 1.0e6),
+    fld("fForcedMinimumGroundClearance", "", "Chassis", 0xb4, F32, High, 0.0, 1.0),
+    fld("fSlowSpeedGroundClearance", "", "Chassis", 0xb8, F32, High, 0.0, 1.0),
+    fld("fHighSpeedGroundClearance", "", "Chassis", 0xbc, F32, High, 0.0, 1.0),
     fld("fSteeringLock (rad)", "fSteeringLock", "Wheels", 0x08, F32, High, 0.0, 1.6),
     fld("fSteeringLockInv (runtime 1/lock)", "", "Wheels", 0x0c, F32, High, 0.5, 50.0),
+    fld("fAutoSteerMaxAngle", "", "Wheels", 0x30, F32, High, -1.0, 1.0),
+    fld("fExtraCounterSteerAngleAdjust", "", "Wheels", 0x3c, F32, High, 0.0, 1.5),
     fld("fDriveBias (file, front share)", "fDriveBiasFront", "Wheels", 0x60, F32, High, -1.0, 1.0),
     fld("drive bias front (runtime)", "fDriveBiasFront x2", "Wheels", 0x64, F32, High, 0.0, 2.0),
     fld("drive bias rear (runtime)", "fDriveBiasRear x2", "Wheels", 0x68, F32, High, 0.0, 2.0),
@@ -266,33 +344,37 @@ pub const FIELDS: &[Field] = &[
     fld("fHandBrakeForce", "fHandBrakeForce", "Wheels", 0xcc, F32, High, 0.0, 5.0),
     fld("fTractionBias (front)", "fTractionBiasFront", "Wheels", 0x100, F32, Medium, 0.0, 1.0),
     fld("fLowSpeedTractionLossMult", "fLowSpeedTractionLossMult", "Wheels", 0x108, F32, High, 0.0, 5.0),
-    fld("traction loss term 10C", "", "Wheels", 0x10c, F32, Low, 0.0, 10.0),
-    fld("low-speed traction loss (alt mode)", "", "Wheels", 0x110, F32, Low, 0.0, 5.0),
-    fld("traction loss speed term 114", "", "Wheels", 0x114, F32, Low, 0.0, 2.0),
-    fld("traction loss term 118", "", "Wheels", 0x118, F32, Low, 0.0, 10.0),
-    fld("traction loss term 11C", "", "Wheels", 0x11c, F32, Low, 0.0, 10.0),
+    fld("low-speed traction loss recovery speed scale", "", "Wheels", 0x10c, F32, Medium, 0.0, 10.0),
+    fld("low-speed traction loss mult (wheel flag 30 mode)", "fLowSpeedTractionLossMult (alt)", "Wheels", 0x110, F32, Medium, 0.0, 5.0),
+    fld("fLowSpeedTractionLossBias", "", "Wheels", 0x114, F32, High, 0.0, 1.0),
+    fld("low-speed traction loss surface term", "", "Wheels", 0x118, F32, Medium, 0.0, 10.0),
+    fld("low-speed traction loss slope term", "", "Wheels", 0x11c, F32, Medium, 0.0, 10.0),
     fld("tyre term 120 (default of TyreInfo +0xc)", "", "Wheels", 0x120, F32, Low, 0.0, 0.5),
     fld("tyre term 124 (default of TyreInfo +0x10)", "", "Wheels", 0x124, F32, Low, 0.0, 2.0),
     fld("tyre term 128 (default of TyreInfo +0x14)", "", "Wheels", 0x128, F32, Low, 0.0, 5.0),
     fld("tyre term 12C (default of TyreInfo +0x18)", "", "Wheels", 0x12c, F32, Low, 0.0, 2.0),
     fld("fWheelMass", "", "Wheels", 0x188, F32, Medium, 0.0, 1000.0),
     fld("Flags", "strHandlingFlags (part)", "Wheels", 0x208, Hex32, High, NINF, INF),
-    fld("clutch rate scale (engaged)", "fClutchChangeRateScaleUpShift?", "Drivetrain", 0x14, F32, Low, 0.0, 5.0),
-    fld("clutch rate scale (slip)", "fClutchChangeRateScaleDownShift?", "Drivetrain", 0x18, F32, Low, 0.0, 10.0),
+    fld("fFrictionClutchSlipStrength", "fClutchChangeRateScale? (clutch engaged)", "Drivetrain", 0x14, F32, High, 0.0, 5.0),
+    fld("fFrictionClutchStickStrength", "fClutchChangeRateScale? (slip test)", "Drivetrain", 0x18, F32, High, 0.0, 10.0),
     fld("fClutchDelay", "", "Drivetrain", 0x2c, F32, Medium, 0.0, 1.0),
+    fld("fForwardSlipForUpChangeMax", "", "Drivetrain", 0x3c, F32, High, 0.0, 1.0),
+    fld("fMinAllowedSlipForUpShiftBeyondFirst", "", "Drivetrain", 0x40, F32, High, 0.0, 1.0),
     fld("gearbox fraction 50", "", "Drivetrain", 0x50, F32, Low, 0.0, 1.0),
-    fld("gearbox fraction 5C", "", "Drivetrain", 0x5c, F32, Low, 0.0, 1.0),
+    fld("fMinRPMMappingForFullThrottle", "", "Drivetrain", 0x54, F32, High, 0.0, 1.0),
+    fld("fPeakRPMMappingForFullThrottle", "", "Drivetrain", 0x5c, F32, High, 0.0, 1.0),
     fld("fShiftDelay", "", "Drivetrain", 0x80, F32, Medium, 0.0, 1.0),
-    fld("fUpShiftDelay", "", "Drivetrain", 0x84, F32, Low, 0.0, 1.0),
-    fld("fDownShiftDelay", "", "Drivetrain", 0x88, F32, Low, 0.0, 1.0),
-    fld("base top speed (m/s)", "fInitialDriveMaxFlatVel", "Drivetrain", 0x9c, F32, High, 0.0, 200.0),
+    fld("fUpShiftDelay", "", "Drivetrain", 0x84, F32, High, 0.0, 1.0),
+    fld("fDownShiftDelay", "", "Drivetrain", 0x88, F32, High, 0.0, 1.0),
+    fld("fGearboxMaxSpeed (base top speed m/s)", "fInitialDriveMaxFlatVel", "Drivetrain", 0x9c, F32, High, 0.0, 200.0),
     fld("fReverseThrottleMult", "", "Drivetrain", 0xa0, F32, Medium, 0.0, 2.0),
     fld("fSpeedLimiter", "", "Drivetrain", 0xa4, F32, Medium, -1.0, 200.0),
     fld("fGearRatios ([0] reverse)", "nInitialDriveGears = n-1", "Drivetrain", 0xb8, ArrF32, Medium, NINF, INF),
     fld("fFinalDriveRatio", "", "Drivetrain", 0xd8, F32, High, -1.0, 20.0),
     fld("Flags", "strHandlingFlags (part)", "Drivetrain", 0xf0, Hex32, High, NINF, INF),
     fld("fEngineInertia", "fDriveInertia", "Engine", 0x18, F32, Medium, 0.0, 50.0),
-    fld("torque scale N*m (peak = x * max curve)", "fInitialDriveForce", "Engine", 0x20, F32, High, 0.0, 30_000.0),
+    fld("fEngineTorqueMultiplier (N*m, peak = x * max curve)", "fInitialDriveForce", "Engine", 0x20, F32, High, 0.0, 30_000.0),
+    fld("fRevLimiterRange", "", "Engine", 0x24, F32, High, -1.0, 1.0),
     fld("fOilVolume", "fOilVolume", "Engine", 0x48, F32, High, 0.0, 20.0),
     fld("spring force candidate", "fSuspensionForce?", "SuspensionInfo", 0x04, F32, Low, 0.0, 5.0),
     fld("fSuspensionCompDamp", "fSuspensionCompDamp", "SuspensionInfo", 0x08, F32, High, 0.0, 5.0),
@@ -300,8 +382,11 @@ pub const FIELDS: &[Field] = &[
     fld("fSuspensionUpperLimit", "fSuspensionUpperLimit", "SuspensionInfo", 0x8c, F32, High, -0.5, 1.0),
     fld("fSuspensionLowerLimit", "fSuspensionLowerLimit", "SuspensionInfo", 0x90, F32, High, -1.0, 0.5),
     fld("fSuspensionRaise", "fSuspensionRaise", "SuspensionInfo", 0x9c, F32, High, -0.5, 0.5),
+    fld("fAirBagSuspensionRaise", "", "SuspensionInfo", 0xa0, F32, High, 0.0, 0.5),
     fld("fAntiRollBarForce", "fAntiRollBarForce (per axle)", "SuspensionInfo", 0xac, F32, High, 0.0, 5.0),
-    fld("fRollCentreHeight", "fRollCentreHeightFront/Rear", "SuspensionInfo", 0xb0, F32, Low, -1.0, 2.0),
+    fld("fRollCentreHeight", "fRollCentreHeightFront/Rear", "SuspensionInfo", 0xb0, F32, Medium, -1.0, 2.0),
+    fld("fRollCentreHeightPercentage", "fRollCentreHeightFront/Rear (relative)", "SuspensionInfo", 0xb4, F32, High, -1.0, 16.0),
+    fld("fPitchCentreHeightPercentage", "", "SuspensionInfo", 0xb8, F32, High, -1.0, 6.0),
     fld("Axles (wheel mask)", "", "SuspensionInfo", 0xd8, Hex32, High, NINF, INF),
     fld("TyreName (tyre definition hash)", "", "TyreInfo", 0x00, Hex32, High, NINF, INF),
     fld("Axles (wheel mask)", "", "TyreInfo", 0x04, Hex32, High, NINF, INF),
@@ -312,10 +397,18 @@ pub const FIELDS: &[Field] = &[
     fld("override of Wheels +0x12C (<0 = use it)", "", "TyreInfo", 0x18, F32, Medium, -0.02, 2.0),
     fld("fTractionPeak (fills +0x24/+0x2c when both 0)", "fTractionCurveMax (shorthand)", "TyreInfo", 0x1c, F32, Medium, 0.0, 5.0),
     fld("traction slide (fills +0x28/+0x30 when both 0)", "fTractionCurveMin (shorthand)", "TyreInfo", 0x20, F32, Medium, 0.0, 5.0),
-    fld("traction curve max (set A)", "fTractionCurveMax", "TyreInfo", 0x24, F32, Medium, 0.0, 5.0),
-    fld("traction curve min (set A)", "fTractionCurveMin", "TyreInfo", 0x28, F32, Medium, 0.0, 5.0),
-    fld("traction curve max (set B)", "fTractionCurveMax?", "TyreInfo", 0x2c, F32, Low, 0.0, 5.0),
-    fld("traction curve min (set B)", "fTractionCurveMin?", "TyreInfo", 0x30, F32, Low, 0.0, 5.0),
+    fld("fRoadTractionPeak (traction curve max, set A)", "fTractionCurveMax", "TyreInfo", 0x24, F32, High, 0.0, 5.0),
+    fld("fRoadTractionSliding (traction curve min, set A)", "fTractionCurveMin", "TyreInfo", 0x28, F32, High, 0.0, 5.0),
+    fld("fOffRoadTractionPeak (set B)", "fTractionCurveMax (off-road)", "TyreInfo", 0x2c, F32, High, 0.0, 5.0),
+    fld("fOffRoadTractionSliding (set B)", "fTractionCurveMin (off-road)", "TyreInfo", 0x30, F32, High, 0.0, 5.0),
+    fld("fPeakSlipAngle (deg)", "fTractionCurveLateral", "TyreDef", 0x00, F32, High, 1.0, 45.0),
+    fld("fPeakSlipRatio", "", "TyreDef", 0x04, F32, Medium, 0.0, 2.0),
+    fld("sliding slip angle (deg)", "", "TyreDef", 0x08, F32, Low, 1.0, 90.0),
+    fld("sliding slip ratio?", "", "TyreDef", 0x0c, F32, Low, 0.0, 2.0),
+    fld("fPeakForceCoefficient (default of fRoad/OffRoadTractionPeak)", "fTractionCurveMax (tyre default)", "TyreDef", 0x10, F32, High, 0.0, 5.0),
+    fld("fSlidingForceCoefficient (default of ...TractionSliding)", "fTractionCurveMin (tyre default)", "TyreDef", 0x14, F32, High, 0.0, 5.0),
+    fld("fLongitudinalFrictionMult", "", "TyreDef", 0x18, F32, Medium, 0.0, 5.0),
+    fld("fLateralFrictionMult", "", "TyreDef", 0x1c, F32, Medium, 0.0, 5.0),
     fld("fPetrolTankVolume", "fPetrolTankVolume", "Fuel", 0x08, F32, High, 0.0, 1.0e6),
     fld("fPetrolConsumptionRate", "", "Fuel", 0x0c, F32, High, -1.0, 1.0),
     fld("fCollisionDamageMult", "fCollisionDamageMult", "VehicleDamage", 0x08, F32, High, 0.0, 10.0),
@@ -405,6 +498,16 @@ pub fn instances(m: &impl Mem, parts: &[(&'static str, u64)], notes: &mut Vec<St
     out
 }
 
+/// `instances`, plus the tyre definition blocks when the exe base is known.
+pub fn instances_at(m: &impl Mem, base: Option<u64>, parts: &[(&'static str, u64)], notes: &mut Vec<String>) -> Vec<Inst> {
+    let mut v = instances(m, parts, notes);
+    if let Some(b) = base {
+        let t = tyre_def_insts(m, b, &v, notes);
+        v.extend(t);
+    }
+    v
+}
+
 /// Format one field of a part (or element) at `base`. Read-only.
 pub fn read_field(m: &impl Mem, base: u64, f: &Field) -> String {
     let at = base + f.off;
@@ -435,14 +538,15 @@ pub fn lanes(m: &impl Mem, base: u64, f: &Field) -> Option<Vec<f32>> {
 }
 
 /// Every mapped field for the parts in `parts` (class, pointer), one line each:
-/// `Part[axle].name +off = value (conf; V: name)`. Missing parts give one "absent" line.
-pub fn dump(m: &impl Mem, parts: &[(&'static str, u64)]) -> Vec<String> {
+/// `Part[axle].name +off = value (conf; V: name)`. Missing parts give one "absent" line. With `base`
+/// (the exe image base) the tyre definitions named by the TyreInfo items are dumped too.
+pub fn dump(m: &impl Mem, base: Option<u64>, parts: &[(&'static str, u64)]) -> Vec<String> {
     let mut out = Vec::new();
     let mut notes = Vec::new();
-    let insts = instances(m, parts, &mut notes);
+    let insts = instances_at(m, base, parts, &mut notes);
     let mut absent: Vec<&str> = Vec::new();
     for f in FIELDS {
-        let owner = elem(f.part).map_or(f.part, |e| e.owner);
+        let owner = owner_of(f.part);
         if !parts.iter().any(|p| p.0 == owner) {
             if !absent.contains(&owner) {
                 absent.push(owner);
@@ -478,7 +582,7 @@ pub fn devcmd(g: &Game, args: &[&str]) -> String {
     };
     if dump_all {
         let parts: Vec<(&'static str, u64)> = c.parts.iter().map(|p| (p.0, p.1)).collect();
-        let lines = dump(&m, &parts);
+        let lines = dump(&m, Some(g.base), &parts);
         for l in &lines {
             crate::log!("handling dump {:08x}: {l}", c.name);
         }
@@ -612,13 +716,15 @@ mod tests {
             let size = PART_SIZE.iter().find(|p| p.0 == f.part).map(|p| p.1);
             let size = size.unwrap_or_else(|| panic!("{} has unknown part {}", f.name, f.part));
             let is_elem = elem(f.part).is_some();
-            assert!(f.off >= 8 || is_elem, "{}: offset inside vtable", f.name);
+            let is_global = GLOBAL_BLOCKS.iter().any(|g| g.0 == f.part);
+            assert!(f.off >= 8 || is_elem || is_global, "{}: offset inside vtable", f.name);
             assert!(f.off + field_len(f.kind) <= size, "{} +{:#x} past {} size {size:#x}", f.name, f.off, f.part);
             assert_eq!(f.off % 4, 0, "{} misaligned", f.name);
             assert!(f.lo <= f.hi, "{}: range", f.name);
-            if !is_elem {
+            if !is_elem && !is_global {
                 assert!(PARTS.iter().any(|p| p.0 == f.part), "{} not resolvable by chain()", f.part);
             }
+            assert!(PARTS.iter().any(|p| p.0 == owner_of(f.part)), "{}: owner of {} not a part", f.name, f.part);
         }
         // no two fields overlap inside the same part
         for (i, a) in FIELDS.iter().enumerate() {
@@ -643,6 +749,12 @@ mod tests {
         for &(p, o) in VALIDATED {
             let f = FIELDS.iter().find(|f| f.part == p && f.off == o).unwrap_or_else(|| panic!("validated {p}+{o:#x} not a field"));
             assert!(f.conf >= Medium && matches!(f.kind, F32 | Vec3), "{p}+{o:#x}");
+            // global tyre definitions are shared by every car on that tyre: never writable
+            assert!(!GLOBAL_BLOCKS.iter().any(|g| g.0 == p), "{p}+{o:#x} is global data");
+        }
+        // every tyre definition block fits the definition (0xA8 bytes after the name)
+        for &(_, off) in TYRE_DEF_BLOCKS {
+            assert!(off + PART_SIZE.iter().find(|p| p.0 == "TyreDef").unwrap().1 <= TYRE_DEF_STRIDE - 4);
         }
         let n = |c: Conf| FIELDS.iter().filter(|f| f.conf == c).count();
         assert_eq!(n(High) + n(Medium) + n(Low), FIELDS.len());
@@ -681,7 +793,7 @@ mod tests {
         let g: Vec<u8> = [-3.06f32, 2.36, 1.44].iter().flat_map(|v| v.to_le_bytes()).collect();
         m.put(gears, &g);
 
-        let out = dump(&m, &[("Chassis", chassis), ("Wheels", wheels), ("Suspension", susp), ("Drivetrain", dt)]);
+        let out = dump(&m, None, &[("Chassis", chassis), ("Wheels", wheels), ("Suspension", susp), ("Drivetrain", dt)]);
         let has = |s: &str| out.iter().any(|l| l.contains(s));
         assert!(has("Chassis.fMass +0x8 = 1565 (High; V: fMass)"), "{out:#?}");
         assert!(has("Chassis.CentreOfMassOffset +0x20 = (0, -0.085, 0.075)"));
@@ -691,18 +803,104 @@ mod tests {
         assert!(has("SuspensionInfo[0].fSuspensionUpperLimit +0x8c = 0.12"));
         assert!(has("SuspensionInfo[1].fSuspensionUpperLimit +0x8c = 0.14"));
         assert!(!has("SuspensionInfo[2]"));
-        assert!(has("Drivetrain.base top speed (m/s) +0x9c = 74.35"));
+        assert!(has("Drivetrain.fGearboxMaxSpeed (base top speed m/s) +0x9c = 74.35"));
         assert!(has("fGearRatios ([0] reverse) +0xb8 = n=3 [-3.06, 2.36, 1.44]"));
         assert!(has("Engine: part absent"));
         assert!(has("Fuel: part absent"));
         assert_eq!(out.iter().filter(|l| l.contains("part absent")).count(), 3);
     }
 
+    /// Tyre table at exe+TYRE_DEFS with records for `names` (sorted), definition road block +0x00 =
+    /// peak slip angle `10 + i`, off-road block +0x10 = 1.5.
+    fn tyre_table(m: &mut Fake, base: u64, table: u64, names: &[u32]) {
+        m.put(base + TYRE_DEFS, &le64(table));
+        m.put(base + TYRE_DEF_COUNT, &(names.len() as u16).to_le_bytes());
+        let mut t = vec![0u8; names.len() * TYRE_DEF_STRIDE as usize];
+        for (i, h) in names.iter().enumerate() {
+            let r = i * TYRE_DEF_STRIDE as usize;
+            t[r..r + 4].copy_from_slice(&h.to_le_bytes());
+            t[r + 4..r + 8].copy_from_slice(&(10.0 + i as f32).to_le_bytes());
+            t[r + 4 + 0x30..r + 4 + 0x34].copy_from_slice(&1.5f32.to_le_bytes());
+        }
+        m.put(table, &t);
+    }
+
+    #[test]
+    fn tyre_def_lookup_matches_the_game_search() {
+        let base = 0x1_4000_0000u64;
+        let mut m = Fake(BTreeMap::new());
+        let names = [0x04d7_e4c2u32, 0x5000_0000, 0xa761_0cd0, 0xe4df_46d5];
+        tyre_table(&mut m, base, 0x70_0000, &names);
+        for (i, &h) in names.iter().enumerate() {
+            assert_eq!(tyre_def(&m, base, h), Some(0x70_0000 + i as u64 * TYRE_DEF_STRIDE + 4), "{h:08x}");
+        }
+        assert_eq!(tyre_def(&m, base, 0x0000_0001), None); // before the first
+        assert_eq!(tyre_def(&m, base, 0x6000_0000), None); // between two
+        assert_eq!(tyre_def(&m, base, 0xffff_ffff), None); // after the last
+        assert_eq!(tyre_def(&m, base, 0), None);
+        // a count past the sanity limit reads nothing
+        m.put(base + TYRE_DEF_COUNT, &(MAX_TYRE_DEFS + 1).to_le_bytes());
+        assert_eq!(tyre_def(&m, base, names[0]), None);
+        m.put(base + TYRE_DEF_COUNT, &0u16.to_le_bytes());
+        assert_eq!(tyre_def(&m, base, names[0]), None);
+    }
+
+    #[test]
+    fn dump_follows_tyre_items_to_their_definitions() {
+        let base = 0x1_4000_0000u64;
+        let mut m = Fake(BTreeMap::new());
+        let (wheels, items) = (0x20_0000u64, 0x21_0000u64);
+        let mut w = vec![0u8; 0x210];
+        w[0x114..0x118].copy_from_slice(&0.5f32.to_le_bytes());
+        w[0x1f8..0x200].copy_from_slice(&le64(items));
+        w[0x200..0x202].copy_from_slice(&3u16.to_le_bytes());
+        m.put(wheels, &w);
+        // front and rear share tyre 04d7e4c2, the third item names a tyre missing from the table
+        let mut it = vec![0u8; 0x34 * 3];
+        for (i, (h, ax)) in [(0x04d7_e4c2u32, 1u32), (0x04d7_e4c2, 4), (0x0bad_0bad, 8)].iter().enumerate() {
+            it[i * 0x34..i * 0x34 + 4].copy_from_slice(&h.to_le_bytes());
+            it[i * 0x34 + 4..i * 0x34 + 8].copy_from_slice(&ax.to_le_bytes());
+            it[i * 0x34 + 0x24..i * 0x34 + 0x28].copy_from_slice(&2.08f32.to_le_bytes());
+        }
+        m.put(items, &it);
+        tyre_table(&mut m, base, 0x70_0000, &[0x0100_0000, 0x04d7_e4c2]);
+
+        let out = dump(&m, Some(base), &[("Wheels", wheels)]);
+        let has = |s: &str| out.iter().any(|l| l.contains(s));
+        assert!(has("Wheels.fLowSpeedTractionLossBias +0x114 = 0.5 (High)"), "{out:#?}");
+        assert!(has("TyreInfo[1].fRoadTractionPeak (traction curve max, set A) +0x24 = 2.08 (High; V: fTractionCurveMax)"));
+        assert!(has("TyreDef.04d7e4c2.road.fPeakSlipAngle (deg) +0x0 = 11 (High; V: fTractionCurveLateral)"));
+        assert!(has("TyreDef.04d7e4c2.offroad.fPeakForceCoefficient"));
+        assert!(has("TyreDef.04d7e4c2.offroad.fSlidingForceCoefficient"));
+        assert!(has("TyreDef 0bad0bad: not found in the tyre table"));
+        // one definition, two blocks, even though two items name it
+        assert_eq!(out.iter().filter(|l| l.contains("fPeakSlipAngle")).count(), 2);
+        assert!(out.iter().any(|l| l.starts_with("TyreDef.04d7e4c2.offroad.fPeakForceCoefficient") && l.contains("= 1.5 ")));
+        // without the exe base no definitions are read
+        let out = dump(&m, None, &[("Wheels", wheels)]);
+        assert!(!out.iter().any(|l| l.contains("TyreDef")));
+        // no Wheels part: the definitions are reported absent with it, not read
+        let out = dump(&m, Some(base), &[("Chassis", 0x10_0000)]);
+        assert!(!out.iter().any(|l| l.starts_with("TyreDef.")));
+    }
+
+    #[test]
+    fn field_queries_find_the_new_names() {
+        let names = |q: &str| find_fields(q).iter().map(|f| (f.part, f.off)).collect::<Vec<_>>();
+        assert_eq!(names("lateral"), vec![("TyreDef", 0x00), ("TyreDef", 0x1c)]);
+        assert_eq!(names("TyreDef+0x14"), vec![("TyreDef", 0x14)]);
+        assert!(names("low-speed traction loss").len() >= 4);
+        assert_eq!(names("fLowSpeedTractionLossBias"), vec![("Wheels", 0x114)]);
+        assert_eq!(owner_of("TyreDef"), "Wheels");
+        assert_eq!(owner_of("TyreInfo"), "Wheels");
+        assert_eq!(owner_of("Chassis"), "Chassis");
+    }
+
     #[test]
     fn dump_reports_unreadable_fields() {
         let mut m = Fake(BTreeMap::new());
         m.put(0x10_0000, &[0u8; 0x10]); // Chassis part truncated after +0x10
-        let out = dump(&m, &[("Chassis", 0x10_0000)]);
+        let out = dump(&m, None, &[("Chassis", 0x10_0000)]);
         assert!(out.iter().any(|l| l.starts_with("Chassis.fMass +0x8 = 0 ")));
         assert!(out.iter().any(|l| l.starts_with("Chassis.InertiaMultiplier +0x30 = unreadable")));
     }
