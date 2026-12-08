@@ -655,76 +655,81 @@ pub fn devcmd_file(g: &Game) {
     let text = std::fs::read_to_string(&work).unwrap_or_default();
     let _ = std::fs::remove_file(&work);
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let w: Vec<&str> = line.split_whitespace().collect();
-        let out = match w.as_slice() {
-            ["rob", "list"] => TARGETS.iter().map(|t| format!("{}={}", t.0, t.1)).collect::<Vec<_>>().join(", "),
-            ["rob", "check"] => check(),
-            ["rob", "stop"] => stop_all(),
-            ["rob", "keep", n] => set_keep(n.parse().unwrap_or(0)),
-            ["rob", "status"] => {
-                let head = refresh();
-                let rows: Vec<String> = (0..TARGETS.len()).map(|i| format!("{}: {}", TARGETS[i].1, state(i))).collect();
-                format!("{head}; {}", rows.join("; "))
-            }
-            ["rob", "sched", "off"] => set_mode(0),
-            ["rob", "sched", "every", m] => match m.parse::<u64>() {
-                Ok(m) if (1..=1440).contains(&m) => {
-                    EVERY_MIN.store(m, Ordering::Relaxed);
-                    set_mode(1);
-                    format!("{}, {}", label(SCHED), label(EVERY))
-                }
-                _ => "minutes 1 to 1440".into(),
-            },
-            ["rob", "sched", "hour", h] => match h.parse::<u64>() {
-                Ok(h) if h < 24 => {
-                    HOUR_AT.store(h, Ordering::Relaxed);
-                    set_mode(2);
-                    format!("{}, {}", label(SCHED), label(HOUR))
-                }
-                _ => "hour 0 to 23".into(),
-            },
-            ["rob", "sched", "now"] => fire(g, now()),
-            ["rob", "pick", which] => {
-                let k = match *which {
-                    "rotate" => Some(0),
-                    "random" => Some(1),
-                    n => index(n).map(|i| i + 2),
-                };
-                match k {
-                    Some(k) => {
-                        PICK_I.store(k, Ordering::Relaxed);
-                        label(PICK)
-                    }
-                    None => format!("no robbery program {which}"),
-                }
-            }
-            ["rob", "cooldown", m] => match m.parse::<u64>() {
-                Ok(m) if m <= 1440 => {
-                    COOL_MIN.store(m, Ordering::Relaxed);
-                    label(COOL)
-                }
-                _ => "minutes 0 to 1440".into(),
-            },
-            ["rob", "tp", name] => match index(name) {
-                Some(i) => match crate::events::spots(TARGETS[i].1).first() {
-                    Some(&p) => crate::teleports::to_point(g, p, TARGETS[i].1),
-                    None => format!("{}: no spot in eventspots.txt", TARGETS[i].1),
-                },
-                None => format!("no robbery program {name}"),
-            },
-            ["rob", "reset"] => reset_cooldown(None),
-            ["rob", "reset", name] => match index(name) {
-                Some(i) => reset_cooldown(Some(i)),
-                None => format!("no robbery program {name}"),
-            },
-            ["rob", "start", name, rest @ ..] => match index(name) {
-                Some(i) => start(Some(g), i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
-                None => format!("no robbery program {name}"),
-            },
-            _ => "usage: rob list|check|status|stop|keep <n>|start <program> [stack]|sched off|sched every <min>|sched hour <h>|sched now|pick rotate|random|<program>|cooldown <min>|reset [program]|tp <program>".into(),
-        };
+        let out = run_line(g, line);
         log!("robcmd: {line} -> {out}");
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// One command line, as the file channel and the chat box run it.
+pub(crate) fn run_line(g: &Game, line: &str) -> String {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    match w.as_slice() {
+        ["rob", "list"] => TARGETS.iter().map(|t| format!("{}={}", t.0, t.1)).collect::<Vec<_>>().join(", "),
+        ["rob", "check"] => check(),
+        ["rob", "stop"] => stop_all(),
+        ["rob", "keep", n] => set_keep(n.parse().unwrap_or(0)),
+        ["rob", "status"] => {
+            let head = refresh();
+            let rows: Vec<String> = (0..TARGETS.len()).map(|i| format!("{}: {}", TARGETS[i].1, state(i))).collect();
+            format!("{head}; {}", rows.join("; "))
+        }
+        ["rob", "sched", "off"] => set_mode(0),
+        ["rob", "sched", "every", m] => match m.parse::<u64>() {
+            Ok(m) if (1..=1440).contains(&m) => {
+                EVERY_MIN.store(m, Ordering::Relaxed);
+                set_mode(1);
+                format!("{}, {}", label(SCHED), label(EVERY))
+            }
+            _ => "minutes 1 to 1440".into(),
+        },
+        ["rob", "sched", "hour", h] => match h.parse::<u64>() {
+            Ok(h) if h < 24 => {
+                HOUR_AT.store(h, Ordering::Relaxed);
+                set_mode(2);
+                format!("{}, {}", label(SCHED), label(HOUR))
+            }
+            _ => "hour 0 to 23".into(),
+        },
+        ["rob", "sched", "now"] => fire(g, now()),
+        ["rob", "pick", which] => {
+            let k = match *which {
+                "rotate" => Some(0),
+                "random" => Some(1),
+                n => index(n).map(|i| i + 2),
+            };
+            match k {
+                Some(k) => {
+                    PICK_I.store(k, Ordering::Relaxed);
+                    label(PICK)
+                }
+                None => format!("no robbery program {which}"),
+            }
+        }
+        ["rob", "cooldown", m] => match m.parse::<u64>() {
+            Ok(m) if m <= 1440 => {
+                COOL_MIN.store(m, Ordering::Relaxed);
+                label(COOL)
+            }
+            _ => "minutes 0 to 1440".into(),
+        },
+        ["rob", "tp", name] => match index(name) {
+            Some(i) => match crate::events::spots(TARGETS[i].1).first() {
+                Some(&p) => crate::teleports::to_point(g, p, TARGETS[i].1),
+                None => format!("{}: no spot in eventspots.txt", TARGETS[i].1),
+            },
+            None => format!("no robbery program {name}"),
+        },
+        ["rob", "reset"] => reset_cooldown(None),
+        ["rob", "reset", name] => match index(name) {
+            Some(i) => reset_cooldown(Some(i)),
+            None => format!("no robbery program {name}"),
+        },
+        ["rob", "start", name, rest @ ..] => match index(name) {
+            Some(i) => start(Some(g), i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
+            None => format!("no robbery program {name}"),
+        },
+        _ => "usage: rob list|check|status|stop|keep <n>|start <program> [stack]|sched off|sched every <min>|sched hour <h>|sched now|pick rotate|random|<program>|cooldown <min>|reset [program]|tp <program>".into(),
     }
 }
 

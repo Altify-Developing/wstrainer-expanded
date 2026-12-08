@@ -146,6 +146,7 @@ pub fn next_outfit(g: &Game) -> String {
     let o = u64::from(list[i]);
     OFF.lock().unwrap().retain(|x| x.0 != ped);
     let ok = put_on(g, ped, REQUEST_OUTFIT_FROM_PED, 0, move |t| vec![ped[0], ped[1], o, 0, u64::from(t)]);
+    crate::bodyscale::outfit_changed();
     format!("{}: outfit {}/{}{}", label(g, e, false), i + 1, list.len(), if ok { "" } else { " (not applied)" })
 }
 
@@ -198,6 +199,7 @@ pub fn put_back(g: &Game) -> String {
         mine.into_iter().map(|x| (x.1, x.2)).collect()
     };
     let n = dress(g, ped, &mine);
+    crate::bodyscale::outfit_changed();
     format!("{}: {n}/{} pieces back on", label(g, e, false), mine.len())
 }
 
@@ -246,8 +248,10 @@ pub fn undress(g: &Game, e: u64, ped: [u64; 2]) -> usize {
     // Some NPCs (XXL swim thong, beachsexy sarong, bartender fishnet legs) wear their lower piece as a
     // kit tagged as a body part, which garments() skips: same second pass strip_me() does for leads.
     crate::nap(std::time::Duration::from_millis(300));
-    let extra = body_clothing(g, e, ped);
+    let mut extra = body_clothing(g, e, ped);
+    extra.extend(accessories(g, e, ped).into_iter().filter(|w| !extra.contains(w)).collect::<Vec<_>>());
     OFF.lock().unwrap().extend(extra.iter().map(|&(kit, var)| (ped, kit, var)));
+    crate::bodyscale::outfit_changed();
     add_detail(g, e, ped);
     worn.len() + extra.len()
 }
@@ -261,7 +265,9 @@ pub fn dress_back(g: &Game, ped: [u64; 2]) -> usize {
     };
     JOBS.lock().unwrap().retain(|j| j.0 != ped);
     remove_detail(ped);
-    dress(g, ped, &mine)
+    let n = dress(g, ped, &mine);
+    crate::bodyscale::outfit_changed();
+    n
 }
 
 pub fn dress_default(g: &Game, ped: [u64; 2], model: u64) {
@@ -304,6 +310,7 @@ pub fn toggle(g: &Game) -> String {
         JOBS.lock().unwrap().retain(|j| j.0 != ped);
         remove_detail(ped);
         let n = dress(g, ped, &off);
+        crate::bodyscale::outfit_changed();
         if let Some(p) = my_file() {
             let _ = std::fs::remove_file(p);
         }
@@ -343,6 +350,9 @@ fn strip_me(g: &Game, e: u64, ped: [u64; 2]) -> Vec<(u32, u32)> {
     }
     let extra = body_clothing(g, e, ped);
     off.extend(extra.into_iter().filter(|w| !off.contains(w)).collect::<Vec<_>>());
+    let acc = accessories(g, e, ped);
+    off.extend(acc.into_iter().filter(|w| !off.contains(w)).collect::<Vec<_>>());
+    crate::bodyscale::outfit_changed();
     // Same finish as undress() on NPCs: an NPC body (played via swap) needs the chest detail / lower layers added.
     add_detail(g, e, ped);
     off
@@ -384,6 +394,72 @@ fn body_clothing(g: &Game, e: u64, ped: [u64; 2]) -> Vec<(u32, u32)> {
     }
     changed
 }
+
+const fn joaat(s: &str) -> u32 {
+    let b = s.as_bytes();
+    let (mut h, mut i) = (0u32, 0);
+    while i < b.len() {
+        h = h.wrapping_add(b[i].to_ascii_lowercase() as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+        i += 1;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+/// Kit slots that hold accessories or clothing, by name (a slot id is the joaat of its name:
+/// bodyuppers = 3817131d, bodynipples = 560bfb65, bodygenitals = 2a7a13a4). Clothes-off left these
+/// on because their kits carry no item id, which garments() requires (review D: annabelle's
+/// necklace, brittney's gloves, cal_sister's sandals, swimxxl's undies, beachsexy's skirt). The
+/// first group was matched against the slot ids in worldsmith.log; the rest are likely names that
+/// cost nothing when no slot has them. Hair, head, eyes, teeth, lashes, brows, nails, makeup,
+/// piercings, body hair and the body slots are never in this list.
+const ACCESSORY_NAMES: [&str; 46] = [
+    "necklaces", "rings", "bracelets", "braceletleft", "braceletright", "watches", "anklets", "shoes", "boots", "gloves", "bodychains", "headphones",
+    "undies", "shorts", "skirts", "tanktops", "bras", "tshirts", "basetops", "basebottoms",
+    "socks", "tights", "stockings", "hosiery", "leggings", "sandals", "chokers", "lanyards", "badges", "hats", "glasses", "sunglasses", "earrings",
+    "bags", "belts", "scarves", "masks", "dresses", "tops", "jackets", "pants", "bikinis", "swimwear", "lingerie", "bodysuits", "harnesses",
+];
+const ACCESSORY_SLOTS: [u32; 46] = {
+    let mut out = [0u32; 46];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = joaat(ACCESSORY_NAMES[i]);
+        i += 1;
+    }
+    out
+};
+
+/// Accessory and clothing kits without an item id (garments() and body_clothing() skip them): taken
+/// off by slot name. Our own detail kits and Lucia's lower kit are never touched. Kits in slots
+/// this file cannot name and that carry no skin tone are logged, so a re-shoot can name the slot of
+/// a piece still left on (stockings, choker, lanyard). Returns the (kit, variant) pairs taken off.
+fn accessories(g: &Game, e: u64, ped: [u64; 2]) -> Vec<(u32, u32)> {
+    let (_, info) = parts(g, e);
+    let ours: Vec<u32> = ADDED.lock().unwrap().iter().filter(|x| x.0 == ped).map(|x| x.1).chain(DETAIL.iter().map(|d| d.0)).chain([LUCIA_LOWER.0]).collect();
+    let off: Vec<(u32, u32)> = info.iter().filter(|p| is_accessory(p.2) && !ours.contains(&p.0)).map(|p| (p.0, p.1)).collect();
+    if !off.is_empty() {
+        let kits: Vec<u32> = off.iter().map(|x| x.0).collect();
+        crate::scriptthread::call(move || kits.iter().for_each(|&k| {
+            native(REMOVE_OUTFIT_KIT_FROM_PED, &[ped[0], ped[1], u64::from(k)]);
+        }));
+        crate::log!("outfit: took off accessories (kit/var): {off:08x?}");
+    }
+    let unknown: Vec<&(u32, u32, u32, u32)> = info.iter().filter(|p| p.3 == 0 && !is_accessory(p.2) && !KNOWN_BODY_SLOTS.contains(&p.2) && !ours.contains(&p.0)).collect();
+    if !unknown.is_empty() {
+        crate::log!("outfit: untoned kits left on in unnamed slots (kit/var/slot/tone): {unknown:08x?}");
+    }
+    off
+}
+
+fn is_accessory(slot: u32) -> bool {
+    ACCESSORY_SLOTS.contains(&slot)
+}
+
+/// Slots known to be the body (names matched in worldsmith.log), left out of the unknown-slot log.
+const KNOWN_BODY_SLOTS: [u32; 10] = [BODY_UPPERS, 0x4492_5bfd, 0x864b_03ae, 0x378a_d10c, 0xea24_b45e, 0x96ed_ae5c, 0x83a6_64e7, 0x7c50_ad43, 0xf87b_a513, 0xb7f3_eca1];
 
 /// A skin-toned body kit goes back to the base variant unless it already is there, or the upper body
 /// wears the same variant (then it is the ped's own skin texture).
@@ -939,6 +1015,25 @@ mod tests {
         assert!(!super::needs_base(0x1234_5678, &[0x1234_5678]));
         assert!(!super::needs_base(super::BASE, &[]));
         assert!(!super::lucia_fits(0xbcd9_9747));
+    }
+
+    #[test]
+    fn accessory_slots_by_name() {
+        // slot ids seen in worldsmith.log: bodyuppers, bodynipples, bodygenitals, necklaces, gloves, shoes, undies, skirts
+        assert_eq!(super::joaat("bodyuppers"), super::BODY_UPPERS);
+        assert_eq!(super::joaat("bodynipples"), 0x560b_fb65);
+        assert_eq!(super::joaat("bodygenitals"), 0x2a7a_13a4);
+        for s in [0x284f_1925, 0xeabe_0032, 0xd7c6_badd, 0x768b_c00a, 0xa0e3_ab7f] {
+            assert!(super::is_accessory(s), "{s:08x}");
+        }
+        // body, hair, head, eyes, teeth, lashes, brows, nails, piercings, the detail and lower slots stay
+        for s in super::KNOWN_BODY_SLOTS.iter().copied().chain([0x560b_fb65, 0x0458_b227, 0xc8bc_4e01, 0x2a7a_13a4, 0x1b2a_e76c, super::joaat("piercings")]) {
+            assert!(!super::is_accessory(s), "{s:08x}");
+        }
+        let mut all = super::ACCESSORY_SLOTS.to_vec();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), super::ACCESSORY_SLOTS.len());
     }
 
     #[test]

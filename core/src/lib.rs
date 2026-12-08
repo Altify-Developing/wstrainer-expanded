@@ -20,6 +20,7 @@ mod bodyscale;
 mod build;
 mod car;
 mod character;
+mod chat;
 mod combat;
 mod director;
 mod director_xml;
@@ -29,6 +30,7 @@ mod garage;
 mod gamethread;
 mod handling;
 mod handling_file;
+mod handling_gears;
 mod handling_lab;
 mod handling_vi;
 mod height;
@@ -82,6 +84,8 @@ mod vehmods;
 mod guardx;
 mod phone;
 mod posetune;
+mod trainerx;
+mod trainerfx;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -286,6 +290,7 @@ fn run() {
     while nap(Duration::from_millis(50)) {
         guard("worker tick", || {
             menu::tick(&g);
+            chat::tick(&g);
             esp::tick(&g);
             garage::tick(&g);
             wanted::tick(&g);

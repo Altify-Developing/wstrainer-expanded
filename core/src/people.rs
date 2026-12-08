@@ -69,7 +69,7 @@ struct Guard {
 
 static GUARDS: Mutex<(Vec<Guard>, u64)> = Mutex::new((Vec::new(), 0));
 
-const WEAPONS: [u32; 8] = [
+pub(crate) const WEAPONS: [u32; 8] = [
     0x6390_0E61,
     0x3B20_9582,
     0xB371_B958,
@@ -79,7 +79,7 @@ const WEAPONS: [u32; 8] = [
     0x6B99_2EEE,
     0xA856_495A,
 ];
-const LONG: [u32; 14] = [
+pub(crate) const LONG: [u32; 14] = [
     0x42A2_194A, 0x5EA6_E528, 0x5DD5_E66D, 0x1CDD_313E, 0xB371_B958, 0xACBF_3E81, 0xF238_661C,
     0xA4C5_1AAE, 0x6231_5124, 0xF6F0_83A9, 0x3DB0_3763, 0xF2FB_85F4, 0x1FEF_3CBD, 0x7115_D13A,
 ];

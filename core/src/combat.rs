@@ -339,6 +339,8 @@ pub fn tick(g: &Game) {
     }
 }
 
+const NAMES: [(&str, usize); 10] = [("aimbot", AIMBOT), ("cops", COPS), ("trigger", TRIGGER), ("oneshot", ONE_SHOT), ("rapid", RAPID), ("norecoil", NO_RECOIL), ("gravity", GRAVITY), ("delete", DELETE), ("force", FORCE), ("teleport", TELEPORT)];
+
 /// Dev commands from mods\worldsmith\combatcmd.txt (one per line, file removed after):
 /// `combat status` | `combat on|off <name>` | `combat bone head|chest` | `combat targets hostile|all`
 /// | `combat fov <0-4>` | `combat smooth <0-4>` | `combat aim` (one-off: nearest target and bone now).
@@ -347,40 +349,44 @@ pub fn devcmd_file() {
     let Some(path) = crate::log::beside("combatcmd.txt") else { return };
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     let _ = std::fs::remove_file(&path);
-    const NAMES: [(&str, usize); 10] = [("aimbot", AIMBOT), ("cops", COPS), ("trigger", TRIGGER), ("oneshot", ONE_SHOT), ("rapid", RAPID), ("norecoil", NO_RECOIL), ("gravity", GRAVITY), ("delete", DELETE), ("force", FORCE), ("teleport", TELEPORT)];
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let w: Vec<&str> = line.split_whitespace().collect();
-        let row = |n: &str| NAMES.iter().find(|x| x.0 == n).map(|x| x.1);
-        let out = match w.as_slice() {
-            ["combat", "status"] => status(),
-            ["combat", v @ ("on" | "off"), n] => match row(n) {
-                Some(r) => {
-                    set(r, *v == "on");
-                    label(r)
-                }
-                None => format!("unknown switch {n}"),
-            },
-            ["combat", "bone", b] => {
-                BONE_I.store(usize::from(*b == "chest"), Ordering::Relaxed);
-                label(BONE)
-            }
-            ["combat", "targets", t] => {
-                TARGET_I.store(usize::from(*t == "all"), Ordering::Relaxed);
-                label(TARGET)
-            }
-            ["combat", "fov", n] => {
-                FOV_I.store(n.parse::<usize>().unwrap_or(2).min(FOVS.len() - 1), Ordering::Relaxed);
-                label(FOV)
-            }
-            ["combat", "smooth", n] => {
-                SMOOTH_I.store(n.parse::<usize>().unwrap_or(1).min(SMOOTHS.len() - 1), Ordering::Relaxed);
-                label(SMOOTH)
-            }
-            ["combat", "aim"] => crate::scriptthread::call(probe).unwrap_or_else(|| "script thread not ready".into()),
-            _ => "usage: combat status | on|off <aimbot|cops|trigger|oneshot|rapid|norecoil|gravity|delete|force|teleport> | bone head|chest | targets hostile|all | fov <0-4> | smooth <0-4> | aim".into(),
-        };
+        let out = run_line(line);
         crate::log!("combatcmd: {line} -> {out}");
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// One command line, as the file channel and the chat box run it.
+pub(crate) fn run_line(line: &str) -> String {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    let row = |n: &str| NAMES.iter().find(|x| x.0 == n).map(|x| x.1);
+    match w.as_slice() {
+        ["combat", "status"] => status(),
+        ["combat", v @ ("on" | "off"), n] => match row(n) {
+            Some(r) => {
+                set(r, *v == "on");
+                label(r)
+            }
+            None => format!("unknown switch {n}"),
+        },
+        ["combat", "bone", b] => {
+            BONE_I.store(usize::from(*b == "chest"), Ordering::Relaxed);
+            label(BONE)
+        }
+        ["combat", "targets", t] => {
+            TARGET_I.store(usize::from(*t == "all"), Ordering::Relaxed);
+            label(TARGET)
+        }
+        ["combat", "fov", n] => {
+            FOV_I.store(n.parse::<usize>().unwrap_or(2).min(FOVS.len() - 1), Ordering::Relaxed);
+            label(FOV)
+        }
+        ["combat", "smooth", n] => {
+            SMOOTH_I.store(n.parse::<usize>().unwrap_or(1).min(SMOOTHS.len() - 1), Ordering::Relaxed);
+            label(SMOOTH)
+        }
+        ["combat", "aim"] => crate::scriptthread::call(probe).unwrap_or_else(|| "script thread not ready".into()),
+        _ => "usage: combat status | on|off <aimbot|cops|trigger|oneshot|rapid|norecoil|gravity|delete|force|teleport> | bone head|chest | targets hostile|all | fov <0-4> | smooth <0-4> | aim".into(),
     }
 }
 

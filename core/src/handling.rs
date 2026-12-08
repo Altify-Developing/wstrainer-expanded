@@ -60,9 +60,11 @@ const fn f(page: usize, name: &'static str, off: i64, k: K, d: f32, lo: f32, hi:
     Field { page, name, off, k, d, lo, hi, ok }
 }
 
-const PAGES: [&str; 9] = ["Body", "Inertia & damage", "Engine & gearbox", "Brakes & steering", "Traction", "Suspension", "Anti-roll & misc", "Extras", "Presets"];
+const PAGES: [&str; 10] = ["Body", "Inertia & damage", "Engine & gearbox", "Brakes & steering", "Traction", "Suspension", "Anti-roll & misc", "Extras", "Presets", "Gearbox ratios"];
 const EXTRAS: usize = 7;
 const PRESET_PAGE: usize = 8;
+/// per-car gear ratios (handling_gears): rows 1..7 = reverse and gears, 8 = gear preset, 9 = stock
+const GEARS_PAGE: usize = 9;
 
 #[rustfmt::skip]
 const FIELDS: &[Field] = &[
@@ -632,6 +634,14 @@ pub fn label(i: usize) -> String {
 }
 
 fn label_locked(s: &mut State, k: usize) -> String {
+    if s.page == GEARS_PAGE {
+        return match k {
+            0 => format!("{}: {}  ({}/{})  [{}]", tr("Page"), tr(PAGES[s.page]), s.page + 1, PAGES.len(), crate::handling_gears::status()),
+            8 => crate::handling_gears::preset_label(),
+            9 => tr("Reset gears to stock").into(),
+            _ => crate::handling_gears::row_label(k - 1, ROWS - 3),
+        };
+    }
     refresh(s, None);
     match k {
         0 => return format!("{}: {}  ({}/{})  [{}]", tr("Page"), tr(PAGES[s.page]), s.page + 1, PAGES.len(), tr(status_text(&s.status))),
@@ -776,6 +786,17 @@ fn apply_preset(g: &mut Guard, k: usize) -> String {
 
 pub fn step(g: &Game, i: usize, up: bool) -> String {
     let k = i - FIRST;
+    let gears = S.lock().unwrap().page == GEARS_PAGE;
+    if gears && k != 0 {
+        // per-car gear ratios: their own guarded path, never the V block's
+        let st = crate::handling_gears::attach(g, crate::vehx::my_vehicle(g));
+        return match k {
+            8 => crate::handling_gears::step_preset(up),
+            9 => crate::handling_gears::reset(),
+            _ if st.starts_with("gears: get") => st,
+            _ => crate::handling_gears::step_row(k - 1, up),
+        };
+    }
     let extra = {
         let s = S.lock().unwrap();
         (s.page == EXTRAS && (1..=7).contains(&k)).then_some(s.x)
@@ -793,7 +814,12 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
     s.game = Some(*g);
     if k == 0 {
         s.page = (s.page + if up { 1 } else { PAGES.len() - 1 }) % PAGES.len();
-        return format!("{}: {}", tr("Page"), tr(PAGES[s.page]));
+        let line = format!("{}: {}", tr("Page"), tr(PAGES[s.page]));
+        if s.page == GEARS_PAGE {
+            drop(s);
+            return format!("{line}: {}", crate::handling_gears::attach(g, crate::vehx::my_vehicle(g)));
+        }
+        return line;
     }
     refresh(&mut s, Some(mine));
     if s.status != Status::Ready {
@@ -845,6 +871,7 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
 /// On unload and "Reset everything": every block written to goes back to its stock bytes, through the
 /// same checks as any write. A block that changed outside the editor is left as it is (logged).
 pub fn restore_all() {
+    crate::handling_gears::restore_all();
     let mut s = S.lock().unwrap();
     for g in s.guards.iter_mut() {
         let p = diff_patches(&g.expect, &g.stock, g.pair, &g.locked);

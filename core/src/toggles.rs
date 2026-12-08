@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-pub const NAMES: [&str; 45] = [
+pub const NAMES: [&str; 46] = [
     "No reload",
     "No ragdoll",
     "No fall damage",
@@ -52,6 +52,7 @@ pub const NAMES: [&str; 45] = [
     "No black bars",
     "Vignette",
     "No lower detail",
+    "Hide prompts",
 ];
 /// Set = do not add Lucia's lower detail on clothes-off (the menu shows it inverted: "Add lower detail").
 pub const NO_LOWER: usize = 44;
@@ -69,7 +70,7 @@ const EXPLOSIVE: usize = 10;
 const CAR_GOD: usize = 11;
 const CAR_FIX: usize = 12;
 const CAR_CLEAN: usize = 13;
-const SLOWMO: usize = 14;
+pub const SLOWMO: usize = 14;
 pub(crate) const FREEZE: usize = 15;
 const REGEN: usize = 16;
 const IGNORED: usize = 17;
@@ -99,6 +100,9 @@ pub const RIOT: usize = 40;
 pub const ANYONE_DIES: usize = 41;
 const NO_BARS: usize = 42;
 pub const VIGNETTE_BIT: usize = 43;
+/// Off: the banner that offers the next step while the menu is closed (F6 acts on it). Nothing
+/// runs on the game's threads for it; `menu::watch` checks it.
+pub const HIDE_PROMPTS: usize = 45;
 pub static DEV_OFF: AtomicU32 = AtomicU32::new(0);
 pub const DEV_SPEEDO: u32 = 1;
 pub const DEV_ALPHA: u32 = 2;
@@ -187,8 +191,35 @@ const SET_WEATHER_TYPE_FROZEN: u64 = 0x247E_EB50_28B5_3208;
 const CLEAR_WEATHER_TYPE_PERSIST: u64 = 0xECE1_B516_27A2_01A3;
 const CLEAR_OVERRIDE_WEATHER: u64 = 0x9001_C33C_7F5C_670E;
 const GET_RAIN_LEVEL: u64 = 0x3ECF_DDB4_6CE4_A0B3;
-pub const WEATHERS: [(&str, &str); 8] = [("Game", ""), ("Sunny", "am_sunny"), ("Clear", "am_clear"), ("Overcast", "am_overcast"), ("Fog", "am_fog"), ("Rain", "am_heavyrain"), ("Storm", "thunderstorm"), ("Hurricane", "am_hurricane")];
+// Weather types the game's own table holds (read from the running game's weather table by name hash).
+pub const WEATHERS: [(&str, &str); 20] = [
+    ("Game", ""),
+    ("Sunny", "am_sunny"),
+    ("Clear", "am_clear"),
+    ("Clouds", "am_clouds"),
+    ("Light overcast", "am_overcast_light"),
+    ("Overcast", "am_overcast"),
+    ("Misty", "am_misty"),
+    ("Fog", "am_fog"),
+    ("Drizzle", "am_drizzle"),
+    ("Light rain", "am_rain"),
+    ("Rain", "am_heavyrain"),
+    ("Hail", "am_hail"),
+    ("Thunder", "am_thunder"),
+    ("Storm", "thunderstorm"),
+    ("Hurricane", "am_hurricane"),
+    ("Sandstorm", "sandstorm"),
+    ("Sleet", "sleet"),
+    ("Light snow", "snowlight"),
+    ("Snow", "snow"),
+    ("Blizzard", "blizzard"),
+];
 pub static WEATHER: AtomicU32 = AtomicU32::new(0);
+// What the game reads back right after the picked weather was set (some types read back under another hash);
+// 0 = not applied yet. The hold puts the picked weather back whenever the game's differs from it.
+static WEATHER_SEEN: AtomicU32 = AtomicU32::new(0);
+static NEXT_WEATHER_CHECK: AtomicU64 = AtomicU64::new(0);
+const GET_PREV_WEATHER_TYPE_HASH: u64 = 0x09D5_557C_AEFD_E2C9;
 pub const LEVELS: [f32; 4] = [1.0, 0.5, 0.25, 0.0];
 pub static LEVEL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 const SET_RAGDOLL_BLOCKING_FLAGS: u64 = 0x988D_727B_D996_A138;
@@ -312,21 +343,72 @@ pub fn prev_weather() -> String {
     set_weather(i)
 }
 
+fn weather_now() -> u32 {
+    native(GET_PREV_WEATHER_TYPE_HASH, &[]).map_or(0, |r| r[0] as u32)
+}
+
+/// Sets a weather type and holds it; runs on the script thread. Returns what the game reads back.
+fn force_weather(ty: &str) -> u32 {
+    native(SET_WEATHER_TYPE, &[u64::from(crate::garage::joaat(ty)), 1, 1, 0, f(0.0), 0, 1]);
+    native(SET_WEATHER_TYPE_FROZEN, &[1]);
+    weather_now()
+}
+
 pub fn set_weather(i: usize) -> String {
     let (name, ty) = WEATHERS[i % WEATHERS.len()];
+    if !ty.is_empty() {
+        // "No rain" would put a clear sky back over the picked weather.
+        ON.fetch_and(!(1 << NO_RAIN), Ordering::Relaxed);
+    }
+    WEATHER_SEEN.store(0, Ordering::Relaxed);
     crate::scriptthread::call(move || {
         if ty.is_empty() {
             native(SET_WEATHER_TYPE_FROZEN, &[0]);
             native(CLEAR_WEATHER_TYPE_PERSIST, &[]);
             native(CLEAR_OVERRIDE_WEATHER, &[]);
-        } else {
-            native(SET_WEATHER_TYPE, &[u64::from(crate::garage::joaat(ty)), 1, 1, 0, f(0.0), 0, 1]);
-            native(SET_WEATHER_TYPE_FROZEN, &[1]);
+            return format!("{}: {name}", tr("weather"));
         }
-        let now = native(0x09D5_557C_AEFD_E2C9, &[]).map_or(0, |r| r[0] as u32);
-        if ty.is_empty() || now == crate::garage::joaat(ty) || (ty == "thunderstorm" && now == 0xfa4d_667f) { format!("{}: {name}", tr("weather")) } else { tr("weather: {name} did not take ({now})").replacen("{name}", name, 1).replacen("{now}", &format!("{now:#x}"), 1) }
+        let before = weather_now();
+        let now = force_weather(ty);
+        WEATHER_SEEN.store(now, Ordering::Relaxed);
+        crate::log!("weather: {ty} set, the game reads {now:#x} (was {before:#x})");
+        if now == crate::garage::joaat(ty) || (now != before && now != 0) { format!("{}: {name}", tr("weather")) } else { tr("weather: {name} did not take ({now})").replacen("{name}", name, 1).replacen("{now}", &format!("{now:#x}"), 1) }
     })
     .unwrap_or_else(|| tr("script thread not ready").into())
+}
+
+/// Puts the picked weather back when the game has moved off it (missions, the weather cycle, a
+/// restart); checked once a second on the script thread.
+fn hold_weather() {
+    let i = WEATHER.load(Ordering::Relaxed) as usize % WEATHERS.len();
+    if i == 0 {
+        return;
+    }
+    let t = now_ms();
+    if t < NEXT_WEATHER_CHECK.load(Ordering::Relaxed) {
+        return;
+    }
+    NEXT_WEATHER_CHECK.store(t + 1000, Ordering::Relaxed);
+    let seen = WEATHER_SEEN.load(Ordering::Relaxed);
+    if seen == 0 || weather_now() != seen {
+        let now = force_weather(WEATHERS[i].1);
+        if seen == 0 {
+            crate::log!("weather: {} put in, the game reads {now:#x}", WEATHERS[i].1);
+        }
+        WEATHER_SEEN.store(now, Ordering::Relaxed);
+    }
+}
+
+/// The picked weather's type name for settings.txt ("" = the game's own).
+pub fn weather_key() -> &'static str {
+    WEATHERS[WEATHER.load(Ordering::Relaxed) as usize % WEATHERS.len()].1
+}
+
+/// Picks the weather saved in settings.txt; the hold applies it once the world runs.
+pub fn weather_from_key(key: &str) {
+    let i = WEATHERS.iter().position(|w| !key.is_empty() && w.1 == key).unwrap_or(0);
+    WEATHER.store(i as u32, Ordering::Relaxed);
+    WEATHER_SEEN.store(0, Ordering::Relaxed);
 }
 
 pub fn gauge() -> Option<(f32, f32)> {
@@ -779,6 +861,7 @@ fn restore(i: usize, c: &Ctx) {
 }
 
 pub fn tick() {
+    hold_weather();
     let (on, done) = (ON.load(Ordering::Relaxed), DONE.load(Ordering::Relaxed));
     if on == 0 && done == 0 && ONCE.load(Ordering::Relaxed) == 0 {
         return;

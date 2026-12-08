@@ -581,41 +581,46 @@ pub fn devcmd_file(g: &Game) {
     let text = std::fs::read_to_string(&work).unwrap_or_default();
     let _ = std::fs::remove_file(&work);
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let w: Vec<&str> = line.split_whitespace().collect();
-        let out = match w.as_slice() {
-            ["event", "list"] => EVENTS.iter().enumerate().map(|(i, e)| format!("{}={} [{}]", e.1, e.0, info(i))).collect::<Vec<_>>().join(", "),
-            ["event", "stop"] => stop_all(),
-            ["event", "spots"] => format!("{} programs with spots", load_spots()),
-            ["event", "random"] => start(g, random_event(), DEFAULT_STACK),
-            ["event", "auto", m] => match m.parse::<u64>() {
-                Ok(m) if m <= 1440 => set_auto(m),
-                _ => "minutes 0 (off) to 1440".into(),
-            },
-            ["event", "info", name] => match index(name) {
-                Some(i) => format!("{} ({}): {}; spots {:?}", EVENTS[i].0, EVENTS[i].1, info(i), spots(EVENTS[i].1)),
-                None => format!("no event {name}"),
-            },
-            ["event", "tp", name] => match index(name) {
-                Some(i) => to_spot(g, i).unwrap_or_else(|e| e),
-                None => format!("no event {name}"),
-            },
-            ["event", "tpstart", name] => match index(name) {
-                Some(i) => match to_spot(g, i) {
-                    Ok(s) => {
-                        crate::nap(Duration::from_secs(3));
-                        format!("{s}; {}", start(g, i, DEFAULT_STACK))
-                    }
-                    Err(e) => e,
-                },
-                None => format!("no event {name}"),
-            },
-            ["event", name, rest @ ..] => match index(name) {
-                Some(i) => start(g, i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
-                None => format!("no event {name}"),
-            },
-            _ => "usage: event list|stop|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|<name> [stack]".into(),
-        };
+        let out = run_line(g, line);
         log!("eventcmd: {line} -> {out}");
+    }
+}
+
+/// One command line, as the file channel and the chat box run it.
+pub(crate) fn run_line(g: &Game, line: &str) -> String {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    match w.as_slice() {
+        ["event", "list"] => EVENTS.iter().enumerate().map(|(i, e)| format!("{}={} [{}]", e.1, e.0, info(i))).collect::<Vec<_>>().join(", "),
+        ["event", "stop"] => stop_all(),
+        ["event", "spots"] => format!("{} programs with spots", load_spots()),
+        ["event", "random"] => start(g, random_event(), DEFAULT_STACK),
+        ["event", "auto", m] => match m.parse::<u64>() {
+            Ok(m) if m <= 1440 => set_auto(m),
+            _ => "minutes 0 (off) to 1440".into(),
+        },
+        ["event", "info", name] => match index(name) {
+            Some(i) => format!("{} ({}): {}; spots {:?}", EVENTS[i].0, EVENTS[i].1, info(i), spots(EVENTS[i].1)),
+            None => format!("no event {name}"),
+        },
+        ["event", "tp", name] => match index(name) {
+            Some(i) => to_spot(g, i).unwrap_or_else(|e| e),
+            None => format!("no event {name}"),
+        },
+        ["event", "tpstart", name] => match index(name) {
+            Some(i) => match to_spot(g, i) {
+                Ok(s) => {
+                    crate::nap(Duration::from_secs(3));
+                    format!("{s}; {}", start(g, i, DEFAULT_STACK))
+                }
+                Err(e) => e,
+            },
+            None => format!("no event {name}"),
+        },
+        ["event", name, rest @ ..] => match index(name) {
+            Some(i) => start(g, i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
+            None => format!("no event {name}"),
+        },
+        _ => "usage: event list|stop|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|<name> [stack]".into(),
     }
 }
 

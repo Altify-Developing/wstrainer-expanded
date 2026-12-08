@@ -282,6 +282,29 @@ fn step_mood(fwd: bool) -> String {
     label(MOOD)
 }
 
+/// Chat `/walk <name>`: every walk style's name, index = the slider step.
+pub(crate) fn walk_names() -> Vec<&'static str> {
+    (0..N).map(name).collect()
+}
+
+/// Chat `/walk`: style k on you, as Right onto it would.
+pub(crate) fn set_walk(g: &Game, k: usize) -> String {
+    MINE.store((k % N + N - 1) % N, Ordering::Relaxed);
+    step(g, YOU, true)
+}
+
+/// Chat `/mood <name>`: every facial mood's name (0 = game), index = the slider step.
+pub(crate) fn mood_names() -> Vec<&'static str> {
+    (0..=MOODS.len()).map(mood_name).collect()
+}
+
+/// Chat `/mood`: facial mood k on you, as Right onto it would.
+pub(crate) fn set_mood(k: usize) -> String {
+    let n = MOODS.len() + 1;
+    FACE.store((k % n + n - 1) % n, Ordering::Relaxed);
+    step_mood(true)
+}
+
 pub fn step(g: &Game, i: usize, fwd: bool) -> String {
     if i == MOOD {
         return step_mood(fwd);

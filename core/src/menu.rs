@@ -5,7 +5,7 @@ use crate::lang::tr;
 use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -100,6 +100,16 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
 }
 
 unsafe fn keyboard_inner(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // the chat box (chat.rs) first: while it is open it takes every key down
+    if code == HC_ACTION as i32 && !OPEN.load(Ordering::Relaxed) && crate::game_focused() {
+        let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
+        let down = wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize;
+        if crate::chat::on_key(k.vkCode as u16, down, k.flags & LLKHF_ALTDOWN != 0) {
+            // the overlay may be on its idle tick: show the box at once
+            wake(false);
+            return 1;
+        }
+    }
     if code == HC_ACTION as i32 && OPEN.load(Ordering::Relaxed) && crate::game_focused() {
         let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
         let (vk, down, typing) = (k.vkCode as u16, wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize, TYPING.load(Ordering::Relaxed));
@@ -244,25 +254,25 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 49] = [
-    ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, SUB + 46, SUB + 47]),
-    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT]),
+const SECTIONS: [(&str, &str, &[usize]); 50] = [
+    ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, crate::trainerx::FORCE_FIELD, crate::trainerx::KILL_ME, crate::trainerfx::RAGDOLL, SUB + 46, SUB + 47]),
+    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, crate::trainerx::LOADOUT_SLOT, crate::trainerx::LOADOUT_SAVE, crate::trainerx::LOADOUT_LOAD, crate::trainerx::AIRSTRIKE, SUB + ATTACHMENTS]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD]),
     ("Character & body", "Switch character, play as someone else, phone off, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, crate::phone::PHONE_OFF, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards (formation, weapons), nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, crate::guardx::IDS[0], crate::guardx::IDS[1], crate::guardx::IDS[2], crate::guardx::IDS[3], crate::guardx::IDS[4], crate::guardx::IDS[5], 48, 61, 54]),
-    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, crate::worldx::TIME_LOCK, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT]),
+    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, crate::worldx::TIME_LOCK, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT, crate::trainerx::TIME_SCALE, crate::trainerx::SNOW, crate::trainerx::LIGHTNING, crate::trainerfx::TIMECYCLE, crate::trainerfx::POSTFX, crate::trainerfx::WAVE]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
-    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, crate::teleports::TYPE]),
+    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, crate::teleports::TYPE, crate::trainerx::INTO_NEAREST]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip checkpoint, auto-skip on fail, skip cutscenes", &[62, TOGGLE + 28, TOGGLE + 27, SUB + 42]),
-    ("Camera & GUI", "First person, free camera, hide HUD, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE]),
+    ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + crate::toggles::HIDE_PROMPTS, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE]),
     ("Menu", "Menu position, language, keys, reset everything, unload worldsmith", &[42, 98, SUB + 24, 80, 91]),
     ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
     ("Bullets", "Fire bullets, explosive bullets", &[TOGGLE + 37, TOGGLE + 10]),
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot", &[71, 22, 34, 20, 21, 32, 72]),
-    ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous, drift, seat belt, drive on water, horn boost", &[30, 36, 33, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7, crate::vehx::DRIFT, crate::vehx::BELT, crate::vehx::WATER, crate::vehx::HORN]),
+    ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous, drift, seat belt, drive on water, horn boost", &[30, 36, 33, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7, crate::vehx::DRIFT, crate::vehx::BELT, crate::vehx::WATER, crate::vehx::HORN, crate::trainerx::AUTO_FLIP, crate::trainerx::STOP_CAR, crate::trainerx::CAR_HOP, crate::trainerfx::VEH_GUNS, crate::trainerfx::VEH_GUN_WEAPON]),
     ("Vehicle looks", "Clean or filthy, random looks, paint, rainbow paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, 19, 14, crate::vehx::RAINBOW, 15, 18, 16, 17, 12, crate::vehlooks::IDS[0], crate::vehlooks::IDS[1], crate::vehlooks::IDS[2], crate::vehlooks::IDS[3]]),
-    ("Controls", "Engine, lights, doors, hazard lights, speedometer", &[67, 68, 69, 70, TOGGLE + 31]),
+    ("Controls", "Engine, lights, doors, hazard lights, speedometer", &[67, 68, 69, 70, crate::trainerx::WINDOWS, crate::trainerfx::RADIO, crate::trainerfx::RADIO_SKIP, TOGGLE + 31]),
     ("Playable characters", "Play as Vicki, Mandy, or back to yourself; phone off", &[81, 82, 78, crate::phone::PHONE_OFF]),
     ("Clothes", "Take off / put back; outfit next, remove piece, put piece back", &[60, 90, 57, 58, 59, 144]),
     ("Body", "Chest and butt jiggle, muscle, weight, body type, apply", &[83, 84, 95, 94, 96, 97]),
@@ -300,7 +310,12 @@ const SECTIONS: [(&str, &str, &[usize]); 49] = [
     ("Cheats", "The game's cheat list: invincibility, weapons, wanted level, weather, time, drunk, parachute, vehicle spawns", &crate::cheats::IDS),
     // actions.rs category 9: section 48, listed in Actions
     (crate::actions::CATEGORIES[9], "You and 1 to 3 nearest people with game animations: beach, picnic, photo, dancing, cheering, toasts, workouts", &ACT_9),
+    // weaponmods.rs: section 49, listed in Weapons
+    ("Attachments", "Scopes, suppressors, grips, extended mags, flashlights: the mods the weapon in your hand can take, on or off (experimental)", &crate::weaponmods::ATTACH_IDS),
 ];
+
+/// Weapons > Attachments (weaponmods.rs): its rows follow the weapon in hand.
+const ATTACHMENTS: usize = 49;
 
 // Director (director.rs): the catalogs, then its own rows.
 const DIRECTOR: [usize; 5 + crate::director::ITEMS.len()] = {
@@ -481,6 +496,9 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     saved: false,
 });
 static HWND_: AtomicUsize = AtomicUsize::new(0);
+/// The picture the overlay window last had uploaded, and where: the same picture in the same place
+/// is left alone on the ticks in between (see `render_prompt`).
+static UPLOADED: Mutex<Option<(Arc<Vec<u32>>, POINT, SIZE)>> = Mutex::new(None);
 
 pub(crate) fn is_overlay(h: HWND) -> bool {
     h as usize == HWND_.load(Ordering::Relaxed)
@@ -540,6 +558,23 @@ fn load(file: &str, kind: Kind, keep: impl Fn(&str, f32) -> bool) -> Vec<Entry> 
     }
     v.dedup_by(|a, b| a.hash == b.hash);
     v
+}
+
+/// Chat `/car <model>`: the vehicle catalog's (name, hash, size) best matching `query`.
+pub(crate) fn find_vehicle(query: &str) -> Option<(String, u64, f32)> {
+    let mut m = MENU.lock().unwrap();
+    if m.cats[2].is_empty() {
+        load_all(&mut m);
+    }
+    let names: Vec<&str> = m.cats[2].iter().map(|e| e.name.as_str()).collect();
+    let i = crate::chat::best_match(&names, query)?;
+    let e = &m.cats[2][i];
+    Some((e.name.clone(), e.hash, e.size))
+}
+
+/// Chat aliases: the id of a ROOT row by its English label.
+pub(crate) fn root_id(label: &str) -> Option<usize> {
+    ROOT.iter().position(|r| *r == label)
 }
 
 fn load_all(m: &mut Menu) {
@@ -699,7 +734,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             40 => if HERE.lock().unwrap().locked { tr("Unlock car") } else { tr("Lock car") }.into(),
             41 => format!("{}: {}", tr(ROOT[41]), tr(crate::toggles::WEATHERS[crate::toggles::WEATHER.load(Ordering::Relaxed) as usize % crate::toggles::WEATHERS.len()].0)),
             43 => crate::toggles::fly_label(),
-            31 => format!("{}: {}", tr(ROOT[31]), tr(TIMES.get(TIME.load(Ordering::Relaxed).wrapping_sub(1)).map_or("game", |t| t.1))),
+            31 => format!("{}: {}", tr(ROOT[31]), time_label()),
             12 => format!("{}: {}", tr(ROOT[12]), tr(DIRTS.get(DIRT.load(Ordering::Relaxed).wrapping_sub(1)).map_or("game", |d| d.0))),
             90 => tr("Put your clothes back on").into(),
             8 => crate::larp::mnk_label(),
@@ -1121,15 +1156,27 @@ fn step1(v: usize, n: usize, fwd: bool) -> usize {
     if fwd { v % n + 1 } else if v <= 1 { n } else { v - 1 }
 }
 
-const TIMES: [(i32, &str); 4] = [(7, "morning"), (12, "noon"), (19, "evening"), (0, "midnight")];
+// Time of day, hour by hour: TIME 0 = not set yet (the game's), k = hour k - 1.
+const HOURS: usize = 24;
 static TIME: AtomicUsize = AtomicUsize::new(0);
 
+fn time_label() -> String {
+    match TIME.load(Ordering::Relaxed) {
+        0 => tr("game").to_string(),
+        k => format!("{:02}:00", k - 1),
+    }
+}
+
 fn time_of_day(g: &Game, fwd: bool) -> String {
-    let k = step1(TIME.load(Ordering::Relaxed), TIMES.len(), fwd);
+    let k = match TIME.load(Ordering::Relaxed) {
+        // The first press starts from noon (forward) or midnight (back).
+        0 => if fwd { 13 } else { 1 },
+        v => step1(v, HOURS, fwd),
+    };
     TIME.store(k, Ordering::Relaxed);
-    let (h, name) = TIMES[k - 1];
+    let h = (k - 1) as i32;
     crate::player::set_time(g, h);
-    format!("{}: {} ({h}:00)", tr("time"), tr(name))
+    format!("{}: {h:02}:00", tr("time"))
 }
 
 const DIRTS: [(&str, [f32; 3]); 6] = [("red", [0.8, 0.02, 0.02]), ("blue", [0.02, 0.1, 0.8]), ("green", [0.05, 0.6, 0.08]), ("gold", [0.8, 0.55, 0.1]), ("white", [0.9, 0.9, 0.9]), ("black", [0.02, 0.02, 0.02])];
@@ -1181,7 +1228,7 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         98 => Some((Some(crate::lang::slider().0), crate::lang::slider().1)),
         99 => at(crate::hotkey::pad_choice(), crate::hotkey::PAD_CHOICES.len()),
         52 => at(HERE.lock().unwrap().crime, 7),
-        31 => at1(TIME.load(Ordering::Relaxed), TIMES.len()),
+        31 => at1(TIME.load(Ordering::Relaxed), HOURS),
         12 => at1(DIRT.load(Ordering::Relaxed), DIRTS.len()),
         64 => at1(QUICK.load(Ordering::Relaxed), QUICK_PICKS.len()),
         _ => None,
@@ -1344,6 +1391,7 @@ fn applies(i: usize, h: &Here) -> bool {
         78 => crate::swap::is_borrowed(),
         90 => crate::outfit::active(),
         48 => crate::people::has_guards(),
+        t @ crate::weaponmods::SLOT0..crate::weaponmods::END => crate::weaponmods::shown(t),
         _ => true,
     }
 }
@@ -1360,8 +1408,9 @@ fn refresh_here(g: &Game) {
         }
         *last = Some(std::time::Instant::now());
     }
+    let attach = MENU.lock().unwrap().section == Some(ATTACHMENTS) && crate::weaponmods::rescan();
     let Some(h) = sense(g) else { return };
-    let changed = std::mem::replace(&mut *HERE.lock().unwrap(), h) != h;
+    let changed = std::mem::replace(&mut *HERE.lock().unwrap(), h) != h || attach;
     let mut m = MENU.lock().unwrap();
     if changed && m.at.is_none() && m.var.is_none() && m.cars.is_none() && m.pick.is_none() && !m.slots && !m.saved {
         let level = m.sel.len() - 1;
@@ -1378,7 +1427,7 @@ const PROMPT_FOR: std::time::Duration = std::time::Duration::from_secs(6);
 
 fn watch(g: &Game) {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    if MENU.lock().unwrap().open {
+    if MENU.lock().unwrap().open || crate::toggles::is_on(crate::toggles::HIDE_PROMPTS) {
         return;
     }
     {
@@ -1397,13 +1446,13 @@ fn watch(g: &Game) {
     let before = std::mem::replace(&mut *HERE.lock().unwrap(), h);
     let tracked = TRACKED.load(Ordering::Relaxed);
     let new = if tracked && !tracked_before {
-        Some(("Advanced tracker in this car", None, 32))
+        Some((tr("Advanced tracker in this car"), None, 32))
     } else if h.car && h.flipped && !before.flipped {
-        Some(("Car on its side", Some(15), 36))
+        Some((tr("Car on its side"), Some(15), 36))
     } else if h.wanted && !before.wanted {
-        Some(("Wanted: clear stars and heat", Some(6), 23))
+        Some((tr("Wanted: clear stars and heat"), Some(6), 23))
     } else if h.locked && !h.inside && !before.locked {
-        Some(("Locked car", Some(2), 40))
+        Some((tr("Locked car"), Some(2), 40))
     } else {
         None
     };
@@ -1419,7 +1468,7 @@ pub(crate) fn offer_prompt(text: &'static str, action: usize, how_long: std::tim
 }
 
 fn closed_banner() -> Option<(String, bool)> {
-    if let Some((t, ..)) = prompt() {
+    if !crate::toggles::is_on(crate::toggles::HIDE_PROMPTS) && let Some((t, ..)) = prompt() {
         return Some((t.to_string(), true));
     }
     let mut r = TOAST_CLOSED.lock().unwrap();
@@ -1498,6 +1547,7 @@ pub fn tick(g: &Game) {
             }
         }
         if !m.open {
+            wake(false);
             return;
         }
         if m.search.is_some() {
@@ -1539,6 +1589,7 @@ pub fn tick(g: &Game) {
     if MONEY_DIRTY.swap(false, Ordering::Relaxed) {
         crate::wallet::refresh(g);
     }
+    wake(MENU.lock().unwrap().open);
 }
 
 fn start_search(m: &mut Menu) {
@@ -1806,6 +1857,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             t if crate::bodyscale::SKIN.contains(&t) => crate::bodyscale::skin_help(t),
             crate::race::ID => "Race vehicle menu: every car is accepted, whatever its rating (rental-only races stay rental-only)",
             144 => "Clothes off also adds Lucia's lower detail to bodies without one (only added, never replaces; put back removes it)",
+            t if t == TOGGLE + crate::toggles::HIDE_PROMPTS => "No banner while you play: the F6 offers (unlock, flip upright, clear wanted, tracker) stay off",
             t @ TOGGLE.. => ["The clip never runs dry", "Never fall over", "Falls do not hurt", "Focus meter always full", "Explosions do not hurt you", "People walking around: Left / Right", "Moving cars: Left / Right; parked cars stay", "Nitrous never runs out", "Retired", "The police leave you alone", "Bullets explode", "The car you drive takes no damage", "Repairs the car you drive every second", "Keeps the car you drive spotless", "Everything moves in slow motion", "The clock stops", "Health comes back quickly", "Nobody reacts to you", "Hits, bumps and blasts do not knock you over", "Bullets do not hurt you", "Fire does not hurt you", "The tank of the car you drive stays full", "Clear sky, held", "Fly through anything: WASD, Space up, Ctrl down, Shift faster", "Weapons out where the game holsters them", "Retired: Reputation > Relationship status", "Keeps the suspect stars you have now", "Holds skip while a cutscene plays", "Presses Skip on the mission failed screen (offered from the third fail)", "First-person camera, on foot and in cars", "Cash on hand has no $20,000 cap", "Your speed in km/h and mph while you drive (menu closed)", "Sprint up to half again as fast", "You turn half see-through", "Drivers around you drive fast and hard", "Fly the camera: mouse turns, WASD, Space up, Ctrl down, Shift faster", "No HUD on screen", "Bullets set people on fire (the game's own cheat)", "Your punches and kicks send people flying", "Real flight: WASD along the camera, Space up, Ctrl down, Shift faster; no key hovers", "People within 40 m arm up and fight each other; off calms them", "Story characters around you can be killed (missions may break); off protects them again"].get(t - TOGGLE).copied().unwrap_or(""),
             2 => "Pick any vehicle by name",
             10 => "Sit in the vehicle you spawned last",
@@ -1836,7 +1888,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             38 => "Fills the tank",
             39 => "Every dirt layer maxed: dirt, mud, inside, wet",
             40 => "Locks or unlocks the car you are in or next to",
-            41 => "Left / Right: weather; Game hands it back",
+            41 => "Left / Right: weather, held and saved, snow included; Game hands it back",
             42 => "Where the menu sits on screen: Left / Right",
             80 => "Every toggle off, picks to defaults, Natural reputation, guards gone; saved positions and cars stay",
             43 => "Noclip and fly speed: Left / Right",
@@ -1874,7 +1926,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             79 => "Lucia's Criminal Profile (whoever you play): pick one, held until Natural",
             51 => "Puts a vest on if you have none and fills it",
             52 => "How the law knows you (suspect stars): Left / Right",
-            31 => "Morning, noon, evening, midnight: Left / Right",
+            31 => "Hour of the day, 00:00 to 23:00: Left / Right",
             29 => "Full health",
             13 => "Tops your wallet up to $20,000, or adds $1,000,000 with No wallet limit on",
             35 => "Tops the bank account up to the game's $400,000 limit",
@@ -2389,7 +2441,24 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
 const SLIDER_VALUE: i32 = 118;
 const SLIDER_BAR: i32 = 64;
 
-fn render_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Vec<u32>)> {
+/// The banner is one picture for as long as it is up (six seconds for a prompt, three for a toast),
+/// but the overlay window ticks every 50 ms: rendering it anew each tick was a device context, three
+/// fonts, two bitmaps and an UpdateLayeredWindow twenty times a second, which the game feels as a
+/// hitch the moment a prompt appears. Painted once per text, key set and height instead, and `draw`
+/// uploads it again only when the picture or its place on screen changed.
+fn render_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Arc<Vec<u32>>)> {
+    static FRAME: Mutex<Option<(String, bool, i32, Option<(i32, i32, Arc<Vec<u32>>)>)>> = Mutex::new(None);
+    let id = format!("{text}\u{1}{}\u{1}{}\u{1}{}", KEY_ACT.load(Ordering::Relaxed), KEY_OPEN.load(Ordering::Relaxed), crate::lang::code());
+    let mut frame = FRAME.lock().unwrap();
+    if let Some((t, k, h, f)) = frame.as_ref() && *t == id && *k == keys && *h == client_h && f.is_some() {
+        return f.clone();
+    }
+    let f = paint_prompt(client_h, text, keys).map(|(w, h, px)| (w, h, Arc::new(px)));
+    *frame = Some((id, keys, client_h, f.clone()));
+    f
+}
+
+fn paint_prompt(client_h: i32, text: &str, keys: bool) -> Option<(i32, i32, Vec<u32>)> {
     unsafe {
         let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);
         let s = |v: i32| (v as f32 * k).round() as i32;
@@ -2486,6 +2555,48 @@ fn dial_colour(f: f32) -> u32 {
     ch(16) << 16 | ch(8) << 8 | ch(0)
 }
 
+/// What is the same on every tick at one size: the distance of every pixel from the centre, its
+/// angle as a fraction of the dial and the dial colour there. A hypot, an atan2 and two colour
+/// mixes per pixel were most of the gauge's cost per tick; they are worked out once per size and kept.
+struct Dial {
+    w: i32,
+    r0: f32,
+    r: Vec<f32>,
+    f: Vec<f32>,
+    col: Vec<u32>,
+}
+
+fn dial(w: i32) -> std::sync::Arc<Dial> {
+    static KEPT: Mutex<Option<std::sync::Arc<Dial>>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    if let Some(d) = kept.as_ref().filter(|d| d.w == w) {
+        return d.clone();
+    }
+    let (cx, cy, r0) = (w as f32 / 2.0, w as f32 / 2.0, w as f32 / 2.0 - 1.0);
+    let mut d = Dial { w, r0, r: vec![0.0; (w * w) as usize], f: vec![0.0; (w * w) as usize], col: vec![0; (w * w) as usize] };
+    for y in 0..w {
+        for x in 0..w {
+            let (dx, dy) = (x as f32 + 0.5 - cx, cy - (y as f32 + 0.5));
+            let i = (y * w + x) as usize;
+            let r = dx.hypot(dy);
+            d.r[i] = r;
+            if r > r0 + 1.0 {
+                continue;
+            }
+            let mut u = 225.0 - dy.atan2(dx).to_degrees();
+            if u < 0.0 {
+                u += 360.0;
+            }
+            let f = u / 270.0;
+            d.f[i] = f;
+            d.col[i] = if f <= 1.0 { dial_colour(f) } else { MAGENTA };
+        }
+    }
+    let d = std::sync::Arc::new(d);
+    *kept = Some(d.clone());
+    d
+}
+
 fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u32>)> {
     static NEEDLE: Mutex<f32> = Mutex::new(0.0);
     let shown = {
@@ -2496,7 +2607,8 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
     let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);
     let s = |v: f32| v * k;
     let w = s(230.0).round() as i32;
-    let (cx, cy, r0) = (w as f32 / 2.0, w as f32 / 2.0, w as f32 / 2.0 - 1.0);
+    let d = dial(w);
+    let (cx, cy, r0) = (w as f32 / 2.0, w as f32 / 2.0, d.r0);
     let step = if top <= 260.0 { 20.0 } else { 40.0 };
     let ang = |f: f32| (225.0 - 270.0 * f).to_radians();
     let at = |f: f32, r: f32| (cx + r * ang(f).cos(), cy - r * ang(f).sin());
@@ -2552,19 +2664,25 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
     }
     let needle = shown / top;
     let (nx, ny) = at(needle, r0 * 0.80);
+    let (vx, vy) = (nx - cx, -(ny - cy));
+    let len2 = vx * vx + vy * vy;
+    let half = s(2.2) + 0.5;
+    // The needle runs from a little behind the centre to its tip. A pixel outside the box around
+    // those two points, widened by half the needle's width, is further than that from all of it.
+    let (sx, sy) = ((cx - vx * 0.12).min(nx) - half, (cy + vy * 0.12).min(ny) - half);
+    let (ex, ey) = ((cx - vx * 0.12).max(nx) + half, (cy + vy * 0.12).max(ny) + half);
+    let (x0, x1) = ((sx.floor() as i32 - 1).max(0), (ex.ceil() as i32 + 1).min(w - 1));
+    let (y0, y1) = ((sy.floor() as i32 - 1).max(0), (ey.ceil() as i32 + 1).min(w - 1));
     let mut px = vec![0u32; (w * w) as usize];
     for y in 0..w {
         for x in 0..w {
-            let (dx, dy) = (x as f32 + 0.5 - cx, cy - (y as f32 + 0.5));
-            let r = dx.hypot(dy);
+            let i = (y * w + x) as usize;
+            let r = d.r[i];
             if r > r0 + 1.0 {
                 continue;
             }
-            let mut u = 225.0 - dy.atan2(dx).to_degrees();
-            if u < 0.0 {
-                u += 360.0;
-            }
-            let f = u / 270.0;
+            let (dx, dy) = (x as f32 + 0.5 - cx, cy - (y as f32 + 0.5));
+            let f = d.f[i];
             let on_dial = f <= 1.0;
             let edge = (r0 - r + 0.5).clamp(0.0, 1.0);
             let (mut c, mut a) = (BAR, 0.82 * edge);
@@ -2576,9 +2694,9 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
                 }
             };
             let band = |lo: f32, hi: f32| ((r - lo + 0.5).min(hi - r + 0.5)).clamp(0.0, 1.0);
-            over(if on_dial { dial_colour(f) } else { MAGENTA }, band(r0 - s(4.0), r0 - s(1.5)) * edge);
+            over(d.col[i], band(r0 - s(4.0), r0 - s(1.5)) * edge);
             if on_dial {
-                over(if f <= needle { dial_colour(f) } else { 0x3a2a4a }, band(r0 * 0.83, r0 * 0.88));
+                over(if f <= needle { d.col[i] } else { 0x3a2a4a }, band(r0 * 0.83, r0 * 0.88));
                 let along = |stp: f32| {
                     let t = f * top / stp;
                     (t - t.round()).abs() * stp / top * 270f32.to_radians() * r
@@ -2587,13 +2705,13 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
                 over(0xf4f0f0, tick(step, 0.74, s(1.4)));
                 over(DIM, tick(step / 2.0, 0.79, s(0.8)));
             }
-            let tc = (cover[(y * w + x) as usize] >> 8 & 0xff) as f32 / 255.0;
+            let tc = (cover[i] >> 8 & 0xff) as f32 / 255.0;
             over(if dx.abs() < r0 * 0.38 && dy < -r0 * 0.05 { 0xffffff } else { DIM }, tc);
-            let (vx, vy) = (nx - cx, -(ny - cy));
-            let len2 = vx * vx + vy * vy;
-            let t = ((dx * vx + dy * vy) / len2).clamp(-0.12, 1.0);
-            let d = (dx - vx * t).hypot(dy - vy * t);
-            over(HOT_PINK, (s(2.2) + 0.5 - d).clamp(0.0, 1.0));
+            if (x0..=x1).contains(&x) && (y0..=y1).contains(&y) {
+                let t = ((dx * vx + dy * vy) / len2).clamp(-0.12, 1.0);
+                let d = (dx - vx * t).hypot(dy - vy * t);
+                over(HOT_PINK, (half - d).clamp(0.0, 1.0));
+            }
             over(ORANGE, (s(7.0) + 0.5 - r).clamp(0.0, 1.0));
             let a8 = (a.clamp(0.0, 1.0) * 255.0) as u32;
             let pm = |sh: u32| (((c >> sh) & 0xff) * a8 / 255) << sh;
@@ -2609,8 +2727,27 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let banner = if open { None } else { closed_banner() };
         let gauge = (!open && banner.is_none()).then(crate::toggles::gauge).flatten();
         let hud_only = !open && banner.is_none() && gauge.is_none();
-        let frame = if open { render(client_h) } else if let Some((t, keys)) = banner { render_prompt(client_h, &t, keys) } else { gauge.and_then(|(v, top)| render_gauge(client_h, v, top)).or_else(|| crate::hud::render(client_h)) };
+        let chat = !open && crate::chat::visible();
+        let frame = if open {
+            render(client_h).map(|(w, hh, px)| (w, hh, Arc::new(px)))
+        } else if chat {
+            crate::chat::render(client_h).map(|(w, hh, px)| (w, hh, Arc::new(px)))
+        } else if let Some((t, keys)) = banner {
+            render_prompt(client_h, &t, keys)
+        } else {
+            gauge.and_then(|(v, top)| render_gauge(client_h, v, top)).or_else(|| crate::hud::render(client_h)).map(|(w, hh, px)| (w, hh, Arc::new(px)))
+        };
         let Some((w, hh, pixels)) = frame else { return };
+        let m = (client_h as f32 / 1080.0 * 48.0) as i32;
+        let c = CORNER.load(Ordering::Relaxed) % 4;
+        let c = if chat { 2 } else if gauge.is_some() { 3 } else if hud_only { 0 } else { c };
+        let dst = POINT { x: if c & 1 == 1 { origin.x + client_w - w - m } else { origin.x + m }, y: if c & 2 == 2 { origin.y + client_h - hh - m } else { origin.y + m } };
+        let size = SIZE { cx: w, cy: hh };
+        // A layered window keeps the picture it was given: upload a new one or a new place only.
+        let mut uploaded = UPLOADED.lock().unwrap();
+        if uploaded.as_ref().is_some_and(|(p, at, sz)| Arc::ptr_eq(p, &pixels) && (at.x, at.y, sz.cx, sz.cy) == (dst.x, dst.y, size.cx, size.cy)) {
+            return;
+        }
         let screen = GetDC(std::ptr::null_mut());
         let dc = CreateCompatibleDC(screen);
         let mut bi: BITMAPINFO = std::mem::zeroed();
@@ -2624,14 +2761,10 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         if !bmp.is_null() && !bits.is_null() {
             std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u32, pixels.len());
             let old = SelectObject(dc, bmp);
-            let m = (client_h as f32 / 1080.0 * 48.0) as i32;
-            let c = CORNER.load(Ordering::Relaxed) % 4;
-            let c = if gauge.is_some() { 3 } else if hud_only { 0 } else { c };
-            let dst = POINT { x: if c & 1 == 1 { origin.x + client_w - w - m } else { origin.x + m }, y: if c & 2 == 2 { origin.y + client_h - hh - m } else { origin.y + m } };
-            let size = SIZE { cx: w, cy: hh };
             let src = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
             UpdateLayeredWindow(h, screen, &dst, &size, dc, &src, 0, &blend, ULW_ALPHA);
+            *uploaded = Some((pixels.clone(), dst, size));
             SelectObject(dc, old);
             DeleteObject(bmp);
         }
@@ -2731,7 +2864,7 @@ pub fn remote(what: &str) -> String {
             return what.into();
         }
         "prompt" => {
-            *PROMPT.lock().unwrap() = Some(("Car on its side", Some(15), 36, std::time::Instant::now()));
+            *PROMPT.lock().unwrap() = Some((tr("Car on its side"), Some(15), 36, std::time::Instant::now()));
             return "prompt shown".into();
         }
         "rows" => {
@@ -2759,6 +2892,35 @@ pub fn remote(what: &str) -> String {
     what.into()
 }
 
+/// How often the overlay window looks at the game while it has something to show, and how often
+/// while it has not: in between those slower ticks the game thread wakes it (see `wake`).
+const TICK: u32 = 50;
+const IDLE_TICK: u32 = 100;
+/// The message `wake` posts to the overlay window.
+const WM_WAKE: u32 = WM_APP + 1;
+/// Whether the overlay window is on [`TICK`]; it drops to [`IDLE_TICK`] on the first tick with nothing to show.
+static FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the overlay window has anything to show: the menu, a prompt or the speedometer.
+fn showing(open: bool) -> bool {
+    open || crate::chat::visible() || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()
+}
+
+/// Wakes the overlay window the moment there is something to show: at [`IDLE_TICK`] it would
+/// notice an opened menu or a new prompt up to that late, which is too slow for a key press.
+/// Posted once per stretch of having something to show, not on every tick.
+fn wake(open: bool) {
+    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !showing(open) {
+        ASKED.store(false, Ordering::Relaxed);
+    } else if !ASKED.swap(true, Ordering::Relaxed) {
+        let h = HWND_.load(Ordering::Relaxed);
+        if h != 0 {
+            unsafe { PostMessageW(h as HWND, WM_WAKE, 0, 0) };
+        }
+    }
+}
+
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     crate::guard("menu window", || unsafe { wndproc_inner(h, msg, wp, lp) })
 }
@@ -2766,9 +2928,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 unsafe fn wndproc_inner(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_TIMER => {
-                let open = (MENU.lock().unwrap().open || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()) && crate::game_focused();
+            WM_TIMER | WM_WAKE => {
+                let open = showing(MENU.lock().unwrap().open) && crate::game_focused();
                 if open && let Some(gw) = crate::shot::game_window() {
+                    if !FAST.swap(true, Ordering::Relaxed) {
+                        SetTimer(h, 1, TICK, None);
+                    }
                     let mut r: RECT = std::mem::zeroed();
                     GetClientRect(gw, &mut r);
                     let mut o = POINT { x: 0, y: 0 };
@@ -2777,7 +2942,13 @@ unsafe fn wndproc_inner(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     draw(h, o, r.right, r.bottom);
                     ShowWindow(h, SW_SHOWNOACTIVATE);
                 } else {
+                    // Nothing to show any more: look at the game less often until `wake` is
+                    // posted or one of those ticks finds something again.
+                    if FAST.swap(false, Ordering::Relaxed) {
+                        SetTimer(h, 1, IDLE_TICK, None);
+                    }
                     ShowWindow(h, SW_HIDE);
+                    *UPLOADED.lock().unwrap() = None;
                 }
                 0
             }
@@ -2808,7 +2979,7 @@ pub fn install() {
             UnregisterClassW(class.as_ptr(), inst);
             return log!("menu: overlay window not created");
         }
-        SetTimer(h, 1, 50, None);
+        SetTimer(h, 1, IDLE_TICK, None);
         HWND_.store(h as usize, Ordering::SeqCst);
         // unload began before the window existed. Whoever takes HWND_ back to 0 closes the
         // window: `remove` (it posts WM_CLOSE, handled by the loop below) or this thread here.
@@ -2928,7 +3099,7 @@ mod tests {
     fn sections_nest_and_keep_every_row() {
         let old = [26, 29, 51, 28, 103, 116, 132, 133, 129, 135, 136, 123, 43, 83, 84, 76, 77, 78, 138, 139, 81, 82, 50, 65, 79, 119, 120, 104, 101, 118, 102, 49, 27, 100, 110, 137, 124, 23, 24, 25, 109, 117, 52, 126, 64, 45, 46, 44, 63, 47, 66, 48, 61, 57, 58, 59, 54, 2, 10, 3, 40, 67, 68, 69, 70, 131, 4, 11, 71, 72, 22, 34, 20, 21, 32, 30, 36, 37, 38, 121, 111, 112, 107, 113, 39, 19, 33, 14, 15, 18, 16, 17, 12, 55, 56, 41, 122, 31, 115, 114, 105, 106, 134, 75, 73, 74, 0, 1, 53, 62, 128, 127, 9, 5, 6, 7, 13, 130, 35, 60];
         let all: Vec<usize> = SECTIONS.iter().flat_map(|x| x.2.iter().copied()).collect();
-        assert!([85, 86, 87, 88, 89, 92, 93, 99, TOGGLE + 40, TOGGLE + 41].iter().all(|i| all.contains(i)));
+        assert!([85, 86, 87, 88, 89, 92, 93, 99, TOGGLE + 40, TOGGLE + 41, TOGGLE + crate::toggles::HIDE_PROMPTS].iter().all(|i| all.contains(i)));
         assert!(old.iter().all(|i| all.contains(i)), "{:?}", old.iter().filter(|i| !all.contains(i)).collect::<Vec<_>>());
         assert!((0..TOP).all(|k| parent(k).is_none()));
         assert!((TOP..SECTIONS.len()).all(|k| all.iter().filter(|&&i| i == SUB + k).count() == 1 && chain(k)[0] < TOP));
@@ -2938,7 +3109,7 @@ mod tests {
         assert_eq!((SECTIONS[2].0, SECTIONS[6].0), ("Vehicles", "Police"));
         assert!([43, 105, 106, 143, 41, 55, 56, 46, 66, 83, 84, 52, 31, 12, 64].iter().all(|i| all.contains(i) || *i == 42));
         assert_eq!((step1(0, 4, true), step1(0, 4, false), step1(4, 4, true), step1(1, 4, false), step1(3, 4, false)), (1, 4, 1, 4, 2));
-        assert!(slider(29).is_none() && slider(31) == Some((None, 4)));
+        assert!(slider(29).is_none() && slider(31) == Some((None, HOURS)));
     }
 
     #[test]
@@ -2978,9 +3149,8 @@ mod tests {
         v.extend(crate::handling::names());
         v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "D-pad down"]));
         v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS).chain(&crate::bodyscale::PARTS).chain(&crate::bodyscale::WHO));
-        v.extend(TIMES.iter().map(|t| t.1).chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
+        v.extend(["game"].into_iter().chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
         v.extend(PEOPLE_GROUPS.iter().map(|g| g.1).chain(["Unnamed"]));
-        v.push("game");
         v.extend(toggles::WEATHERS.iter().map(|w| w.0).chain(toggles::VIGNETTES.iter().map(|w| w.0)).chain(toggles::FLY.iter().map(|w| w.0)).chain(esp::MODES.iter().map(|m| m.0)));
         {
             let m = MENU.lock().unwrap();
