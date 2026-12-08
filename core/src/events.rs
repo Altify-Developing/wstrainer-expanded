@@ -168,8 +168,16 @@ static PRESS_I: AtomicUsize = AtomicUsize::new(0);
 const PRESSES: [&str; 3] = ["start here", "teleport to event spot", "teleport, then start"];
 /// Spots read from eventspots.txt: (program, points). None until first read.
 static SPOT_LIST: Mutex<Option<Vec<(String, Vec<[f32; 3]>)>>> = Mutex::new(None);
-/// Next spot per press (cycles through an event's points).
-static SPOT_NEXT: AtomicUsize = AtomicUsize::new(0);
+/// (event, next spot) of the last spot press: each press on the same event goes to its next
+/// point; another event starts at its first point.
+static SPOT_NEXT: Mutex<(usize, usize)> = Mutex::new((usize::MAX, 0));
+
+fn next_spot(i: usize, n: usize) -> usize {
+    let mut s = SPOT_NEXT.lock().unwrap_or_else(|p| p.into_inner());
+    let k = if s.0 == i { s.1 % n.max(1) } else { 0 };
+    *s = (i, k + 1);
+    k
+}
 static RNG: AtomicU64 = AtomicU64::new(0);
 
 fn now() -> u64 {
@@ -233,7 +241,7 @@ pub fn to_spot(g: &Game, i: usize) -> Result<String, String> {
     if s.is_empty() {
         return Err(format!("{name}: no spot known (eventspots.txt){}", need(i).map(|n| format!("; needs: {n}")).unwrap_or_default()));
     }
-    let k = SPOT_NEXT.fetch_add(1, Ordering::Relaxed) % s.len();
+    let k = next_spot(i, s.len());
     Ok(crate::teleports::to_point(g, s[k], &format!("{name} spot {} of {}", k + 1, s.len())))
 }
 
@@ -604,6 +612,18 @@ pub fn devcmd_file(g: &Game) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spot_presses_cycle_per_event() {
+        use super::next_spot;
+        assert_eq!(next_spot(1, 3), 0);
+        assert_eq!(next_spot(1, 3), 1);
+        assert_eq!(next_spot(2, 2), 0);
+        assert_eq!(next_spot(1, 3), 0);
+        assert_eq!(next_spot(1, 3), 1);
+        assert_eq!(next_spot(1, 3), 2);
+        assert_eq!(next_spot(1, 3), 0);
+    }
+
     #[test]
     fn claim_dedupes_until_dropped() {
         let h = 0x5eed_0000_1234;
