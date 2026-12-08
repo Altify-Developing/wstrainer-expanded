@@ -474,6 +474,14 @@ mod tests {
     }
 
     #[test]
+    fn unload_releases_each_held_dict_once() {
+        let mut h = vec![(5, Owner::Last), (2, Owner::Ped(1)), (5, Owner::Ped(2))];
+        assert_eq!(take_all(&mut h), vec![2, 5]);
+        assert!(h.is_empty());
+        assert!(take_all(&mut h).is_empty());
+    }
+
+    #[test]
     fn director_actions_keep_the_stop_list() {
         assert!(replaces_last(Owner::Last));
         assert!(!replaces_last(Owner::Ped(7)));
@@ -650,6 +658,31 @@ fn hold(owner: Owner, dicts: &[u32]) {
             }
         });
     }
+}
+
+/// Every dict still held, once each, and the list emptied (unload).
+fn take_all(held: &mut Vec<(u32, Owner)>) -> Vec<u32> {
+    let mut v: Vec<u32> = std::mem::take(held).into_iter().map(|h| h.0).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// Unload (script thread still open, lib.rs ws_stop): release every anim dict we still hold. The
+/// list lives in this DLL, so after a hot reload nobody would ever REMOVE_ANIM_DICT these (stress4).
+pub fn release_all() {
+    let free = take_all(&mut HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    if free.is_empty() {
+        return;
+    }
+    let n = free.len();
+    let ok = st::call(move || {
+        for d in free {
+            native(REMOVE_ANIM_DICT, &[u64::from(d)]);
+        }
+    })
+    .is_some();
+    crate::log::line(&format!("actions: unload: {n} anim dict(s) {}", if ok { "released" } else { "NOT released, script thread did not answer" }));
 }
 
 pub const fn count(cat: usize) -> usize {

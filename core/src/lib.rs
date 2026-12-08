@@ -131,6 +131,37 @@ pub(crate) fn background(f: impl FnOnce() + Send + 'static) -> bool {
     true
 }
 
+/// Unload wait for BACKGROUND jobs (event and robbery starts).
+const BACKGROUND_WAIT: Duration = Duration::from_secs(10);
+
+/// Joins each finished handle, waiting up to `wait` (calling `tick` between checks) for the rest.
+/// Returns how many are still running; their handles are dropped (the threads are detached).
+fn join_within(v: Vec<JoinHandle<()>>, wait: Duration, tick: impl Fn()) -> usize {
+    let end = std::time::Instant::now() + wait;
+    while v.iter().any(|h| !h.is_finished()) && std::time::Instant::now() < end {
+        tick();
+    }
+    let mut left = 0;
+    for h in v {
+        if h.is_finished() {
+            let _ = h.join();
+        } else {
+            left += 1;
+        }
+    }
+    left
+}
+
+/// Keeps this DLL mapped for the rest of the process (the loader's FreeLibrary then does
+/// nothing), so a thread left running after unload executes valid code. Costs one core image
+/// per such unload; the next hot reload loads its own copy (stress4).
+fn pin_module() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW};
+    let mut h = std::ptr::null_mut();
+    let at = pin_module as *const () as *const u16;
+    unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, at, &mut h) != 0 }
+}
+
 /// True once unload has begun (ws_stop set STOP).
 pub(crate) fn stopping() -> bool {
     STOP.load(Ordering::Relaxed)
@@ -207,9 +238,17 @@ pub extern "C" fn ws_stop() {
     }
     // end the robberies and random events we started while the script thread still runs jobs
     stop_started_at_unload();
-    // they notice STOP through nap() and the closed script thread within a few seconds
-    for h in std::mem::take(&mut *BACKGROUND.lock().unwrap_or_else(|p| p.into_inner())) {
-        let _ = h.join();
+    // they notice STOP through nap() and their 1 s script-thread waits within a few seconds; one
+    // really stuck (a native that never returns) must neither hang unload nor run freed code
+    let bg = std::mem::take(&mut *BACKGROUND.lock().unwrap_or_else(|p| p.into_inner()));
+    let left = join_within(bg, BACKGROUND_WAIT, || std::thread::sleep(Duration::from_millis(10)));
+    if left != 0 {
+        let pinned = pin_module();
+        log!(
+            "unload: {left} background job(s) (event / robbery start) still running after {} s; {}",
+            BACKGROUND_WAIT.as_secs(),
+            if pinned { "worldsmith core pinned in memory (not freed) so they cannot crash the game" } else { "pinning the core FAILED" }
+        );
     }
     wallet::restore();
     handling::restore_all();
@@ -225,13 +264,12 @@ pub extern "C" fn ws_stop() {
     esp::remove();
     spawn::cancel();
     director::release_all();
+    actions::release_all();
     pedtest::shutdown();
     stress::shutdown();
     spawn::release_all();
     outfit::release_kits();
     scriptthread::remove();
-    events::shutdown();
-    robbery::shutdown();
     gamethread::remove();
     jiggle::remove();
     bodyscale::remove();
@@ -348,6 +386,32 @@ pub extern "C" fn ws_notice() -> *const u8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn background_join_is_bounded() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        let go = Arc::new(AtomicBool::new(false));
+        let g2 = go.clone();
+        let stuck = std::thread::spawn(move || {
+            while !g2.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let done = std::thread::spawn(|| {});
+        let t = Instant::now();
+        assert_eq!(super::join_within(vec![stuck, done], Duration::from_millis(100), || std::thread::sleep(Duration::from_millis(5))), 1);
+        assert!(t.elapsed() < Duration::from_secs(2));
+        go.store(true, Ordering::Relaxed);
+        assert_eq!(super::join_within(vec![std::thread::spawn(|| {})], Duration::from_secs(5), || std::thread::sleep(Duration::from_millis(1))), 0);
+    }
+
+    #[test]
+    fn pinning_this_module_works() {
+        // test binary: pins the exe image itself, harmless
+        assert!(super::pin_module());
+    }
+
     use super::retry_stop;
     use std::cell::Cell;
 
