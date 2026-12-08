@@ -231,6 +231,33 @@ fn toggle_part() -> String {
     part_label()
 }
 
+/// Reset everything (worker): put the parts taken off here back on the weapon they came from
+/// (only if it is still in the player's hand) and forget the parts state.
+pub fn reset() -> usize {
+    let (want, removed) = {
+        let mut p = P.lock().unwrap();
+        let r = (p.weapon, std::mem::take(&mut p.removed));
+        *p = Parts::default();
+        r
+    };
+    if removed.is_empty() || !parts_live() {
+        return 0;
+    }
+    let n = removed.len();
+    let back = crate::scriptthread::call(move || {
+        let w = weapon().filter(|w| w[0] == want)?;
+        let mut buf = vec![0u64; BUF];
+        buf[0] = removed.len() as u64;
+        for (c, &h) in buf[1..].iter_mut().zip(&removed) {
+            *c = u64::from(h);
+        }
+        native(ADD_WEAPON_OBJECT_COMPONENTS, &[w[0], w[1], buf.as_mut_ptr() as u64]).map(|r| r[0] & 0xff != 0)
+    })
+    .flatten();
+    crate::log!("weaponmods: reset: {n} parts taken off here, put back: {back:?}");
+    n
+}
+
 pub fn activate(_g: &Game, i: usize, fwd: bool) -> String {
     if i == PART {
         return pick_part(fwd);
