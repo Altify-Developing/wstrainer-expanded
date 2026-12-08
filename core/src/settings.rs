@@ -29,7 +29,8 @@ fn current() -> String {
         crate::lang::code(),
         crate::hotkey::KEY_FP.load(Ordering::Relaxed),
         crate::hotkey::PAD_FP.load(Ordering::Relaxed),
-    ) + &reputation()
+    ) + &format!("weather={}\n", crate::toggles::weather_key())
+        + &reputation()
         + &crate::positions::to_settings()
         + &crate::people::saved_to_settings()
         + &crate::swap::partner_to_settings()
@@ -98,6 +99,7 @@ pub fn load(g: &Game) {
     for (k, key) in ["people", "traffic"].iter().enumerate() {
         crate::toggles::set_level(k, get(key).and_then(|v| v.parse().ok()).unwrap_or(0));
     }
+    crate::toggles::weather_from_key(get("weather").unwrap_or(""));
     crate::toggles::FLY_SPEED.store(get("fly_speed").and_then(|v| v.parse::<u32>().ok()).unwrap_or(1) % crate::toggles::FLY.len() as u32, Ordering::Relaxed);
     for (p, key) in ["body_physics", "body_physics2"].into_iter().enumerate() {
         crate::jiggle::set(g, p, get(key).and_then(|v| v.parse::<usize>().ok()).filter(|&k| k < crate::jiggle::NAMES.len()).unwrap_or(2));

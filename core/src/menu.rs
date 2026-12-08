@@ -697,7 +697,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             40 => if HERE.lock().unwrap().locked { tr("Unlock car") } else { tr("Lock car") }.into(),
             41 => format!("{}: {}", tr(ROOT[41]), tr(crate::toggles::WEATHERS[crate::toggles::WEATHER.load(Ordering::Relaxed) as usize % crate::toggles::WEATHERS.len()].0)),
             43 => crate::toggles::fly_label(),
-            31 => format!("{}: {}", tr(ROOT[31]), tr(TIMES.get(TIME.load(Ordering::Relaxed).wrapping_sub(1)).map_or("game", |t| t.1))),
+            31 => format!("{}: {}", tr(ROOT[31]), time_label()),
             12 => format!("{}: {}", tr(ROOT[12]), tr(DIRTS.get(DIRT.load(Ordering::Relaxed).wrapping_sub(1)).map_or("game", |d| d.0))),
             90 => tr("Put your clothes back on").into(),
             8 => crate::larp::mnk_label(),
@@ -1119,15 +1119,27 @@ fn step1(v: usize, n: usize, fwd: bool) -> usize {
     if fwd { v % n + 1 } else if v <= 1 { n } else { v - 1 }
 }
 
-const TIMES: [(i32, &str); 4] = [(7, "morning"), (12, "noon"), (19, "evening"), (0, "midnight")];
+// Time of day, hour by hour: TIME 0 = not set yet (the game's), k = hour k - 1.
+const HOURS: usize = 24;
 static TIME: AtomicUsize = AtomicUsize::new(0);
 
+fn time_label() -> String {
+    match TIME.load(Ordering::Relaxed) {
+        0 => tr("game").to_string(),
+        k => format!("{:02}:00", k - 1),
+    }
+}
+
 fn time_of_day(g: &Game, fwd: bool) -> String {
-    let k = step1(TIME.load(Ordering::Relaxed), TIMES.len(), fwd);
+    let k = match TIME.load(Ordering::Relaxed) {
+        // The first press starts from noon (forward) or midnight (back).
+        0 => if fwd { 13 } else { 1 },
+        v => step1(v, HOURS, fwd),
+    };
     TIME.store(k, Ordering::Relaxed);
-    let (h, name) = TIMES[k - 1];
+    let h = (k - 1) as i32;
     crate::player::set_time(g, h);
-    format!("time: {name} ({h}:00)")
+    format!("time: {h:02}:00")
 }
 
 const DIRTS: [(&str, [f32; 3]); 6] = [("red", [0.8, 0.02, 0.02]), ("blue", [0.02, 0.1, 0.8]), ("green", [0.05, 0.6, 0.08]), ("gold", [0.8, 0.55, 0.1]), ("white", [0.9, 0.9, 0.9]), ("black", [0.02, 0.02, 0.02])];
@@ -1179,7 +1191,7 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         98 => Some((Some(crate::lang::slider().0), crate::lang::slider().1)),
         99 => at(crate::hotkey::pad_choice(), crate::hotkey::PAD_CHOICES.len()),
         52 => at(HERE.lock().unwrap().crime, 7),
-        31 => at1(TIME.load(Ordering::Relaxed), TIMES.len()),
+        31 => at1(TIME.load(Ordering::Relaxed), HOURS),
         12 => at1(DIRT.load(Ordering::Relaxed), DIRTS.len()),
         64 => at1(QUICK.load(Ordering::Relaxed), QUICK_PICKS.len()),
         _ => None,
@@ -1833,7 +1845,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             38 => "Fills the tank",
             39 => "Every dirt layer maxed: dirt, mud, inside, wet",
             40 => "Locks or unlocks the car you are in or next to",
-            41 => "Left / Right: weather; Game hands it back",
+            41 => "Left / Right: weather, held and saved, snow included; Game hands it back",
             42 => "Where the menu sits on screen: Left / Right",
             80 => "Every toggle off, picks to defaults, Natural reputation, guards gone; saved positions and cars stay",
             43 => "Noclip and fly speed: Left / Right",
@@ -1871,7 +1883,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             79 => "Lucia's Criminal Profile (whoever you play): pick one, held until Natural",
             51 => "Puts a vest on if you have none and fills it",
             52 => "How the law knows you (suspect stars): Left / Right",
-            31 => "Morning, noon, evening, midnight: Left / Right",
+            31 => "Hour of the day, 00:00 to 23:00: Left / Right",
             29 => "Full health",
             13 => "Tops your wallet up to $20,000, or adds $1,000,000 with No wallet limit on",
             35 => "Tops the bank account up to the game's $400,000 limit",
@@ -2935,7 +2947,7 @@ mod tests {
         assert_eq!((SECTIONS[2].0, SECTIONS[6].0), ("Vehicles", "Police"));
         assert!([43, 105, 106, 143, 41, 55, 56, 46, 66, 83, 84, 52, 31, 12, 64].iter().all(|i| all.contains(i) || *i == 42));
         assert_eq!((step1(0, 4, true), step1(0, 4, false), step1(4, 4, true), step1(1, 4, false), step1(3, 4, false)), (1, 4, 1, 4, 2));
-        assert!(slider(29).is_none() && slider(31) == Some((None, 4)));
+        assert!(slider(29).is_none() && slider(31) == Some((None, HOURS)));
     }
 
     #[test]
@@ -2975,7 +2987,7 @@ mod tests {
         v.extend(crate::handling::names());
         v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "D-pad down"]));
         v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS).chain(&crate::bodyscale::PARTS).chain(&crate::bodyscale::WHO));
-        v.extend(TIMES.iter().map(|t| t.1).chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
+        v.extend(["game"].into_iter().chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
         v.extend(toggles::WEATHERS.iter().map(|w| w.0).chain(toggles::VIGNETTES.iter().map(|w| w.0)).chain(toggles::FLY.iter().map(|w| w.0)).chain(esp::MODES.iter().map(|m| m.0)));
         {
             let m = MENU.lock().unwrap();
