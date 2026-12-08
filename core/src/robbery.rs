@@ -752,6 +752,21 @@ mod tests {
         assert_eq!(cooldown_left(3, now()), 0);
     }
 
+    /// Every robbery and event row's help, and the slider values shown, has a translation in every locale.
+    #[test]
+    fn robbery_and_event_rows_are_translated() {
+        use super::*;
+        let mut keys: Vec<&str> = IDS.iter().map(|&t| crate::lang::english(|| help(t))).collect();
+        keys.extend(MODES.iter().filter(|m| **m != "off"));
+        keys.extend(["next free-roam in turn", "random free-roam", "Stop event", "start here", "teleport to event spot", "teleport, then start"]);
+        keys.extend(crate::events::IDS.iter().map(|&t| crate::lang::english(|| crate::events::help(t))));
+        for l in crate::lang::LANGS {
+            for k in &keys {
+                assert!(l.strings.iter().any(|e| e.0 == *k), "{}: no translation for {k:?}", l.code);
+            }
+        }
+    }
+
     #[test]
     fn hour_mode_reads_the_clock_at_most_every_few_seconds() {
         use super::*;
