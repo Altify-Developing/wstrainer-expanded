@@ -355,6 +355,10 @@ fn body_clothing(g: &Game, e: u64, ped: [u64; 2]) -> Vec<(u32, u32)> {
     let left: Vec<u32> = worn(g, e, true).into_iter().filter(|x| x.2 != 0).map(|x| x.0).collect();
     let (_, info) = parts(g, e);
     let skin = tone(g, e);
+    // The variant the upper body mesh wears is the ped's own skin look (mud, dirt, tan): a lower kit in
+    // that same variant is skin, not a pattern, and resetting it to base drew a clean lower body under
+    // a muddy upper one (mudpark). Only variants the upper body does not share are reset (fishnet).
+    let skin_vars: Vec<u32> = info.iter().filter(|p| p.2 == BODY_UPPERS).map(|p| p.1).collect();
     let ours: Vec<u32> = ADDED.lock().unwrap().iter().filter(|x| x.0 == ped).map(|x| x.1).chain(DETAIL.iter().map(|d| d.0)).chain([LUCIA_LOWER.0]).collect();
     let cands: Vec<(u32, u32, u32, u32)> = info.into_iter().filter(|p| p.2 != BODY_UPPERS && left.contains(&p.0) && !ours.contains(&p.0)).collect();
     crate::log!("outfit: body-tagged kits with an item (kit/var/slot/tone), ped tone {skin:08x}: {cands:08x?}");
@@ -368,7 +372,7 @@ fn body_clothing(g: &Game, e: u64, ped: [u64; 2]) -> Vec<(u32, u32)> {
         crate::log!("outfit: took off clothing tagged as body: {off:08x?}");
     }
     let mut changed = off;
-    for p in tinted.into_iter().filter(|p| p.1 != BASE) {
+    for p in tinted.into_iter().filter(|p| needs_base(p.1, &skin_vars)) {
         let ok = dress(g, ped, &[(p.0, BASE)]) == 1;
         crate::log!("outfit: body kit {:08x} variant {:08x} -> base {BASE:08x}: {ok}", p.0, p.1);
         if ok {
@@ -376,6 +380,12 @@ fn body_clothing(g: &Game, e: u64, ped: [u64; 2]) -> Vec<(u32, u32)> {
         }
     }
     changed
+}
+
+/// A skin-toned body kit goes back to the base variant unless it already is there, or the upper body
+/// wears the same variant (then it is the ped's own skin texture).
+fn needs_base(var: u32, skin_vars: &[u32]) -> bool {
+    var != BASE && !skin_vars.contains(&var)
 }
 
 /// A body-tagged kit is clothing when it has no skin tone tag, or one other than the ped's.
@@ -662,7 +672,7 @@ fn add_detail(g: &Game, e: u64, ped: [u64; 2]) {
         return;
     }
     let (mesh, worn) = parts(g, e);
-    crate::log!("outfit: detail for {:016x}: upper mesh {mesh:016x}, slots {:08x?}", model_of(e), worn.iter().map(|x| x.2).collect::<Vec<_>>());
+    crate::log!("outfit: detail for {:016x}: upper mesh {mesh:016x}, (kit/var/slot/tone) {:08x?}", model_of(e), worn);
     let has = |s: u32| worn.iter().any(|x| x.2 == s);
     if mesh == FEMALE_UPPER && hold_kits(g, DETAIL_MODEL) {
         for (kit, slot) in DETAIL {
@@ -671,20 +681,34 @@ fn add_detail(g: &Game, e: u64, ped: [u64; 2]) {
             }
         }
     }
-    if mesh == FEMALE_UPPER && lower_add() && !has(LUCIA_LOWER.1) {
+    // The lower layer must carry the ped's own skin tone: Lucia's kit is tone 9311440f, so on any
+    // other tone it painted her lighter skin over the hips and butt (trailerpark: butt and lower torso
+    // paler than the back and arms). Lucia's kit is used only when the tones match (or the ped's tone
+    // is unknown); otherwise the tone-matched donor search (LOWER) supplies the piece.
+    let skin = tone(g, e);
+    let lucia = lower_add() && mesh == FEMALE_UPPER && lucia_fits(skin);
+    if lucia && !has(LUCIA_LOWER.1) {
         add_lower(g, ped);
     }
-    if LOWER_ON.load(std::sync::atomic::Ordering::Relaxed)
+    if !lucia
+        && (LOWER_ON.load(std::sync::atomic::Ordering::Relaxed) || lower_add())
         && let Some(&(_, slot, donors)) = LOWER.iter().find(|x| x.0 == mesh)
         && !has(slot)
     {
+        crate::log!("outfit: ped tone {skin:08x} is not Lucia's {LUCIA_TONE:08x}: lower detail from a tone-matched donor");
         queue_lower(g, ped, slot, donors);
     }
+}
+
+/// Lucia's lower kit may go on a ped whose skin tone is hers, or unknown (0).
+fn lucia_fits(ped_tone: u32) -> bool {
+    ped_tone == 0 || ped_tone == LUCIA_TONE
 }
 
 /// Lucia's own lower-body detail (pubic hair): kit and slot, as her bare body wears it natively
 /// (kit 5ba5864b / var 44e21c90, slot c8bc4e01, skin tone 9311440f, tagged as a body part).
 const LUCIA_LOWER: (u32, u32) = (0x5ba5_864b, 0xc8bc_4e01);
+const LUCIA_TONE: u32 = 0x9311_440f;
 const LUCIA_KEY: u64 = 0x6B13_B6B4_3F95_9856;
 
 pub fn lower_add() -> bool {
@@ -906,6 +930,12 @@ mod tests {
         assert!(super::is_cloth(0xbcd9_9747, 0x9311_440f));
         assert!(!super::is_cloth(0x9311_440f, 0x9311_440f));
         assert!(!super::is_cloth(0x9311_440f, 0));
+        assert!(super::lucia_fits(0x9311_440f));
+        assert!(super::lucia_fits(0));
+        assert!(super::needs_base(0x1234_5678, &[super::BASE]));
+        assert!(!super::needs_base(0x1234_5678, &[0x1234_5678]));
+        assert!(!super::needs_base(super::BASE, &[]));
+        assert!(!super::lucia_fits(0xbcd9_9747));
     }
 
     #[test]
