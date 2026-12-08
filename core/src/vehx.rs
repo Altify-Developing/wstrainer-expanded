@@ -387,17 +387,34 @@ fn from_line(l: &str) -> Option<(usize, Preset)> {
     ))
 }
 
+/// The file as text: a missing file is empty; bytes that are not UTF-8 (a name edited in another
+/// code page) are replaced instead of making the whole file unreadable.
+fn read_text(path: &std::path::Path) -> std::io::Result<String> {
+    match std::fs::read(path) {
+        Ok(b) => Ok(String::from_utf8_lossy(&b).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
 fn read_slot(k: usize) -> Option<Preset> {
-    let text = std::fs::read_to_string(crate::log::beside(FILE)?).ok()?;
+    let text = read_text(&crate::log::beside(FILE)?).ok()?;
     text.lines().filter_map(from_line).find(|(s, _)| *s == k).map(|x| x.1)
+}
+
+/// The file's text with slot k replaced by p; the other slots are kept.
+fn with_slot(text: &str, k: usize, p: &Preset) -> String {
+    let mut lines: Vec<String> = text.lines().filter(|l| from_line(l).is_some_and(|(s, _)| s != k)).map(str::to_string).collect();
+    lines.push(to_line(k, p));
+    lines.sort();
+    lines.join("\n") + "\n"
 }
 
 fn write_slot(k: usize, p: &Preset) -> bool {
     let Some(path) = crate::log::beside(FILE) else { return false };
-    let mut lines: Vec<String> = std::fs::read_to_string(&path).unwrap_or_default().lines().filter(|l| from_line(l).is_some_and(|(s, _)| s != k)).map(str::to_string).collect();
-    lines.push(to_line(k, p));
-    lines.sort();
-    std::fs::write(path, lines.join("\n") + "\n").is_ok()
+    // a file that is there but cannot be read is not overwritten (that would lose the other slots)
+    let Ok(text) = read_text(&path) else { return false };
+    std::fs::write(path, with_slot(&text, k, p)).is_ok()
 }
 
 fn save(g: &Game, k: usize) -> String {
@@ -457,6 +474,18 @@ mod tests {
         let empty = Preset { items: vec![], name: String::new(), ..p };
         assert_eq!(from_line(&to_line(0, &empty)).unwrap().1.items, Vec::<u32>::new());
         assert!(from_line("junk").is_none());
+    }
+
+    #[test]
+    fn saving_a_slot_keeps_the_others() {
+        let p = |name: &str| Preset { model: 1, paint: 2, finish: 3, name: name.into(), items: vec![4] };
+        let text = format!("{}\n{}\n", to_line(0, &p("a")), to_line(2, &p("c")));
+        let got: Vec<(usize, String)> = with_slot(&text, 2, &p("new")).lines().filter_map(from_line).map(|(k, q)| (k, q.name)).collect();
+        assert_eq!(got, [(0, "a".to_string()), (2, "new".to_string())]);
+        // a name that is not UTF-8, read lossily, keeps its slot
+        let bytes = [to_line(1, &p("x")).as_bytes(), b"\n0 0 0 0 caf\xe9\n"].concat();
+        let lossy = String::from_utf8_lossy(&bytes).into_owned();
+        assert_eq!(with_slot(&lossy, 3, &p("d")).lines().filter_map(from_line).map(|x| x.0).collect::<Vec<_>>(), [0, 1, 3]);
     }
 
     #[test]
