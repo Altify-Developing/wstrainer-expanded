@@ -1440,9 +1440,9 @@ static NATURAL: [[AtomicU32; 3]; 2] = [const { [const { AtomicU32::new(0x3f80_00
 const NATURAL_EXP: f32 = 2.8;
 
 /// Outer hip helpers (78 / 84) measured for the butt, and the slim-body value they read as 1x
-/// (the twerk tourist 1.16, the heavy glam tourist 1.33).
+/// (Lucia 1.02, Mandy 1.19, the twerk tourist 1.23, the heavy glam tourist 1.34).
 const BUTT_GAUGE: [u32; 2] = [0xDC0A_C9BD, 0xFDC3_79BB];
-const BUTT_REF: f32 = 1.16;
+const BUTT_REF: f32 = 1.10;
 const BUTT_EXP: f32 = 2.5;
 
 fn natural_share(who: usize, part: usize) -> f32 {
