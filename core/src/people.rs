@@ -336,6 +336,26 @@ fn create(g: &Game, model: u64, at: [f32; 3], heading: f32, setup: fn([u64; 2], 
     Some((ped, thread))
 }
 
+/// Street racers: a driver for a racer car at `at` (a local's model, else the chosen person),
+/// set to ignore events and keep its task. The ped and the script thread that owns it.
+pub(crate) fn spawn_driver(g: &Game, at: [f32; 3], heading: f32) -> Option<([u64; 2], u64)> {
+    let me = crate::game::player_ped(g).ok()?;
+    let p = crate::game::world_position(me)?;
+    let model = nearby_model(g, me, p).unwrap_or_else(|| chosen().0);
+    create(g, model, at, heading, racer_driver)
+}
+
+fn racer_driver(ped: [u64; 2], _: [u64; 2]) {
+    native(SET_ENTITY_AS_MISSION_ENTITY, &[ped[0], ped[1], 1, 1]);
+    native(SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &[ped[0], ped[1], 1]);
+    native(SET_PED_KEEP_TASK, &[ped[0], ped[1], 1]);
+}
+
+/// Runs `f` on the thread that owns the people this mod creates (thread 0: any owner).
+pub(crate) fn on_ped_thread<R: Send + 'static>(thread: u64, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    crate::scriptthread::call_in(thread, has_ped_task, std::time::Duration::from_secs(5), f).map(|r| r.0)
+}
+
 pub fn spawn(g: &Game) -> String {
     let Ok(me) = crate::game::player_ped(g) else { return tr("no player").into() };
     let Some(p) = crate::game::world_position(me) else { return tr("no player").into() };

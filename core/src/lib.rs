@@ -91,6 +91,7 @@ mod posetune;
 mod trainerx;
 mod trainerfx;
 mod tpx;
+mod racers;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -312,6 +313,7 @@ fn run() {
             larp::context_tick(&g);
             director::tick(&g);
             robbery::tick(&g);
+            racers::tick(&g);
             nosave::tick();
             events::tick(&g);
             spawn::trim_tick();

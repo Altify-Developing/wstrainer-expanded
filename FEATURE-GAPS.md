@@ -205,3 +205,18 @@ Test in game:
 4. Holster and draw again, then swap weapons and back: note whether attachments stay.
 5. Try a rifle and a shotgun; try `weapon attach <hash>` with a hash of another weapon's list (should not take or should be harmless).
 6. If no rows ever appear, the item hash guess is wrong: log line from `weapon attach list` shows the weapon item hash used (object item hash first, then GET_CURRENT_PED_WEAPON).
+
+## Added 2026-12-08: street racers (racers.rs; experimental, not tested in game)
+
+World > Spawn street racers, Racer mode (cruise ahead / race me / chase me), Racer count (1-4), Racer distance (100-800 m, default 300), Remove street racers. devcmd `racers <n> [cruise|race|chase] [dist]` and `racers clear`; chat `/racers` and `/streetrace`.
+Cars are random Sports or Super models from the vehicle list, placed on the road node nearest the point ahead (GET_CLOSEST_VEHICLE_NODE_WITH_HEADING; if it fails or answers more than 150 m off, the heading offset snapped to the ground). Drivers are a nearby local's model with driver ability and aggressiveness 1.0. Racers are deleted past 1.5 km or after 5 minutes.
+No Freeway or Highway landmark was added: F:\gta6-work\map\locations.json has no freeway or highway coordinates.
+
+Test steps:
+1. On a straight city road, World > Spawn street racers with the defaults (2, cruise ahead, 300 m). Look ahead: two fast cars should appear on the road, facing your way, and drive off fast. Check the log for `racers: road node ... rejected` (the node command's output layout guess was wrong) and `tasked true`.
+2. If cars appear off-road or inside buildings, the node lookup failed and the ground fallback was used: note the log lines.
+3. `/racers 4 race 500` with a waypoint set: four cars should head to the waypoint at top speed. Without a waypoint they go 2 km ahead.
+4. `/streetrace 1 chase 100`: one car should come after you and follow; drive away and check it keeps up.
+5. Drive more than 1.5 km away (or wait 5 minutes): the racers and their cars should vanish (log `racers: N despawned`).
+6. Remove street racers / `/racers clear` deletes them at once. Unload worldsmith with racers alive: no crash.
+7. If drivers stand next to their cars instead of driving, SET_PED_INTO_VEHICLE did not take: note the log.

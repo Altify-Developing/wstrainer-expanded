@@ -49,11 +49,11 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 78] = [
+const COMMANDS: [&str; 80] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
     // dev verbs (bodyscale::run_line, director, moves, ...)
-    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate",
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace",
 ];
 
 const HELP: [&str; 9] = [
@@ -63,7 +63,7 @@ const HELP: [&str; 9] = [
     "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
     "/size <part> <k>, /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
     "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
-    "/flip auto, /loadout save|load <n>, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /gears [list|set <i> <r>|preset close|long|stock], /plate [text]",
+    "/flip auto, /loadout save|load <n>, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
     "/sky, /skyv (300 m up; in vehicle), /tpv [x y z] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /map (Altify M.A.P)",
     "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
 ];
@@ -508,6 +508,7 @@ pub(crate) fn dev(g: &Game, line: &str) -> String {
         Some("tp") => crate::teleports::to_coords(g, line),
         Some("event") => crate::events::run_line(g, line),
         Some("rob") => crate::robbery::run_line(g, line),
+        Some("racers") => crate::racers::run_line(g, line),
         Some("combat") => crate::combat::run_line(line),
         _ => crate::bodyscale::run_line(g, line),
     }
@@ -632,6 +633,7 @@ fn run(g: &Game, line: &str) -> String {
             _ => "usage: /snow off|light|medium|heavy (0-3)".into(),
         },
         ("lightning", _) => crate::trainerx::lightning(),
+        ("racers" | "streetrace", _) => crate::racers::run_line(g, &format!("racers {rest}")),
         ("windows", _) => crate::trainerx::toggle_windows(),
         ("hop", _) => crate::trainerx::car_hop(),
         ("attach", [] | ["list"]) => crate::weaponmods::devcmd(&["attach", "list"]),

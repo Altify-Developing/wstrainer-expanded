@@ -1587,6 +1587,20 @@ pub fn delete_spawned_vehicles(g: &Game) -> usize {
     n
 }
 
+/// Deletes these vehicles (live ones only, nobody's player car).
+pub fn delete_vehicles(g: &Game, cars: &[u64]) -> usize {
+    let ours: Vec<u64> = cars.iter().copied().filter(|&v| is_live_vehicle(g, v)).collect();
+    let n = ours.len();
+    let g = *g;
+    crate::gamethread::call(move || unsafe {
+        let del: unsafe extern "system" fn(u64, u32) = std::mem::transmute(g.base + 0x009e_a7e0);
+        for v in ours {
+            del(v, 0);
+        }
+    });
+    n
+}
+
 pub fn seat_driver(g: &Game, ped: u64, veh: u64) -> bool {
     let base = g.base;
     let by_cmd = crate::scriptthread::call(move || {

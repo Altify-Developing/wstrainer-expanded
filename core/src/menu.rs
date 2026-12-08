@@ -269,7 +269,7 @@ const SECTIONS: [(&str, &str, &[usize]); 51] = [
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD]),
     ("Character & body", "Switch character, play as someone else, phone off, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, crate::phone::PHONE_OFF, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards (formation, weapons), nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, crate::guardx::IDS[0], crate::guardx::IDS[1], crate::guardx::IDS[2], crate::guardx::IDS[3], crate::guardx::IDS[4], crate::guardx::IDS[5], 48, 61, 54]),
-    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, crate::worldx::TIME_LOCK, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT, crate::trainerx::TIME_SCALE, crate::trainerx::SNOW, crate::trainerx::LIGHTNING, crate::trainerfx::TIMECYCLE, crate::trainerfx::POSTFX, crate::trainerfx::WAVE]),
+    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, crate::worldx::TIME_LOCK, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT, crate::trainerx::TIME_SCALE, crate::trainerx::SNOW, crate::trainerx::LIGHTNING, crate::trainerfx::TIMECYCLE, crate::trainerfx::POSTFX, crate::trainerfx::WAVE, crate::racers::IDS[0], crate::racers::IDS[1], crate::racers::IDS[2], crate::racers::IDS[3], crate::racers::IDS[4]]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
     ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, crate::teleports::TYPE, crate::trainerx::INTO_NEAREST, crate::tpx::SKY, crate::tpx::SKY_CAR, crate::tpx::WAYPOINT_CAR, crate::tpx::NEAREST, crate::tpx::MAP, crate::tpx::MAP_KEY]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
@@ -583,6 +583,15 @@ pub(crate) fn find_vehicle(query: &str) -> Option<(String, u64, f32)> {
     Some((e.name.clone(), e.hash, e.size))
 }
 
+/// Street racers: (name, hash) of every Sports and Super car in the vehicle catalog.
+pub(crate) fn sports_cars() -> Vec<(String, u64)> {
+    let mut m = MENU.lock().unwrap();
+    if m.cats[2].is_empty() {
+        load_all(&mut m);
+    }
+    m.cats[2].iter().filter(|e| matches!(e.path.first().map(String::as_str), Some("Sports" | "Super"))).map(|e| (e.name.clone(), e.hash)).collect()
+}
+
 /// Chat aliases: the id of a ROOT row by its English label.
 pub(crate) fn root_id(label: &str) -> Option<usize> {
     ROOT.iter().position(|r| *r == label)
@@ -734,6 +743,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             t @ crate::moves::BASE..crate::moves::END => crate::moves::label(t),
             t @ crate::height::BASE..crate::height::END => crate::height::label(t),
             t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::label(t),
+            t @ crate::racers::BASE..crate::racers::END => crate::racers::label(t),
             t @ crate::storyx::BASE..crate::storyx::END => crate::storyx::label(t),
             t @ crate::combat::BASE..crate::combat::END => crate::combat::label(t),
             t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_label(t),
@@ -890,6 +900,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         t @ crate::moves::BASE..crate::moves::END => crate::moves::activate(g, t),
         t @ crate::height::BASE..crate::height::END => crate::height::step(g, t, true),
         t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::activate(g, t),
+        t @ crate::racers::BASE..crate::racers::END => crate::racers::activate(g, t),
         t @ crate::storyx::BASE..crate::storyx::END => crate::storyx::activate(g, t),
         t @ crate::combat::BASE..crate::combat::END => crate::combat::activate(g, t),
         t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_activate(g, t),
@@ -1231,6 +1242,7 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         t @ crate::combat::BASE..crate::combat::END => crate::combat::slider(t),
         t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_slider(t),
         t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::slider(t),
+        t @ crate::racers::BASE..crate::racers::END => crate::racers::slider(t),
         t @ crate::events::BASE..crate::events::END => crate::events::slider(t),
         41 => at(toggles::WEATHER.load(Ordering::Relaxed) as usize, toggles::WEATHERS.len()),
         55 => at(esp::MODE.load(Ordering::Relaxed), esp::MODES.len()),
@@ -1264,6 +1276,7 @@ fn slide_back(g: &Game, i: usize) -> String {
         t @ crate::combat::BASE..crate::combat::END => crate::combat::step(t, false),
         t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_slide_back(g, t),
         t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::step(t, false),
+        t @ crate::racers::BASE..crate::racers::END => crate::racers::step(t, false),
         t @ crate::events::BASE..crate::events::END => crate::events::step(t, false),
         t if t == crate::bodyscale::CLIP[2] => crate::outfit::restore_all(g),
         t if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_step(t, false),
@@ -1863,6 +1876,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             t @ crate::moves::BASE..crate::moves::END => crate::moves::help(t),
             t @ crate::height::BASE..crate::height::END => crate::height::help(t),
             t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::help(t),
+            t @ crate::racers::BASE..crate::racers::END => crate::racers::help(t),
             t @ crate::storyx::BASE..crate::storyx::END => crate::storyx::help(t),
             t @ crate::combat::BASE..crate::combat::END => crate::combat::help(t),
             t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_help(t),
