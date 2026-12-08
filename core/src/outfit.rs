@@ -216,8 +216,13 @@ pub fn undress(g: &Game, e: u64, ped: [u64; 2]) -> usize {
         native(REMOVE_OUTFIT_KIT_FROM_PED, &[ped[0], ped[1], u64::from(k)]);
     }));
     OFF.lock().unwrap().extend(worn.iter().rev().map(|&(kit, var)| (ped, kit, var)));
+    // Some NPCs (XXL swim thong, beachsexy sarong, bartender fishnet legs) wear their lower piece as a
+    // kit tagged as a body part, which garments() skips: same second pass strip_me() does for leads.
+    crate::nap(std::time::Duration::from_millis(300));
+    let extra = body_clothing(g, e, ped);
+    OFF.lock().unwrap().extend(extra.iter().map(|&(kit, var)| (ped, kit, var)));
     add_detail(g, e, ped);
-    worn.len()
+    worn.len() + extra.len()
 }
 
 pub fn dress_back(g: &Game, ped: [u64; 2]) -> usize {
@@ -305,28 +310,53 @@ fn strip_me(g: &Game, e: u64, ped: [u64; 2]) -> Vec<(u32, u32)> {
             break;
         }
     }
-    let left: Vec<(u32, u32, u32)> = worn(g, e, true).into_iter().filter(|x| x.2 != 0).collect();
     let left_g = garments(g, e);
     if !left_g.is_empty() {
         crate::log!("outfit: garments still on you after two passes: {left_g:08x?}");
     }
-    crate::log!("outfit: kits with an item left on you (body parts): {left:08x?}");
-    // Leads (Lucia) wear some clothing (her shorts) as item kits tagged as body parts. Real body
-    // parts take the skin tone; anything left with an item but no tone tag is clothing: take it off too.
-    let (_, info) = parts(g, e);
-    crate::log!("outfit: slot/tone of what is left: {:08x?}", info.iter().filter(|p| left.iter().any(|l| l.0 == p.0)).collect::<Vec<_>>());
-    let extra: Vec<(u32, u32)> = info.iter().filter(|p| p.3 == 0 && p.2 != BODY_UPPERS && left.iter().any(|l| l.0 == p.0)).map(|p| (p.0, p.1)).collect();
-    if !extra.is_empty() {
-        let kits: Vec<u32> = extra.iter().map(|x| x.0).collect();
-        crate::scriptthread::call(move || kits.iter().for_each(|&k| {
-            native(REMOVE_OUTFIT_KIT_FROM_PED, &[ped[0], ped[1], u64::from(k)]);
-        }));
-        crate::log!("outfit: also took off lead clothing tagged as body: {extra:08x?}");
-        off.extend(extra.into_iter().filter(|w| !off.contains(w)).collect::<Vec<_>>());
-    }
+    let extra = body_clothing(g, e, ped);
+    off.extend(extra.into_iter().filter(|w| !off.contains(w)).collect::<Vec<_>>());
     // Same finish as undress() on NPCs: an NPC body (played via swap) needs the chest detail / lower layers added.
     add_detail(g, e, ped);
     off
+}
+
+/// Clothing worn as kits tagged as body parts, which garments() leaves on. Real body parts carry the
+/// ped's skin tone tag; a kit with an item and no tone tag, or another tone, is clothing (Lucia's
+/// shorts, the XXL swim thong, the beachsexy sarong): taken off. A skin-toned body kit with an item
+/// in a texture variant other than the base one (bartender fishnet legs) is put back in the base
+/// variant. The upper body mesh and the skin detail kits this file adds are left alone. Returns the
+/// (kit, original variant) pairs changed, so dressing back re-applies them as they were.
+fn body_clothing(g: &Game, e: u64, ped: [u64; 2]) -> Vec<(u32, u32)> {
+    let left: Vec<u32> = worn(g, e, true).into_iter().filter(|x| x.2 != 0).map(|x| x.0).collect();
+    let (_, info) = parts(g, e);
+    let skin = tone(g, e);
+    let ours: Vec<u32> = ADDED.lock().unwrap().iter().filter(|x| x.0 == ped).map(|x| x.1).chain(DETAIL.iter().map(|d| d.0)).chain([LUCIA_LOWER.0]).collect();
+    let cands: Vec<(u32, u32, u32, u32)> = info.into_iter().filter(|p| p.2 != BODY_UPPERS && left.contains(&p.0) && !ours.contains(&p.0)).collect();
+    crate::log!("outfit: body-tagged kits with an item (kit/var/slot/tone), ped tone {skin:08x}: {cands:08x?}");
+    let (off, tinted): (Vec<_>, Vec<_>) = cands.into_iter().partition(|p| is_cloth(p.3, skin));
+    let off: Vec<(u32, u32)> = off.into_iter().map(|p| (p.0, p.1)).collect();
+    if !off.is_empty() {
+        let kits: Vec<u32> = off.iter().map(|x| x.0).collect();
+        crate::scriptthread::call(move || kits.iter().for_each(|&k| {
+            native(REMOVE_OUTFIT_KIT_FROM_PED, &[ped[0], ped[1], u64::from(k)]);
+        }));
+        crate::log!("outfit: took off clothing tagged as body: {off:08x?}");
+    }
+    let mut changed = off;
+    for p in tinted.into_iter().filter(|p| p.1 != BASE) {
+        let ok = dress(g, ped, &[(p.0, BASE)]) == 1;
+        crate::log!("outfit: body kit {:08x} variant {:08x} -> base {BASE:08x}: {ok}", p.0, p.1);
+        if ok {
+            changed.push((p.0, p.1));
+        }
+    }
+    changed
+}
+
+/// A body-tagged kit is clothing when it has no skin tone tag, or one other than the ped's.
+fn is_cloth(kit_tone: u32, ped_tone: u32) -> bool {
+    kit_tone == 0 || ped_tone != 0 && kit_tone != ped_tone
 }
 
 pub fn undress_again(g: &Game) {
@@ -836,5 +866,16 @@ fn remove_detail(ped: [u64; 2]) {
     }
     if ADDED.lock().unwrap().is_empty() {
         release_kits();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cloth_rule() {
+        assert!(super::is_cloth(0, 0x9311_440f));
+        assert!(super::is_cloth(0xbcd9_9747, 0x9311_440f));
+        assert!(!super::is_cloth(0x9311_440f, 0x9311_440f));
+        assert!(!super::is_cloth(0x9311_440f, 0));
     }
 }
