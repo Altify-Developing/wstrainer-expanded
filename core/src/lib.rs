@@ -75,6 +75,7 @@ mod vehlooks;
 mod weaponmods;
 mod cheats;
 mod playerx;
+mod vehtune;
 mod vehx;
 mod guardx;
 mod phone;
