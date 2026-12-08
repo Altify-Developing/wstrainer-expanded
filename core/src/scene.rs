@@ -322,6 +322,8 @@ impl Cast {
 pub static CAST: Mutex<Cast> = Mutex::new(Cast::You);
 /// Scenes we started (engine ids) and the people in them.
 static LIVE: Mutex<Vec<(u64, Vec<[u64; 2]>)>> = Mutex::new(Vec::new());
+/// At this many remembered scenes, a new play first drops the finished ones.
+const LIVE_PRUNE_AT: usize = 16;
 
 fn ok(base: u64) -> bool {
     [&LOAD, &IS_LOADING, &IS_LOADED, &START, &ABORT, &IS_FINISHED, &SET_ORIGIN, &SET_ENTITY, &SET_BOOL, &SET_STRING]
@@ -616,6 +618,11 @@ pub fn play_flags(g: &Game, i: usize, cast: Cast, over: Option<u64>) -> String {
             method(&START, id, &[]);
         }
     });
+    // only running() drops finished scenes: past a few, drop them here so plays in a long
+    // session do not pile up ids (and their people) that stop() would then abort for nothing
+    if LIVE.lock().unwrap().len() >= LIVE_PRUNE_AT {
+        running();
+    }
     LIVE.lock().unwrap().extend(ids);
     let who = format!("{n} people, {from_spawned} spawned");
     let tag = if over.is_some() { format!(" (flags {flags:#x})") } else { String::new() };
