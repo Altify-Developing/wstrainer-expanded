@@ -1092,7 +1092,7 @@ fn before(ctx: u64, args: [u64; 3]) {
     TARGET_HITS.fetch_add(1, Ordering::Relaxed);
     let f: [f32; N] = std::array::from_fn(|p| {
         let v = f32::from_bits(FACTOR[who][p].load(Ordering::Relaxed));
-        if p >= LIFT { v } else { knee(1.0 + (v - 1.0) * natural_share(who, p), BONES[p].cap) }
+        if p >= LIFT { v } else { natural_cap(who, p, knee(1.0 + (v - 1.0) * natural_share(who, p), BONES[p].cap)) }
     });
     let Ok(mut h) = HOOK.try_lock() else { return };
     let h = h.get_or_insert_with(Hook::default);
@@ -1161,12 +1161,14 @@ fn before(ctx: u64, args: [u64; 3]) {
                 let mut a = axes(f[p], bone);
                 if p == 0 && !bone.soft {
                     let (from, pg, _, _) = chest_shape(f[CSHAPE]);
-                    a[1] *= 1.0 + PROJ_SCALE * pg * (f[0] - 1.0 - from).max(0.0);
+                    a[1] *= 1.0 + PROJ_SCALE * pg * chest_damp(who) * (f[0] - 1.0 - from).max(0.0);
                     a[2] *= med_flat((f[0] - 1.0).max(0.0));
                 }
                 if p == 0 && bone.lower {
                     // natural shape: fuller lower pole (teardrop); implant: less below, round
                     let lp = chest_shape(f[CSHAPE]).3;
+                    // on large natural chests a fuller lower pole is what hangs below a top's hem
+                    let lp = if lp > 0.0 { lp * chest_damp(who) } else { lp };
                     a = a.map(|x| x * (1.0 + lp * (f[0] - 1.0).max(0.0)).clamp(0.7, 1.4));
                 }
                 let iso = ISO.load(Ordering::Relaxed);
@@ -1186,7 +1188,7 @@ fn before(ctx: u64, args: [u64; 3]) {
             }
             if OFFSETS && (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
                 let steps = if p == 0 && !bone.soft { f[LIFT] - 1.0 } else { 0.0 };
-                let (d, r) = if bone.soft { ([0.0; 3], QI) } else { mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, f[CSHAPE], &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() }))) };
+                let (d, r) = if bone.soft { ([0.0; 3], QI) } else { mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, f[CSHAPE], chest_damp(who), &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() }))) };
                 lift(pool, bone, p, f[p], steps, d, r, wrote);
             }
         }
@@ -1310,7 +1312,7 @@ fn rot_now(pool: u64, (lane, def): (Option<u64>, [f32; 4])) -> [f32; 4] {
 /// Gravity sag (chest) and spring-damper motion (butt, thighs) for this frame: a shift in the
 /// bone's parent frame and a turn in its own frame, both from the animated pose, so they follow
 /// the body whether standing or bending.
-fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, shape: f32, m: &[f32; 16], sp: &mut Spring) -> ([f32; 3], [f32; 4]) {
+fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, shape: f32, cd: f32, m: &[f32; 16], sp: &mut Spring) -> ([f32; 3], [f32; 4]) {
     let (from, pg, sg, _) = chest_shape(shape);
     if bone.chain.is_empty() {
         return ([0.0; 3], QI);
@@ -1329,7 +1331,7 @@ fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, shape: f32
         // the implant end)
         let k = (grow - from) * (pg - 1.0).max(0.0);
         // the upper pole fills twice as fast as the tip moves out (round implant profile)
-        proj = [2.0 * PROJ_UP_M * k, PROJ_OUT_M * k, 0.0];
+        proj = [2.0 * PROJ_UP_M * k, PROJ_OUT_M * k * cd, 0.0];
     }
     if part == 0 && grow > 0.0 {
         // world down in the entity frame: minus the z of each axis row
@@ -1337,7 +1339,23 @@ fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, shape: f32
         let amount = (SAG_M * sg * grow * (1.0 - 0.12 * lift).clamp(0.2, 1.2)).min(SAG_MAX_M * sg.max(1.0));
         d = g.map(|x| x * amount);
         // pitch the bone's outward axis (+y) toward gravity
-        let go = qrot(conj(rot_now(pool, bone.own)), g);
+        let own = rot_now(pool, bone.own);
+        let go = qrot(conj(own), g);
+        let gl = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt().max(1e-3);
+        let (down, up) = chest_pose(go[1] / gl);
+        if down > 0.0 {
+            // crouch / face down: less sag toward the thighs and less forward reach
+            let k = 1.0 - DOWN_DAMP * down;
+            d = d.map(|x| x * k);
+            proj = proj.map(|x| x * k);
+        }
+        if up > 0.0 {
+            // on the back: less forward projection, and the breast slides out toward the arm
+            proj[1] *= 1.0 - UP_FLAT * up;
+            let side = qrot(own, [0.0, 0.0, bone.zout]);
+            let amt = (UP_SIDE_M * grow).min(UP_SIDE_MAX_M) * up;
+            d = [d[0] + side[0] * amt, d[1] + side[1] * amt, d[2] + side[2] * amt];
+        }
         let axis = [go[2], 0.0, -go[0]]; // y cross g
         let n = (axis[0] * axis[0] + axis[2] * axis[2]).sqrt();
         if n > 1e-3 {
@@ -1516,6 +1534,63 @@ fn natural_share(who: usize, part: usize) -> f32 {
     let m = f32::from_bits(NATURAL[who][part].load(Ordering::Relaxed)) / r;
     if m.is_finite() && m > 1.0 { m.powf(-e).clamp(0.35, 1.0) } else { 1.0 }
 }
+
+/// Magnitude cap for bodies that are already large (the clipping review: glamheavy, nightlife
+/// and plasticsurgery butts stretch the skin texture, go spherical or boxy at 1.5x). Only the
+/// size is capped, never the curve or the bone mix: natural size times the effective growth
+/// stays at or below BUTT_TOTAL_MAX, eased in over BUTT_CAP_SOFT so it does not snap. Bodies
+/// at or below BUTT_REF (Lucia, Mandy, the twerk tourist at the slider sizes they were
+/// approved at) are not touched. Keyed on the measured gauge rather than model hashes: the
+/// same gauge already drives natural_share, and it follows model swaps.
+const BUTT_TOTAL_MAX: f32 = 1.62;
+const BUTT_CAP_SOFT: f32 = 0.08;
+
+fn natural_cap(who: usize, part: usize, eff: f32) -> f32 {
+    if part != 2 || eff <= 1.0 {
+        return eff;
+    }
+    let m = f32::from_bits(NATURAL[who][2].load(Ordering::Relaxed));
+    butt_cap(m, eff)
+}
+
+fn butt_cap(m: f32, eff: f32) -> f32 {
+    if !m.is_finite() || m <= BUTT_REF || eff <= 1.0 {
+        return eff;
+    }
+    let max = (BUTT_TOTAL_MAX / m).max(1.0);
+    // soft knee: as is up to max - soft, then eases toward max (never above)
+    let k = max - BUTT_CAP_SOFT;
+    if eff <= k || max - k <= 0.0 { return eff.min(max); }
+    let s = max - k;
+    k + s * (1.0 - (-(eff - k) / s).exp())
+}
+
+/// Breast damping on large natural chests (vicki's tank top, touristsexy's bandeau): the extra
+/// forward scale and the lower-pole growth past PROJ_FROM ease off by up to CHEST_TOP_DAMP as
+/// the chest gauge goes from 1.0 to CHEST_TOP_AT. bodyscale.rs cannot see whether a top is worn
+/// (outfit.rs keeps that per script handle, not per skeleton), so this applies nude too.
+const CHEST_TOP_AT: f32 = 1.2;
+const CHEST_TOP_DAMP: f32 = 0.35;
+
+fn chest_damp(who: usize) -> f32 {
+    let m = f32::from_bits(NATURAL[who][0].load(Ordering::Relaxed));
+    if !m.is_finite() { return 1.0; }
+    1.0 - CHEST_TOP_DAMP * ((m - 1.0) / (CHEST_TOP_AT - 1.0)).clamp(0.0, 1.0)
+}
+
+/// Pose terms for the chest from gravity in the breast's own frame (`go`, +y out of the chest):
+/// `fwd` 0..1 as the chest faces the ground (crouch, deep bend, face down: the breasts would
+/// sink into the thighs or the floor), `up` 0..1 as it faces the sky (lying on the back).
+fn chest_pose(go_y: f32) -> (f32, f32) {
+    (((go_y - 0.45) / 0.4).clamp(0.0, 1.0), ((-go_y - 0.5) / 0.35).clamp(0.0, 1.0))
+}
+/// Facing down: the sag shift and forward projection drop by this much (crouch merge).
+const DOWN_DAMP: f32 = 0.6;
+/// Facing up: forward projection drops by this much and the breast slides outward (toward the
+/// arm) this far per unit of growth, capped (round and upright on the back).
+const UP_FLAT: f32 = 0.45;
+const UP_SIDE_M: f32 = 0.008;
+const UP_SIDE_MAX_M: f32 = 0.022;
 
 /// The natural (game-posed) scale of a bone before this file's write, as a volume mean: the
 /// recorded original while the lane still holds what was written, else the lane itself.
@@ -1898,6 +1973,33 @@ mod tests {
         assert_eq!(joaat("MH_L_Butt"), 0x3082_960E);
         assert_eq!(joaat("jason"), crate::garage::joaat("jason"));
         assert_eq!(joaat("SKEL_L_Thigh"), crate::garage::joaat("skel_l_thigh"));
+    }
+
+    #[test]
+    fn butt_cap_only_on_large_bodies() {
+        // slim and reference bodies: untouched
+        assert_eq!(butt_cap(1.02, 1.4), 1.4);
+        assert_eq!(butt_cap(BUTT_REF, 1.4), 1.4);
+        // glamheavy (1.34): capped below BUTT_TOTAL_MAX / 1.34, monotonic, never below 1
+        let c = butt_cap(1.34, 1.4);
+        assert!(c < BUTT_TOTAL_MAX / 1.34 + 1e-4 && c > 1.0, "{c}");
+        assert!(butt_cap(1.34, 1.5) >= c);
+        assert!(butt_cap(1.34, 10.0) <= BUTT_TOTAL_MAX / 1.34 + 1e-4);
+        assert_eq!(butt_cap(1.34, 1.05), 1.05);
+        // mandy (1.19) at her usual size keeps nearly all of it
+        assert!(butt_cap(1.19, 1.3) > 1.29);
+        // shrinking is never capped
+        assert_eq!(butt_cap(1.5, 0.8), 0.8);
+        assert_eq!(butt_cap(f32::NAN, 1.4), 1.4);
+    }
+
+    #[test]
+    fn chest_pose_terms() {
+        assert_eq!(chest_pose(0.0), (0.0, 0.0));
+        assert_eq!(chest_pose(1.0), (1.0, 0.0));
+        assert_eq!(chest_pose(-1.0), (0.0, 1.0));
+        let (d, u) = chest_pose(0.3);
+        assert!(d == 0.0 && u == 0.0);
     }
 
     #[test]
