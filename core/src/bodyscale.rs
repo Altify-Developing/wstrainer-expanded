@@ -773,10 +773,51 @@ fn arg(x: &str) -> u64 {
     }
 }
 
+/// Skin menu rows (Character & body > Skin): wet, oily / sunscreen, sweat, dirt, mud, sand, clear,
+/// and whether nearby people (10 m) get it too.
+pub const SKIN: [usize; 8] = [640, 641, 642, 643, 644, 645, 646, 647];
+static SKIN_NEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const SKIN_ROWS: [(&str, &str); 7] = [("Wet", "wet 1"), ("Oily / sunscreen", "oil 1"), ("Sweat", "sweat 0.5"), ("Dirt", "dirt 1"), ("Mud", "preset 1"), ("Sand", "preset 2"), ("Clear skin", "clear")];
+
+pub fn skin_label(i: usize) -> String {
+    match SKIN.iter().position(|&x| x == i) {
+        Some(7) => format!("{}: {}", tr("Also nearby people"), tr(if SKIN_NEAR.load(Ordering::Relaxed) { "on" } else { "off" })),
+        Some(k) => tr(SKIN_ROWS[k].0).into(),
+        None => String::new(),
+    }
+}
+
+pub fn skin_help(i: usize) -> &'static str {
+    if i == SKIN[7] { "People within 10 m get the same skin state as you" } else { "Applies this skin state to you (it fades the game's way)" }
+}
+
+pub fn skin_run(g: &Game, i: usize) -> String {
+    let Some(k) = SKIN.iter().position(|&x| x == i) else { return String::new() };
+    if k == 7 {
+        SKIN_NEAR.fetch_xor(true, Ordering::Relaxed);
+        return skin_label(i);
+    }
+    let w: Vec<&str> = SKIN_ROWS[k].1.split(' ').collect();
+    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    let mut out = skin_on(g, me, &w);
+    if SKIN_NEAR.load(Ordering::Relaxed)
+        && let Some(p) = crate::game::world_position(me)
+    {
+        let near = crate::people::peds_near(g, me, p, 10.0);
+        let n = near.iter().filter(|&&e| e != me).map(|&e| skin_on(g, e, &w)).count();
+        out = format!("{out} (+{n} nearby)");
+    }
+    out
+}
+
 /// Skin and surface states (dev command and the Skin menu): wet, sweat (the oily sheen; the game
 /// has no sunscreen native), dirt, dirt preset (mud / sand looks), a damage pack, clear.
 pub fn skin(g: &Game, w: &[&str]) -> String {
     let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    skin_on(g, me, w)
+}
+
+fn skin_on(g: &Game, me: u64, w: &[&str]) -> String {
     let f = |i: usize| w.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
     let c = |h: u64, a: &[u64]| crate::scriptthread::entity_cmd(g.base, me, h, a).is_some();
     let b = |x: f32| u64::from(x.to_bits());

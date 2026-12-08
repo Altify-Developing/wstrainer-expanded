@@ -240,11 +240,11 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 12;
 
-const SECTIONS: [(&str, &str, &[usize]); 37] = [
+const SECTIONS: [(&str, &str, &[usize]); 38] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 12, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere", &[49, 27, TOGGLE, SUB + 13, TOGGLE + 24]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID]),
-    ("Character & body", "Switch character, play as someone else, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, SUB + 18, SUB + 19, SUB + 20, SUB + 26]),
+    ("Character & body", "Switch character, play as someone else, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards, nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, 48, 61, 54]),
     ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
@@ -278,6 +278,7 @@ const SECTIONS: [(&str, &str, &[usize]); 37] = [
     (crate::actions::CATEGORIES[6], "Game animations", &ACT_6),
     (crate::actions::CATEGORIES[7], "Game animations", &ACT_7),
     (crate::actions::CATEGORIES[8], "Game animations", &ACT_8),
+    ("Skin", "Wet, oily / sunscreen, sweat, dirt, mud, sand on your skin (and nearby people's), or clear", &crate::bodyscale::SKIN),
 ];
 
 // Actions (actions.rs): People > Actions, its categories are sections 28..=36.
@@ -629,6 +630,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             crate::bodyscale::RESET => tr("Reset body sizes").into(),
             t if t == crate::bodyscale::CLIP[2] => "Restore all worn pieces".into(),
             t if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_label(t),
+            t if crate::bodyscale::SKIN.contains(&t) => crate::bodyscale::skin_label(t),
             k @ TOGGLE.. => format!("{}: {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::is_on(k - TOGGLE) { "on" } else { "off" }),
             40 => if HERE.lock().unwrap().locked { tr("Unlock car") } else { tr("Lock car") }.into(),
             41 => format!("{}: {}", tr(ROOT[41]), tr(crate::toggles::WEATHERS[crate::toggles::WEATHER.load(Ordering::Relaxed) as usize % crate::toggles::WEATHERS.len()].0)),
@@ -775,6 +777,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         crate::bodyscale::RESET => crate::bodyscale::reset(g),
         t if t == crate::bodyscale::CLIP[2] => crate::outfit::restore_all(g),
         t if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_step(t, true),
+        t if crate::bodyscale::SKIN.contains(&t) => crate::bodyscale::skin_run(g, t),
         t if t == TOGGLE + crate::toggles::JETPACK && !crate::toggles::is_on(crate::toggles::JETPACK) && crate::toggles::in_vehicle() => "get out of the car first".into(),
         PARTNER_SET => crate::swap::set_partner(g),
         PARTNER_CLEAR => crate::swap::clear_partner(),
@@ -1665,6 +1668,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             crate::bodyscale::RESET => "Sets every part back to the game's size",
             t if t == crate::bodyscale::CLIP[2] => "Puts back every piece you wore before the hide test",
             t if crate::bodyscale::CLIP.contains(&t) => "Left / Right: shrinks one bone pair to 0.5 to find what clips (temporary)",
+            t if crate::bodyscale::SKIN.contains(&t) => crate::bodyscale::skin_help(t),
             crate::race::ID => "Race vehicle menu: every car is accepted, whatever its rating (rental-only races stay rental-only)",
             144 => "Clothes off also adds Lucia's lower detail to bodies without one (only added, never replaces; put back removes it)",
             t @ TOGGLE.. => ["The clip never runs dry", "Never fall over", "Falls do not hurt", "Focus meter always full", "Explosions do not hurt you", "People walking around: Left / Right", "Moving cars: Left / Right; parked cars stay", "Nitrous never runs out", "Retired", "The police leave you alone", "Bullets explode", "The car you drive takes no damage", "Repairs the car you drive every second", "Keeps the car you drive spotless", "Everything moves in slow motion", "The clock stops", "Health comes back quickly", "Nobody reacts to you", "Hits, bumps and blasts do not knock you over", "Bullets do not hurt you", "Fire does not hurt you", "The tank of the car you drive stays full", "Clear sky, held", "Fly through anything: WASD, Space up, Ctrl down, Shift faster", "Weapons out where the game holsters them", "Retired: Reputation > Relationship status", "Keeps the suspect stars you have now", "Holds skip while a cutscene plays", "Presses Skip on the mission failed screen (offered from the third fail)", "First-person camera, on foot and in cars", "Cash on hand has no $20,000 cap", "Your speed in km/h and mph while you drive (menu closed)", "Sprint up to half again as fast", "You turn half see-through", "Drivers around you drive fast and hard", "Fly the camera: mouse turns, WASD, Space up, Ctrl down, Shift faster", "No HUD on screen", "Bullets set people on fire (the game's own cheat)", "Your punches and kicks send people flying", "Real flight: WASD along the camera, Space up, Ctrl down, Shift faster; no key hovers", "People within 40 m arm up and fight each other; off calms them", "Story characters around you can be killed (missions may break); off protects them again"].get(t - TOGGLE).copied().unwrap_or(""),
