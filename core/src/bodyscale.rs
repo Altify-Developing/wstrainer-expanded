@@ -121,7 +121,7 @@ const SAG_MAX_M: f32 = 0.03;
 const SAG_DEG: f32 = 1.5;
 const SAG_MAX_DEG: f32 = 14.0;
 /// Inward yaw of each breast per unit of growth (they splay outward in the rest pose), capped.
-const YAW_DEG: f32 = 3.0;
+const YAW_DEG: f32 = 5.0;
 const YAW_MAX_DEG: f32 = 16.0;
 const BREAST: [f32; 3] = [0.95, 0.95, 0.9];
 /// Butt: down (x) nearly as much as back (y), a little sideways, so it rounds instead of shelving.
@@ -165,11 +165,11 @@ const NONE: Part = part(&[], &[], EVEN, 1.0, 0.6, [0.0; 3], 10.0, None);
 /// Bone numbers are Lucia's (other leads share the rig). Root space: x left, -y forward, z up.
 const BONES: [Part; N] = [
     // breast L (0xb9f605fe, bone 495) / R (0x9588b38e, 502); their sibling helpers 498 / 505
-    part(&[0xB9F6_05FE, 0x9588_B38E], &[0xD162_4A07, 0xEC1E_6328, 0x357C_CAC0, 0xC20A_F69B, 0x15B4_A0CF, 0x5E8B_E823, 0x142C_5DE5, 0x7260_A99F, 0xD319_5E21], BREAST, 0.75, 0.5, [GROW_UP_M, 0.004, -0.003], -1.5, None),
+    part(&[0xB9F6_05FE, 0x9588_B38E], &[0xD162_4A07, 0xEC1E_6328, 0x357C_CAC0, 0xC20A_F69B, 0x15B4_A0CF, 0x5E8B_E823, 0x142C_5DE5, 0x7260_A99F, 0xD319_5E21], BREAST, 0.62, 0.6, [GROW_UP_M, 0.004, -0.006], -1.5, None),
     NONE,
     // MH_L_Butt (77) and its mirror 83; soft: RB_L_Hip 36 / 72 and outer hip helpers 78 / 84.
     // Local x points down, y forward, z sideways: the centre moves down and back.
-    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB, 0x5705_BDD7, 0x948E_8A84, 0x8F1A_A0F9, 0x4FE9_3649, 0x3AC8_C682, 0x2419_545A, 0xA686_292D], BUTT, 0.85, 0.55, [0.0, -0.008, 0.02], -0.8, None),
+    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB, 0x5705_BDD7, 0x948E_8A84, 0x8F1A_A0F9, 0x4FE9_3649, 0x3AC8_C682, 0x2419_545A, 0xA686_292D], BUTT, 0.85, 0.55, [0.0, -0.008, 0.035], -0.8, None),
     // thigh twist helpers at mid thigh: L 33, 35 / R 69, 71 (the roll bones at the hip barely skin)
     part(&[0x15D3_296B, 0x84AF_C49B, 0x953F_F967, 0xA716_77D5], &[], EVEN, 1.0, 0.6, [0.0; 3], 1.5, Some([0.03, 0.013, -0.417])),
     // calf muscle helpers behind the shin: L 25, 26 / R 61, 62 (22 / 58 carry the foot: stumps)
@@ -610,6 +610,7 @@ pub fn devcmd(g: &Game) {
                 crate::player::set_time(g, h.parse().unwrap_or(12));
                 "set".into()
             }
+            ["back"] => crate::swap::back_to_me(),
             ["mark", ..] => String::new(),
             _ => "unknown".into(),
         };
@@ -846,7 +847,7 @@ fn before(ctx: u64, args: [u64; 3]) {
     TARGET_HITS.fetch_add(1, Ordering::Relaxed);
     let f: [f32; N] = std::array::from_fn(|p| {
         let v = f32::from_bits(FACTOR[who][p].load(Ordering::Relaxed));
-        if p >= LIFT { v } else { knee(v, BONES[p].cap) }
+        if p >= LIFT { v } else { knee(1.0 + (v - 1.0) * natural_share(MODEL[who].load(Ordering::Relaxed), p), BONES[p].cap) }
     });
     let Ok(mut h) = HOOK.try_lock() else { return };
     let h = h.get_or_insert_with(Hook::default);
@@ -1189,6 +1190,16 @@ const ISO_BUTT: [(&str, [u32; 2]); 8] = [
     ("B6: bones 79 / 80, pelvis centre", [0x4FE9_3649, 0x3AC8_C682]),
     ("B7: bone 81, low centre between the cheeks", [0x8F1A_A0F9, 0]),
 ];
+
+/// Characters whose own chest or butt is already large take less of the slider's growth, so the
+/// same value stays plausible (tested by screenshots: Vicky at 3x looked like 5x on Lucia).
+fn natural_share(model: u32, part: usize) -> f32 {
+    match (model, part) {
+        (0x13EE_48C8, 0) => 0.55, // cs_vicki
+        (0xD7C0_CDFF, 0) => 0.7,  // cs_mandy
+        _ => 1.0,
+    }
+}
 
 /// The shape sliders (found with the clip test): side fullness trades 460 / 462 against 498 / 505,
 /// underboob 497 / 504 against 496 / 503, butt lift shrinks 30 / 66 and 36 / 72, waist tuck 531.
