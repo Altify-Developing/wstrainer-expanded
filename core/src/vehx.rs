@@ -365,7 +365,8 @@ fn on_water(v: [u64; 2]) {
 /// Worker tick (worldx::tick): rainbow paint, one colour step every half second.
 pub fn tick(g: &Game) {
     *GAME.lock().unwrap() = Some(*g);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    refresh_mine(g);
+    let now = now_ms();
     let rainbow = on(RAINBOW);
     if !rainbow {
         unpaint(g);
@@ -400,12 +401,23 @@ pub fn tick(g: &Game) {
 /// does not answer in time (the next tick asks again). Also used by handling.rs (the car the
 /// editor reads) and menu.rs `carried` (teleport takes your car along), which must not pick the
 /// car beside you in traffic.
+/// Waits up to scriptthread::POLL: call it from the worker, never from the menu overlay thread
+/// (labels), which also runs the keyboard hook; that uses `my_vehicle_now`.
 pub(crate) fn my_vehicle(g: &Game) -> Option<u64> {
-    let p = crate::game::world_position(crate::game::player_ped(g).ok()?)?;
+    let r = ask_my_vehicle(g);
+    if let Some(v) = r {
+        *MINE.lock().unwrap() = Some((v, Instant::now()));
+    }
+    r.flatten()
+}
+
+/// my_vehicle's answer: Some(None) = on foot or no car near, None = the script thread did not answer.
+fn ask_my_vehicle(g: &Game) -> Option<Option<u64>> {
+    let Some(p) = crate::game::player_ped(g).ok().and_then(crate::game::world_position) else { return Some(None) };
     let dist = |v: u64| crate::game::world_position(v).map_or(f32::MAX, |q| (q[0] - p[0]).hypot(q[1] - p[1]));
     let mut near: Vec<(u64, f32)> = crate::spawn::vehicles_near(g, [p[0], p[1]], 6.0).into_iter().filter(|&v| v != 0).map(|v| (v, dist(v))).collect();
     if near.is_empty() {
-        return None;
+        return Some(None);
     }
     near.sort_by(|a, b| a.1.total_cmp(&b.1));
     let near: Vec<u64> = near.into_iter().map(|x| x.0).collect();
@@ -415,7 +427,44 @@ pub(crate) fn my_vehicle(g: &Game) -> Option<u64> {
         let v = native(GET_VEHICLE_PED_IS_USING, &[me[0], me[1], 0])?;
         pick_handle(&near, [v[0], v[1]], |e| crate::scriptthread::handle_of(base, e))
     })
-    .flatten()
+}
+
+/// my_vehicle's last answer and when it came.
+static MINE: Mutex<Option<(Option<u64>, Instant)>> = Mutex::new(None);
+/// When `my_vehicle_now` last asked (ms since the epoch); the worker tick refreshes MINE then.
+static MINE_WANTED: AtomicU64 = AtomicU64::new(0);
+/// How often the worker asks again while someone wants the answer, and how old an answer may be.
+const MINE_EVERY: Duration = Duration::from_millis(500);
+const MINE_FRESH: Duration = Duration::from_secs(2);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The car you are in, without waiting: the worker's last my_vehicle answer if it is fresh and
+/// still a live car, else None. Asks the worker tick to look again. For the handling editor's
+/// labels, which are drawn on the menu overlay thread.
+pub(crate) fn my_vehicle_now(g: &Game) -> Option<u64> {
+    MINE_WANTED.store(now_ms(), Ordering::Relaxed);
+    let last = *MINE.lock().unwrap();
+    fresh_answer(last, Instant::now()).filter(|&v| crate::spawn::is_live_vehicle(g, v))
+}
+
+/// The cached car if the answer is younger than MINE_FRESH.
+fn fresh_answer(last: Option<(Option<u64>, Instant)>, now: Instant) -> Option<u64> {
+    last.filter(|(_, at)| now.saturating_duration_since(*at) < MINE_FRESH).and_then(|(v, _)| v)
+}
+
+/// Worker tick: refresh MINE while my_vehicle_now has been asked in the last MINE_FRESH.
+fn refresh_mine(g: &Game) {
+    let wanted = MINE_WANTED.load(Ordering::Relaxed);
+    if wanted == 0 || now_ms().saturating_sub(wanted) > MINE_FRESH.as_millis() as u64 {
+        return;
+    }
+    let due = MINE.lock().unwrap().is_none_or(|(_, at)| at.elapsed() >= MINE_EVERY);
+    if due {
+        my_vehicle(g);
+    }
 }
 
 /// The first of `near` whose script handle is `want` (none for the null handle).
@@ -588,6 +637,18 @@ junk
         assert_eq!(pick_handle(&[1, 2, 3], [20, 0], handle), Some(2));
         assert_eq!(pick_handle(&[1, 2, 3], [0, 0], handle), None, "on foot: nothing");
         assert_eq!(pick_handle(&[1, 3], [20, 0], handle), None, "your car not found: nothing, not the nearest");
+    }
+
+    #[test]
+    fn cached_car_only_while_fresh() {
+        let t = Instant::now();
+        let later = |ms| t + Duration::from_millis(ms);
+        assert_eq!(fresh_answer(None, t), None, "never asked: no car");
+        assert_eq!(fresh_answer(Some((Some(5), t)), later(100)), Some(5));
+        assert_eq!(fresh_answer(Some((None, t)), later(100)), None, "on foot");
+        assert_eq!(fresh_answer(Some((Some(5), t)), t + MINE_FRESH), None, "too old: no car");
+        // a clock read before the answer (another thread) is not an underflow
+        assert_eq!(fresh_answer(Some((Some(5), later(10))), t), Some(5));
     }
 
     #[test]

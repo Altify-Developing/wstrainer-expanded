@@ -517,14 +517,19 @@ fn note(s: &mut State, line: String) {
     }
 }
 
-fn refresh(s: &mut State, force: bool) {
-    if !force && s.at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+/// `forced`: Some(the car you are in, from vehx::my_vehicle, asked by the caller before it took
+/// S) for a step on the worker; None for labels, at most every 0.5 s.
+fn refresh(s: &mut State, forced: Option<Option<u64>>) {
+    if forced.is_none() && s.at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
         return;
     }
     s.at = Some(Instant::now());
     let Some(g) = s.game else { return };
-    // the car you are in, not the nearest one (that can be the car beside you in traffic)
-    let Some(v) = crate::vehx::my_vehicle(&g) else {
+    // the car you are in, not the nearest one (that can be the car beside you in traffic). Labels
+    // are drawn on the menu overlay thread, which also runs the keyboard hook: they take the
+    // worker's last answer instead of waiting up to 1 s on the script thread.
+    let mine = forced.unwrap_or_else(|| crate::vehx::my_vehicle_now(&g));
+    let Some(v) = mine else {
         s.found = None;
         s.status = Status::NoCar;
         return;
@@ -607,7 +612,7 @@ fn read_only_reason(st: &Status) -> String {
 pub fn label(i: usize) -> String {
     let k = i - FIRST;
     let mut s = S.lock().unwrap();
-    refresh(&mut s, false);
+    refresh(&mut s, None);
     match k {
         0 => return format!("{}: {}  ({}/{})  [{}]", tr("Page"), tr(PAGES[s.page]), s.page + 1, PAGES.len(), tr(status_text(&s.status))),
         8 => return format!("{}: {}", tr("Preset"), tr(PRESETS[s.preset].0)),
@@ -751,6 +756,9 @@ fn apply_preset(g: &mut Guard, k: usize) -> String {
 
 pub fn step(g: &Game, i: usize, up: bool) -> String {
     let k = i - FIRST;
+    // ask the script thread for your car before taking S: the overlay thread's labels wait on S
+    let needs_car = k != 0 && !(S.lock().unwrap().page == EXTRAS && (1..=7).contains(&k));
+    let mine = if needs_car { crate::vehx::my_vehicle(g) } else { None };
     let mut s = S.lock().unwrap();
     s.game = Some(*g);
     if k == 0 {
@@ -760,7 +768,7 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
     if s.page == EXTRAS && (1..=7).contains(&k) {
         return step_extra(&mut s.x, k - 1, up);
     }
-    refresh(&mut s, true);
+    refresh(&mut s, Some(mine));
     if s.status != Status::Ready {
         return read_only_reason(&s.status);
     }
