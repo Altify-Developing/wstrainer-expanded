@@ -122,3 +122,53 @@ Check live:
 5. A file with ClearDatabase true clears first; a broken / non-Menyoo XML gives an error and places nothing.
 Risks: a V Menyoo file's BoneIndex is a V skeleton index (likely wrong on VI people); export's BoneIndex lookup uses the same
 GET_PED_BONE_INDEX guess as attach; Menyoo itself (GTA V) cannot spawn VI 64-bit hashes, so exported files are for worldsmith / sharing.
+
+## director4 (branch director4 off integrate12, worktree worldsmith-director4; not run in game)
+Picked from the open gaps: no way to take back a wrong nudge, no quick way to make several of the same thing, and no way to line
+people up or turn them towards something without nudging each one by hand. Four small additions, all in `core/src/director.rs`.
+No new natives (only teleport, SET_ENTITY_ROTATION, GET_GAMEPLAY_CAM_COORD and the existing spawn / attach paths). No new
+animations: copies reuse the original's existing action or pose. The scene file format is unchanged.
+
+Menu rows (Director ids now 720..751): "Undo the last move (N)" after Step; "Duplicate selected" after Delete selected;
+"Arrange the marked group: line / circle facing in / circle facing out" (Left/Right picks, Enter applies) and
+"Turn to face: camera / you / previous selection" (Left/Right picks, Enter turns the selected item, or the marked group when
+"Move mode moves the marked group" is on) after Unmark all.
+
+- Undo: before every move, turn, `dir to`, snap to ground, group move / turn, arrange and face, the Director remembers where the
+  items were (attached items: their attach offset). Undo puts the last step back. 32 steps. One held move mode key (or quick
+  taps less than a second apart on the same item) is one step; separate devcmd lines are separate steps. Deleted items drop
+  out of the history; Clear, Load and unload empty it. Items attached or detached since the step are skipped. Spawning,
+  deleting, freezing, attaching and duplicating are not undone.
+- Duplicate: copies of the selected item to its right (1 m apart; vehicles 3.5 m), same model, outfit, rotation, frozen,
+  collision and action / pose (a scene is not replayed, since it casts by distance). An attached item is copied free where it
+  hangs. Uses the same placing path as `dir load`. Up to 16 at once, and never past the 64-item cap. The last copy ends up selected.
+- Arrange: the marked free items (2 or more) about their centre. Line: side by side across the facing of the selected item (if
+  marked, else the first marked), 1 m apart, all facing that way. Circle: evenly round a ring (radius from the count, at least
+  1.5 m), facing in or out. Each item goes to the slot nearest where it stood, so they do not cross. Heights are kept;
+  `ground` puts each on the ground afterwards.
+- Face: turns (yaw only) toward the camera, you, the item selected before, the group centre or item n.
+
+devcmd:
+```
+dir undo   dir dup [count] [gap]   dir arrange line|circle|out [size] [ground]
+dir face cam|me|prev|centre|<n>   dir group face cam|me|prev|centre|<n>
+```
+(`size` = line gap or ring radius in metres, 0.2..50.)
+
+Tests (static, cargo test): face heading maths, copy offsets, line layout (order, gap, centre, heading), ring layout (radius,
+even spacing, facing in / out, heights), ring order kept, undo history (merging a held key, devcmd steps kept apart, delete
+dropping items, the 32 cap). worldsmith-core: 183 passed, 1 ignored. New strings are in en / ru / tr / zh-CN.
+
+Check live:
+1. `dir spawn ped <name>`, `dir move 1 0 0`, `dir rot 90`, `dir undo`, `dir undo`: back where it spawned, facing as before.
+   Menu: Move mode on, hold an arrow for 2 s, then Undo once: the whole slide goes back.
+2. `dir dup 3`: three copies to the person's right, same outfit; with a pose or action playing, the copies play it too.
+   A frozen prop copies frozen. A vehicle: `dir dup 1` places it 3.5 m away without overlapping.
+3. Four people: `dir mark all`, `dir arrange circle`, then `dir arrange out 3`, `dir arrange line 1.5`; `dir undo` brings back the
+   previous layout. On a slope try `dir arrange line 1 ground`.
+4. `dir face me` and `dir face cam` with the free camera on: does the person turn to you / the camera? (If not with the free
+   camera, GET_GAMEPLAY_CAM_COORD gives the gameplay camera, not the free one; Select nearest uses the same.) Check that a person
+   playing an action keeps the new heading rather than turning back.
+5. Attached item: `dir move 0 0 0.1`, `dir undo`: offset goes back. Delete an item, then `dir undo`: no crash, it is skipped.
+Risks: SET_ENTITY_ROTATION on a person running a task may be overridden by the task; props from the engine spawner may ignore
+rotation (as before), so undo / face / arrange can put them in place but leave their old facing.
