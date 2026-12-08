@@ -167,6 +167,7 @@ pub fn slide_back(i: usize) -> String {
 pub fn tick(g: &Game) {
     crate::hud::tick(g);
     crate::vehx::tick(g);
+    crate::vehtune::tick();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     if now < NEXT.load(Ordering::Relaxed) {
         return;
@@ -238,6 +239,7 @@ pub fn reset_all() {
     crate::cheats::reset();
     crate::playerx::reset();
     crate::vehx::reset();
+    crate::vehtune::reset();
     crate::guardx::reset();
     crate::phone::reset();
 }
@@ -247,6 +249,7 @@ pub fn shutdown() {
     reset_all();
     crate::playerx::shutdown();
     crate::vehx::shutdown();
+    crate::vehtune::shutdown();
     crate::guardx::shutdown();
     let undo = UNDO.swap(0, Ordering::Relaxed);
     if undo != 0 {
@@ -287,6 +290,7 @@ pub fn ext_label(i: usize) -> String {
         t @ crate::guardx::BASE..crate::guardx::END => crate::guardx::label(t),
         t @ crate::phone::BASE..crate::phone::END => crate::phone::label(t),
         t @ crate::cheats::BASE..crate::cheats::END => crate::cheats::label(t),
+        t @ crate::vehtune::BASE..crate::vehtune::END => crate::vehtune::label(t),
         _ => String::new(),
     }
 }
@@ -305,6 +309,7 @@ pub fn ext_help(i: usize) -> &'static str {
         t @ crate::guardx::BASE..crate::guardx::END => crate::guardx::help(t),
         t @ crate::phone::BASE..crate::phone::END => crate::phone::help(t),
         t @ crate::cheats::BASE..crate::cheats::END => crate::cheats::help(t),
+        t @ crate::vehtune::BASE..crate::vehtune::END => crate::vehtune::help(t),
         _ => "",
     }
 }
@@ -323,6 +328,7 @@ pub fn ext_activate(g: &Game, i: usize) -> String {
         t @ crate::guardx::BASE..crate::guardx::END => crate::guardx::activate(g, t, true),
         t @ crate::phone::BASE..crate::phone::END => crate::phone::activate(t),
         t @ crate::cheats::BASE..crate::cheats::END => crate::cheats::activate(g, t),
+        t @ crate::vehtune::BASE..crate::vehtune::END => crate::vehtune::activate(g, t, true),
         _ => String::new(),
     }
 }
@@ -340,6 +346,7 @@ pub fn ext_slider(i: usize) -> Option<(Option<usize>, usize)> {
         t @ crate::playerx::BASE..crate::playerx::END => crate::playerx::slider(t),
         t @ crate::vehx::BASE..crate::vehx::END => crate::vehx::slider(t),
         t @ crate::guardx::BASE..crate::guardx::END => crate::guardx::slider(t),
+        t @ crate::vehtune::BASE..crate::vehtune::END => crate::vehtune::slider(t),
         _ => None,
     }
 }
@@ -356,6 +363,7 @@ pub fn ext_slide_back(g: &Game, i: usize) -> String {
         t @ crate::playerx::BASE..crate::playerx::END => crate::playerx::activate(t, false),
         t @ crate::vehx::BASE..crate::vehx::END => crate::vehx::activate(g, t, false),
         t @ crate::guardx::BASE..crate::guardx::END => crate::guardx::activate(g, t, false),
+        t @ crate::vehtune::BASE..crate::vehtune::END => crate::vehtune::activate(g, t, false),
         _ => String::new(),
     }
 }
@@ -408,6 +416,7 @@ mod tests {
             (crate::guardx::BASE, crate::guardx::END),
             (crate::phone::BASE, crate::phone::END),
             (crate::cheats::BASE, crate::cheats::END),
+            (crate::vehtune::BASE, crate::vehtune::END),
         ];
         for w in r.windows(2) {
             assert!(w[0].0 < w[0].1 && w[0].1 <= w[1].0, "{w:?}");

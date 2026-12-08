@@ -565,14 +565,126 @@ pub fn dump(m: &impl Mem, base: Option<u64>, parts: &[(&'static str, u64)]) -> V
     out
 }
 
+/// Gearbox and drive summary of one car (handling6, HANDLING.md section 15): the previous game's handling-menu
+/// numbers that the previous game kept in flat fields, read from the parts that hold them now. Read-only.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Gearbox {
+    /// Drivetrain+0xB8 fGearRatios: [0] is reverse, [1..] the forward gears (empty if unreadable)
+    pub ratios: Vec<f32>,
+    /// Drivetrain+0xD8 fFinalDriveRatio (-1 in the file = not set)
+    pub final_drive: Option<f32>,
+    /// Drivetrain+0x9C fGearboxMaxSpeed, m/s (previous game: fInitialDriveMaxFlatVel)
+    pub top_speed: Option<f32>,
+    /// Drivetrain+0xA4 fSpeedLimiter, m/s (-1 = off)
+    pub limiter: Option<f32>,
+    /// Wheels+0x60 fDriveBias as written in the file (previous game: fDriveBiasFront)
+    pub bias_file: Option<f32>,
+    /// Wheels+0x64 / +0x68: front / rear drive shares filled at load (what the game's code reads)
+    pub shares: Option<(f32, f32)>,
+    /// Engine+0x20 fEngineTorqueMultiplier (N*m before the torque curve; previous game: fInitialDriveForce)
+    pub torque: Option<f32>,
+}
+
+/// Most gear ratios read (the editor's own cap; real cars have up to about 10).
+pub const MAX_GEARS: u16 = 24;
+
+impl Gearbox {
+    /// Forward gears (previous game: nInitialDriveGears): the ratio count less reverse.
+    pub fn forward_gears(&self) -> usize {
+        self.ratios.len().saturating_sub(1)
+    }
+}
+
+/// The front / rear drive shares the game's Wheels finaliser (0x140EF9B30) makes from the file's
+/// drive bias: below 0 none, below 0.1 rear only, above 0.9 front only, else 2x and 2 - 2x
+/// (the previous game's fDriveBiasFront split).
+pub fn drive_shares(bias: f32) -> (f32, f32) {
+    if bias < 0.0 {
+        (0.0, 0.0)
+    } else if bias < 0.1 {
+        (0.0, 1.0)
+    } else if bias > 0.9 {
+        (1.0, 0.0)
+    } else {
+        (2.0 * bias, 2.0 - 2.0 * bias)
+    }
+}
+
+/// "RWD", "FWD", "AWD" or "none" from the runtime drive shares.
+pub fn drive_layout(front: f32, rear: f32) -> &'static str {
+    match (front > 0.0, rear > 0.0) {
+        (false, true) => "RWD",
+        (true, false) => "FWD",
+        (true, true) => "AWD",
+        (false, false) => "none",
+    }
+}
+
+/// Read the gearbox summary from a car's parts (class, pointer), as `chain` gives them. A part
+/// that is absent or unreadable leaves its fields None / empty.
+pub fn gearbox(m: &impl Mem, parts: &[(&'static str, u64)]) -> Gearbox {
+    let part = |c: &str| parts.iter().find(|p| p.0 == c).map(|p| p.1);
+    let mut g = Gearbox::default();
+    if let Some(d) = part("Drivetrain") {
+        g.top_speed = f32_at(m, d + 0x9c);
+        g.limiter = f32_at(m, d + 0xa4);
+        g.final_drive = f32_at(m, d + 0xd8);
+        if let (Some(p), Some(n)) = (m.ptr(d + 0xb8), m.u16(d + 0xc0)) {
+            let n = u64::from(n.min(MAX_GEARS));
+            g.ratios = (0..n).map_while(|i| f32_at(m, p + i * 4)).collect();
+            if g.ratios.len() as u64 != n {
+                g.ratios.clear();
+            }
+        }
+    }
+    if let Some(w) = part("Wheels") {
+        g.bias_file = f32_at(m, w + 0x60);
+        g.shares = f32_at(m, w + 0x64).zip(f32_at(m, w + 0x68));
+    }
+    g.torque = part("Engine").and_then(|e| f32_at(m, e + 0x20));
+    g
+}
+
+fn opt(v: Option<f32>) -> String {
+    v.map_or_else(|| "?".into(), |v| format!("{v}"))
+}
+
+/// One line, handling-menu style of the previous game:
+/// `6 gears (+R) 2.36/1.44/... final -1 | top 74.35 m/s (268 km/h) | limiter off | RWD (front 0 rear 1, file 0) | torque 484 N*m`.
+/// The shares come from memory; when they disagree with `drive_shares(file)` the line says so
+/// (the finaliser did not run on this block, or something edited it).
+pub fn gearbox_line(g: &Gearbox) -> String {
+    let gears = if g.ratios.is_empty() {
+        "gears ?".to_string()
+    } else {
+        let fwd: Vec<String> = g.ratios[1..].iter().map(|r| format!("{r}")).collect();
+        format!("{} gears (+R {}) {}", g.forward_gears(), g.ratios[0], fwd.join("/"))
+    };
+    let top = g.top_speed.map_or_else(|| "top ?".into(), |t| format!("top {t} m/s ({:.0} km/h)", t * 3.6));
+    let lim = match g.limiter {
+        Some(l) if l <= 0.0 => "limiter off".to_string(),
+        Some(l) => format!("limiter {l} m/s"),
+        None => "limiter ?".into(),
+    };
+    let drive = match g.shares {
+        Some((f, r)) => {
+            let odd = g.bias_file.is_some_and(|b| drive_shares(b) != (f, r));
+            format!("{} (front {f} rear {r}, file {}{})", drive_layout(f, r), opt(g.bias_file), if odd { ", NOT the load split" } else { "" })
+        }
+        None => format!("drive ? (file {})", opt(g.bias_file)),
+    };
+    format!("{gears} final {} | {top} | {lim} | {drive} | torque {} N*m", opt(g.final_drive), opt(g.torque))
+}
+
 /// devcmd `handling chain` | `handling dump`: log the chain, or every mapped field, for the car you
 /// are in (or nearest within 3 m). Read-only. `diff`, `verify` and `preset` go to `handling_lab`.
 pub fn devcmd(g: &Game, args: &[&str]) -> String {
     let dump_all = match args {
         ["chain"] => false,
         ["dump"] => true,
+        ["gears"] => return gears_cmd(g),
         ["diff" | "verify" | "preset", ..] => return crate::handling_lab::devcmd(g, args),
-        _ => return format!("usage: handling chain | handling dump | {}", crate::handling_lab::USAGE),
+        _ => return format!("usage: handling chain | handling dump | handling gears | {}", crate::handling_lab::USAGE),
     };
     let Some(v) = crate::spawn::nearest_vehicle(g, 3.0) else { return "no vehicle within 3 m".into() };
     let m = Live;
@@ -604,6 +716,27 @@ pub fn devcmd(g: &Game, args: &[&str]) -> String {
         }
     }
     s
+}
+
+/// The gearbox summary line of vehicle `v` (read-only; the parts can be shared by every car of
+/// the model, so nothing here writes).
+pub fn car_gearbox(base: u64, v: u64) -> Result<(u32, String), String> {
+    let m = Live;
+    let c = chain(&m, base, v)?;
+    let parts: Vec<(&'static str, u64)> = c.parts.iter().map(|p| (p.0, p.1)).collect();
+    Ok((c.name, gearbox_line(&gearbox(&m, &parts))))
+}
+
+/// devcmd `handling gears`: log the gearbox summary of the car you are in (or nearest within 3 m).
+fn gears_cmd(g: &Game) -> String {
+    let Some(v) = crate::spawn::nearest_vehicle(g, 3.0) else { return "no vehicle within 3 m".into() };
+    match car_gearbox(g.base, v) {
+        Ok((name, line)) => {
+            crate::log!("handling gears {name:08x}: {line}");
+            format!("vehicle {v:#x} entry {name:08x}: {line}")
+        }
+        Err(e) => format!("vehicle {v:#x}: {e}"),
+    }
 }
 
 #[cfg(test)]
@@ -903,5 +1036,84 @@ mod tests {
         let out = dump(&m, None, &[("Chassis", 0x10_0000)]);
         assert!(out.iter().any(|l| l.starts_with("Chassis.fMass +0x8 = 0 ")));
         assert!(out.iter().any(|l| l.starts_with("Chassis.InertiaMultiplier +0x30 = unreadable")));
+    }
+
+    #[test]
+    fn drive_shares_follow_the_load_split() {
+        assert_eq!(drive_shares(-1.0), (0.0, 0.0));
+        assert_eq!(drive_shares(0.0), (0.0, 1.0));
+        assert_eq!(drive_shares(0.09), (0.0, 1.0));
+        assert_eq!(drive_shares(0.4), (0.8, 1.2));
+        assert_eq!(drive_shares(0.5), (1.0, 1.0));
+        assert_eq!(drive_shares(0.95), (1.0, 0.0));
+        assert_eq!(drive_layout(0.0, 1.0), "RWD");
+        assert_eq!(drive_layout(1.0, 0.0), "FWD");
+        assert_eq!(drive_layout(0.8, 1.2), "AWD");
+        assert_eq!(drive_layout(0.0, 0.0), "none");
+    }
+
+    /// Banshee-like parts: Drivetrain with 7 ratios, Wheels with the load split, Engine torque.
+    fn gearbox_parts(m: &mut Fake, shares: (f32, f32)) -> Vec<(&'static str, u64)> {
+        let (dt, gears, wheels, engine) = (0x50_0000u64, 0x60_0000u64, 0x20_0000u64, 0x70_0000u64);
+        let mut d = vec![0u8; 0xf8];
+        d[0x9c..0xa0].copy_from_slice(&74.35f32.to_le_bytes());
+        d[0xa4..0xa8].copy_from_slice(&(-1.0f32).to_le_bytes());
+        d[0xb8..0xc0].copy_from_slice(&le64(gears));
+        d[0xc0..0xc2].copy_from_slice(&7u16.to_le_bytes());
+        d[0xd8..0xdc].copy_from_slice(&(-1.0f32).to_le_bytes());
+        m.put(dt, &d);
+        let g: Vec<u8> = [-3.06f32, 2.36, 1.44, 1.1, 0.86, 0.69, 0.58].iter().flat_map(|v| v.to_le_bytes()).collect();
+        m.put(gears, &g);
+        let mut w = vec![0u8; 0x210];
+        w[0x64..0x68].copy_from_slice(&shares.0.to_le_bytes());
+        w[0x68..0x6c].copy_from_slice(&shares.1.to_le_bytes());
+        m.put(wheels, &w);
+        let mut e = vec![0u8; 0x50];
+        e[0x20..0x24].copy_from_slice(&484.0f32.to_le_bytes());
+        m.put(engine, &e);
+        vec![("Drivetrain", dt), ("Wheels", wheels), ("Engine", engine)]
+    }
+
+    #[test]
+    fn gearbox_reads_gears_drive_and_torque() {
+        let mut m = Fake(BTreeMap::new());
+        let parts = gearbox_parts(&mut m, (0.0, 1.0));
+        let g = gearbox(&m, &parts);
+        assert_eq!(g.forward_gears(), 6);
+        assert_eq!(g.ratios[0], -3.06);
+        assert_eq!(g.top_speed, Some(74.35));
+        assert_eq!(g.torque, Some(484.0));
+        assert_eq!(g.bias_file, Some(0.0));
+        let line = gearbox_line(&g);
+        assert_eq!(line, "6 gears (+R -3.06) 2.36/1.44/1.1/0.86/0.69/0.58 final -1 | top 74.35 m/s (268 km/h) | limiter off | RWD (front 0 rear 1, file 0) | torque 484 N*m");
+    }
+
+    #[test]
+    fn gearbox_flags_shares_that_are_not_the_load_split() {
+        let mut m = Fake(BTreeMap::new());
+        // file bias 0 but shares 0 / 0: the finaliser did not run on this block
+        let parts = gearbox_parts(&mut m, (0.0, 0.0));
+        assert!(gearbox_line(&gearbox(&m, &parts)).contains("none (front 0 rear 0, file 0, NOT the load split)"));
+    }
+
+    #[test]
+    fn gearbox_with_missing_parts_and_bad_arrays() {
+        let mut m = Fake(BTreeMap::new());
+        let parts = gearbox_parts(&mut m, (0.0, 1.0));
+        // no parts at all
+        let g = gearbox(&m, &[]);
+        assert_eq!(g, Gearbox::default());
+        assert_eq!(gearbox_line(&g), "gears ? final ? | top ? | limiter ? | drive ? (file ?) | torque ? N*m");
+        // ratio array shorter in memory than its count: no partial list
+        let dt = parts[0].1;
+        let mut d = m.bytes(dt, 0xf8).unwrap();
+        d[0xc0..0xc2].copy_from_slice(&9u16.to_le_bytes());
+        m.put(dt, &d);
+        assert!(gearbox(&m, &parts).ratios.is_empty());
+        // a huge count is capped, not trusted
+        d[0xc0..0xc2].copy_from_slice(&u16::MAX.to_le_bytes());
+        m.put(dt, &d);
+        m.put(0x60_0000, &vec![0u8; 4 * 64]);
+        assert_eq!(gearbox(&m, &parts).ratios.len(), usize::from(MAX_GEARS));
     }
 }

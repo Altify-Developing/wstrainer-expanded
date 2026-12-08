@@ -270,7 +270,7 @@ const SECTIONS: [(&str, &str, &[usize]); 48] = [
     ("Spawn", "Props and buildings", &[0, 1]),
     ("Money", "Cash, bank, wallet & bank status, no wallet limit, empty the bank", &[85, 13, TOGGLE + 30, 35, 86]),
     ("Keys", "Rebind the menu keys", &[92, 93, 99]),
-    ("Handling", "Mass, drive force, top speed, brakes, grip, suspension of the car you are in; reset to stock", &[150, 151, 152, 153, 154, 155, 156, 157, 158, 159]),
+    ("Handling", "Mass, drive force, top speed, brakes, grip, suspension of the car you are in; reset to stock; engine power, top speed boost, speed limit, gravity, top gear, livery, gearbox info", &[150, 151, 152, 153, 154, 155, 156, 157, 158, 159, crate::vehtune::IDS[0], crate::vehtune::IDS[1], crate::vehtune::IDS[2], crate::vehtune::IDS[3], crate::vehtune::IDS[4], crate::vehtune::IDS[5], crate::vehtune::IDS[6]]),
     ("Body sizes", "Size of each body part for you and your partner, 0.25x to 10x, and chest lift, saved per character", &BODY_SIZES_H),
     ("Actions", "Play the game's own animations and scenarios on you or nearby people: idle, emotes, dances, poses", &ACT_ROOT),
     (crate::actions::CATEGORIES[0], "Game animations", &ACT_0),
