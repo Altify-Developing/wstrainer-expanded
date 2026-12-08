@@ -27,7 +27,7 @@ const MARK: u32 = u32::MAX;
 
 pub const PARTS: [&str; 11] = ["Chest", "Stomach", "Buttocks", "Thighs", "Calves", "Upper arms", "Forearms", "Hands", "Feet", "Neck", "Head"];
 pub const WHO: [&str; 2] = ["you", "partner"];
-pub const STEPS: [f32; 15] = [0.25, 0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 10.0];
+pub const STEPS: [f32; 16] = [0.25, 0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 7.5, 10.0];
 const ONE: u8 = 4;
 const N: usize = PARTS.len();
 pub const ACTIONS: usize = 600;
@@ -51,21 +51,34 @@ macro_rules! j {
     ($($s:literal),*) => { &[$(joaat($s)),*] };
 }
 
-/// Bone groups per part, best first: the first group with any bone in the skeleton is used.
-/// Leaf "roll" helper bones come first where they exist so the limb grows thicker without growing
-/// longer; the main bone is the fallback (its children then scale with it).
-const BONES: [&[&[u32]]; N] = [
-    &[&[0xB9F6_05FE], j!("SKEL_L_Breast", "SKEL_R_Breast", "RB_L_Breast", "RB_R_Breast", "MH_L_Breast", "MH_R_Breast")],
-    &[j!("MH_Belly", "SKEL_Belly", "RB_Belly", "MH_Stomach", "SKEL_Stomach")],
-    &[&[0x3082_960E, 0xB2A7_CDA2, joaat("MH_R_Butt")]],
-    &[j!("RB_L_ThighRoll", "RB_R_ThighRoll"), j!("SKEL_L_Thigh", "SKEL_R_Thigh")],
-    &[j!("SKEL_L_Calf", "SKEL_R_Calf")],
-    &[j!("RB_L_ArmRoll", "RB_R_ArmRoll"), j!("SKEL_L_UpperArm", "SKEL_R_UpperArm")],
-    &[j!("RB_L_ForeArmRoll", "RB_R_ForeArmRoll"), j!("SKEL_L_Forearm", "SKEL_R_Forearm")],
-    &[j!("SKEL_L_Hand", "SKEL_R_Hand")],
-    &[j!("SKEL_L_Foot", "SKEL_R_Foot")],
-    &[j!("RB_Neck_1"), j!("SKEL_Neck_1")],
-    &[j!("SKEL_Head")],
+/// Bones per part, both sides. In this build only helper bones carry a scale lane in the pose
+/// pool (the main SKEL_ bones of thighs, calves, arms, hands, feet, neck and head do not), so
+/// each part names leaf helpers found on Lucia's skeleton by hash and by mirroring the bone tree.
+/// `main` takes the slider factor; `soft` neighbours take its square root so the mesh blends.
+/// Only leaves are listed, so no bone's scale is applied twice through a parent.
+struct Part {
+    main: &'static [u32],
+    soft: &'static [u32],
+}
+
+const BONES: [Part; N] = [
+    // breast L (0xb9f605fe, bone 495) / R (0x9588b38e, 502); their sibling helpers 498 / 505
+    Part { main: &[0xB9F6_05FE, 0x9588_B38E], soft: &[0xD162_4A07, 0xEC1E_6328] },
+    Part { main: j!("MH_Belly", "SKEL_Belly", "RB_Belly", "MH_Stomach", "SKEL_Stomach"), soft: &[] },
+    // MH_L_Butt (77) and its mirror 83, both leaves
+    Part { main: &[0x3082_960E, 0xA6CB_B422], soft: &[] },
+    // thigh rolls: L 37, RB_R_ThighRoll 73
+    Part { main: &[0x5F09_7801, 0x3A4C_DB89], soft: &[] },
+    // calf helpers: L 22, R 58
+    Part { main: &[0x4DA2_EA0D, 0x3F7B_E8FD], soft: &[] },
+    // upper arm leaf helpers: L 184, 185 / R 409, 410
+    Part { main: &[0xAA06_01D5, 0x85B2_D268, 0xCEBA_4B8D, 0xE258_56D8], soft: &[] },
+    // forearm leaf helpers: L 168, 169, 170 / R 393, 405, 406
+    Part { main: &[0x8D54_EDE4, 0x6282_46ED, 0x5448_2A79, 0x9C87_3418, 0x3AC4_61B5, 0x2ABE_C1AA], soft: &[] },
+    Part { main: &[], soft: &[] },
+    Part { main: &[], soft: &[] },
+    Part { main: &[], soft: &[] },
+    Part { main: &[], soft: &[] },
 ];
 
 static AT: AtomicU64 = AtomicU64::new(0);
@@ -84,6 +97,7 @@ static STORE: Mutex<Option<HashMap<u32, [u8; N]>>> = Mutex::new(None);
 static PEDS: Mutex<[(u64, u64); 2]> = Mutex::new([(0, 0); 2]);
 
 struct Bone {
+    soft: bool,
     /// Byte offset of the scale lane inside the pose pool (pools move per frame).
     slot: u64,
     def: [f32; 3],
@@ -521,7 +535,7 @@ fn before(ctx: u64, args: [u64; 3]) {
                 if wrote.len() > 4096 {
                     wrote.clear();
                 }
-                apply(slot, bone.def, f[p], wrote);
+                apply(slot, bone.def, if bone.soft { f[p].sqrt() } else { f[p] }, wrote);
             }
         }
     }
@@ -661,11 +675,15 @@ fn build(ctx: u64) -> Option<Cache> {
         let defs = read::<u64>(sd + 0x28).filter(|&p| ptr_ok(p))?;
         let d = read::<[f32; 4]>(defs + 0x50 * u64::from(v) + 0x20)?;
         let def = [d[0], d[1], d[2]];
-        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { slot: lane, def })
+        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { soft: false, slot: lane, def })
     };
     let parts = BONES
         .iter()
-        .map(|groups| groups.iter().map(|g| g.iter().filter_map(|&h| resolve(h)).collect::<Vec<_>>()).find(|v| !v.is_empty()).unwrap_or_default())
+        .map(|part| {
+            let mut v: Vec<Bone> = part.main.iter().filter_map(|&h| resolve(h)).collect();
+            v.extend(part.soft.iter().filter_map(|&h| resolve(h)).map(|b| Bone { soft: true, ..b }));
+            v
+        })
         .collect();
     Some(Cache { tracks, age: 0, parts })
 }
