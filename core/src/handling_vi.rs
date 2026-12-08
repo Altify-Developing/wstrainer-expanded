@@ -427,6 +427,84 @@ pub fn is_validated(part: &str, off: u64) -> bool {
     VALIDATED.iter().any(|&(p, o)| p == part && o == off)
 }
 
+/// Editor pages, in menu order (HANDLING.md section 19). Every field is on exactly one.
+pub const PAGES: &[&str] = &["Body", "Steering", "Drive and gearbox", "Engine", "Brakes", "Traction and tyres", "Suspension", "Fuel and damage"];
+
+/// The editor page a field belongs to (by part, and by offset inside Wheels, which mixes steering,
+/// drive split, brakes and traction).
+pub fn page(f: &Field) -> &'static str {
+    match (f.part, f.off) {
+        ("Chassis", _) => "Body",
+        ("Wheels", 0..=0x5f) => "Steering",
+        ("Wheels", 0x60..=0x6f) | ("Drivetrain", _) => "Drive and gearbox",
+        ("Engine", _) => "Engine",
+        ("Wheels", 0xb0..=0xdf) => "Brakes",
+        ("Wheels", _) | ("TyreInfo" | "TyreDef", _) => "Traction and tyres",
+        ("Suspension" | "SuspensionInfo", _) => "Suspension",
+        _ => "Fuel and damage",
+    }
+}
+
+/// Whether a field may be written by this build, and if not, why (HANDLING.md section 19).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// in VALIDATED (and its linked field too): presets and handling files may write it
+    Writable,
+    /// a number, but no live test has confirmed it yet: read-only
+    NotValidated,
+    /// written only together with the field it is derived from (steering lock -> 1/lock)
+    Linked,
+    /// shared by every car on that tyre (TyreDef): never writable
+    Global,
+    /// flags, hashes, masks and arrays: never writable
+    NotNumber,
+}
+
+/// Fields written only from another one: (part, source offset, derived offset).
+pub const LINKED: &[(&str, u64, u64)] = &[("Wheels", 0x08, 0x0c)];
+
+pub fn access(f: &Field) -> Access {
+    access_with(f, is_validated)
+}
+
+/// `access` against a given validation list (tests use their own).
+pub fn access_with(f: &Field, validated: impl Fn(&str, u64) -> bool) -> Access {
+    if GLOBAL_BLOCKS.iter().any(|g| g.0 == f.part) {
+        return Access::Global;
+    }
+    if !matches!(f.kind, Kind::F32 | Kind::Vec3) {
+        return Access::NotNumber;
+    }
+    if LINKED.iter().any(|l| l.0 == f.part && l.2 == f.off) {
+        return Access::Linked;
+    }
+    let link_ok = LINKED.iter().find(|l| l.0 == f.part && l.1 == f.off).is_none_or(|l| validated(f.part, l.2));
+    if validated(f.part, f.off) && link_ok { Access::Writable } else { Access::NotValidated }
+}
+
+/// Short label for an Access, used in logs and handling files.
+pub fn access_label(a: Access) -> &'static str {
+    match a {
+        Access::Writable => "validated, writable",
+        Access::NotValidated => "not validated, read-only",
+        Access::Linked => "set with its linked field",
+        Access::Global => "shared by every car on the tyre, read-only",
+        Access::NotNumber => "flags or array, read-only",
+    }
+}
+
+/// Every field grouped by page, in PAGES order, one line each:
+/// `Page: name Part+0xOFF (Conf; access)`.
+pub fn field_pages(validated: impl Fn(&str, u64) -> bool + Copy) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in PAGES {
+        for f in FIELDS.iter().filter(|f| page(f) == *p) {
+            out.push(format!("{p}: {} {}+{:#x} ({:?}; {})", f.name, f.part, f.off, f.conf, access_label(access_with(f, validated))));
+        }
+    }
+    out
+}
+
 /// Bytes a field occupies inside its part.
 pub fn field_len(k: Kind) -> u64 {
     match k {
@@ -684,7 +762,8 @@ pub fn devcmd(g: &Game, args: &[&str]) -> String {
         ["dump"] => true,
         ["gears"] => return gears_cmd(g),
         ["diff" | "verify" | "preset", ..] => return crate::handling_lab::devcmd(g, args),
-        _ => return format!("usage: handling chain | handling dump | handling gears | {}", crate::handling_lab::USAGE),
+        ["file" | "fields", ..] => return crate::handling_file::devcmd(g, args),
+        _ => return format!("usage: handling chain | handling dump | handling gears | {} | {}", crate::handling_lab::USAGE, crate::handling_file::USAGE),
     };
     let Some(v) = crate::vehx::mine_or_nearest(g, 3.0) else { return "no vehicle within 3 m".into() };
     let m = Live;
