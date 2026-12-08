@@ -21,6 +21,22 @@ const LAST_NEAR: f32 = 10.0;
 const NEAR: f32 = 3.0;
 
 static OFF: Mutex<Vec<([u64; 2], u32, u32)>> = Mutex::new(Vec::new());
+/// OFF and ADDED keep records for at most this many peds (the most recently changed). "Clothes off"
+/// near you, run again and again in a long session, would otherwise keep records of every ped
+/// that has since despawned, and hand them to a new ped the game gives the same handle.
+const MAX_TRACKED_PEDS: usize = 128;
+
+/// Keeps only the records of the `max` peds that appear last in `v` (order kept).
+fn keep_recent_peds<T>(v: &mut Vec<T>, ped: impl Fn(&T) -> [u64; 2], max: usize) {
+    let mut recent: Vec<[u64; 2]> = Vec::new();
+    for x in v.iter().rev() {
+        let p = ped(x);
+        if recent.len() < max && !recent.contains(&p) {
+            recent.push(p);
+        }
+    }
+    v.retain(|x| recent.contains(&ped(x)));
+}
 
 fn call(g: &Game, rva: u64, a: u64, b: u64) -> u64 {
     let f = g.base + rva;
@@ -215,7 +231,15 @@ pub fn undress(g: &Game, e: u64, ped: [u64; 2]) -> usize {
     crate::scriptthread::call(move || kits.iter().for_each(|&k| {
         native(REMOVE_OUTFIT_KIT_FROM_PED, &[ped[0], ped[1], u64::from(k)]);
     }));
-    OFF.lock().unwrap().extend(worn.iter().rev().map(|&(kit, var)| (ped, kit, var)));
+    {
+        let mut off = OFF.lock().unwrap();
+        off.extend(worn.iter().rev().map(|&(kit, var)| (ped, kit, var)));
+        keep_recent_peds(&mut off, |x| x.0, MAX_TRACKED_PEDS);
+    }
+    {
+        let mut added = ADDED.lock().unwrap();
+        keep_recent_peds(&mut added, |x| x.0, MAX_TRACKED_PEDS);
+    }
     // Some NPCs (XXL swim thong, beachsexy sarong, bartender fishnet legs) wear their lower piece as a
     // kit tagged as a body part, which garments() skips: same second pass strip_me() does for leads.
     crate::nap(std::time::Duration::from_millis(300));
@@ -882,5 +906,15 @@ mod tests {
         assert!(super::is_cloth(0xbcd9_9747, 0x9311_440f));
         assert!(!super::is_cloth(0x9311_440f, 0x9311_440f));
         assert!(!super::is_cloth(0x9311_440f, 0));
+    }
+
+    #[test]
+    fn only_the_most_recent_peds_keep_records() {
+        let mut v: Vec<([u64; 2], u32)> = vec![([1, 1], 10), ([2, 2], 20), ([1, 1], 11), ([3, 3], 30), ([4, 4], 40), ([3, 3], 31)];
+        super::keep_recent_peds(&mut v, |x| x.0, 2);
+        assert_eq!(v, vec![([3, 3], 30), ([4, 4], 40), ([3, 3], 31)]);
+        let mut few = vec![([5, 5], 1u32)];
+        super::keep_recent_peds(&mut few, |x| x.0, 2);
+        assert_eq!(few.len(), 1);
     }
 }
