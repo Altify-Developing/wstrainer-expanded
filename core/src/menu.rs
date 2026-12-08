@@ -100,6 +100,14 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
 }
 
 unsafe fn keyboard_inner(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // the chat box (chat.rs) first: while it is open it takes every key down
+    if code == HC_ACTION as i32 && !OPEN.load(Ordering::Relaxed) && crate::game_focused() {
+        let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
+        let down = wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize;
+        if crate::chat::on_key(k.vkCode as u16, down, k.flags & LLKHF_ALTDOWN != 0) {
+            return 1;
+        }
+    }
     if code == HC_ACTION as i32 && OPEN.load(Ordering::Relaxed) && crate::game_focused() {
         let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
         let (vk, down, typing) = (k.vkCode as u16, wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize, TYPING.load(Ordering::Relaxed));
@@ -540,6 +548,23 @@ fn load(file: &str, kind: Kind, keep: impl Fn(&str, f32) -> bool) -> Vec<Entry> 
     }
     v.dedup_by(|a, b| a.hash == b.hash);
     v
+}
+
+/// Chat `/car <model>`: the vehicle catalog's (name, hash, size) best matching `query`.
+pub(crate) fn find_vehicle(query: &str) -> Option<(String, u64, f32)> {
+    let mut m = MENU.lock().unwrap();
+    if m.cats[2].is_empty() {
+        load_all(&mut m);
+    }
+    let names: Vec<&str> = m.cats[2].iter().map(|e| e.name.as_str()).collect();
+    let i = crate::chat::best_match(&names, query)?;
+    let e = &m.cats[2][i];
+    Some((e.name.clone(), e.hash, e.size))
+}
+
+/// Chat aliases: the id of a ROOT row by its English label.
+pub(crate) fn root_id(label: &str) -> Option<usize> {
+    ROOT.iter().position(|r| *r == label)
 }
 
 fn load_all(m: &mut Menu) {
@@ -2606,7 +2631,8 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let banner = if open { None } else { closed_banner() };
         let gauge = (!open && banner.is_none()).then(crate::toggles::gauge).flatten();
         let hud_only = !open && banner.is_none() && gauge.is_none();
-        let frame = if open { render(client_h) } else if let Some((t, keys)) = banner { render_prompt(client_h, &t, keys) } else { gauge.and_then(|(v, top)| render_gauge(client_h, v, top)).or_else(|| crate::hud::render(client_h)) };
+        let chat = !open && crate::chat::visible();
+        let frame = if open { render(client_h) } else if chat { crate::chat::render(client_h) } else if let Some((t, keys)) = banner { render_prompt(client_h, &t, keys) } else { gauge.and_then(|(v, top)| render_gauge(client_h, v, top)).or_else(|| crate::hud::render(client_h)) };
         let Some((w, hh, pixels)) = frame else { return };
         let screen = GetDC(std::ptr::null_mut());
         let dc = CreateCompatibleDC(screen);
@@ -2623,7 +2649,7 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
             let old = SelectObject(dc, bmp);
             let m = (client_h as f32 / 1080.0 * 48.0) as i32;
             let c = CORNER.load(Ordering::Relaxed) % 4;
-            let c = if gauge.is_some() { 3 } else if hud_only { 0 } else { c };
+            let c = if chat { 2 } else if gauge.is_some() { 3 } else if hud_only { 0 } else { c };
             let dst = POINT { x: if c & 1 == 1 { origin.x + client_w - w - m } else { origin.x + m }, y: if c & 2 == 2 { origin.y + client_h - hh - m } else { origin.y + m } };
             let size = SIZE { cx: w, cy: hh };
             let src = POINT { x: 0, y: 0 };
@@ -2764,7 +2790,7 @@ unsafe fn wndproc_inner(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             WM_TIMER => {
-                let open = (MENU.lock().unwrap().open || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()) && crate::game_focused();
+                let open = (MENU.lock().unwrap().open || crate::chat::visible() || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()) && crate::game_focused();
                 if open && let Some(gw) = crate::shot::game_window() {
                     let mut r: RECT = std::mem::zeroed();
                     GetClientRect(gw, &mut r);

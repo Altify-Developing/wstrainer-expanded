@@ -20,6 +20,7 @@ mod bodyscale;
 mod build;
 mod car;
 mod character;
+mod chat;
 mod combat;
 mod director;
 mod director_xml;
@@ -286,6 +287,7 @@ fn run() {
     while nap(Duration::from_millis(50)) {
         guard("worker tick", || {
             menu::tick(&g);
+            chat::tick(&g);
             esp::tick(&g);
             garage::tick(&g);
             wanted::tick(&g);
