@@ -93,6 +93,9 @@ static STATE: Mutex<State> = Mutex::new(State { gripless: None, belted: None, dr
 static PAINTED: Mutex<Option<(u64, u32)>> = Mutex::new(None);
 /// The game, from the worker tick, for the paint put-back at unload.
 static GAME: Mutex<Option<Game>> = Mutex::new(None);
+/// (slot, name) of the saved cars, for the slot label, which is drawn every menu frame: read from
+/// the file once, then again only after a save or a slot change (None = read it next time).
+static NAMES: Mutex<Option<Vec<(usize, String)>>> = Mutex::new(None);
 
 fn on(row: usize) -> bool {
     (DRIFT..=RAINBOW).contains(&row) && ON.load(Ordering::Relaxed) >> (row - BASE) & 1 == 1
@@ -153,10 +156,26 @@ pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
 
 fn slot_name(k: usize) -> String {
     let n = k % SLOTS + 1;
-    match read_slot(k) {
-        Some(p) => format!("{n} ({})", p.name),
+    let name = {
+        let mut c = NAMES.lock().unwrap();
+        let all = c.get_or_insert_with(|| crate::log::beside(FILE).and_then(|p| read_text(&p).ok()).map_or_else(Vec::new, |t| names_of(&t)));
+        all.iter().find(|x| x.0 == k).map(|x| x.1.clone())
+    };
+    match name {
+        Some(name) => format!("{n} ({name})"),
         None => format!("{n} ({})", tr("empty")),
     }
+}
+
+/// (slot, name) of each saved car in the file's text.
+fn names_of(text: &str) -> Vec<(usize, String)> {
+    text.lines().filter_map(from_line).map(|(k, p)| (k, p.name)).collect()
+}
+
+/// The slot label reads the file again next time (after a save; a slot change also picks up
+/// edits made to the file by hand).
+fn forget_names() {
+    *NAMES.lock().unwrap() = None;
 }
 
 pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
@@ -164,6 +183,7 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
         SLOT => {
             let k = (SLOT_K.load(Ordering::Relaxed) + if fwd { 1 } else { SLOTS - 1 }) % SLOTS;
             SLOT_K.store(k, Ordering::Relaxed);
+            forget_names();
             label(i)
         }
         SAVE if fwd => save(g, SLOT_K.load(Ordering::Relaxed)),
@@ -414,7 +434,9 @@ fn write_slot(k: usize, p: &Preset) -> bool {
     let Some(path) = crate::log::beside(FILE) else { return false };
     // a file that is there but cannot be read is not overwritten (that would lose the other slots)
     let Ok(text) = read_text(&path) else { return false };
-    std::fs::write(path, with_slot(&text, k, p)).is_ok()
+    let ok = std::fs::write(path, with_slot(&text, k, p)).is_ok();
+    forget_names();
+    ok
 }
 
 fn save(g: &Game, k: usize) -> String {
@@ -486,6 +508,20 @@ mod tests {
         let bytes = [to_line(1, &p("x")).as_bytes(), b"\n0 0 0 0 caf\xe9\n"].concat();
         let lossy = String::from_utf8_lossy(&bytes).into_owned();
         assert_eq!(with_slot(&lossy, 3, &p("d")).lines().filter_map(from_line).map(|x| x.0).collect::<Vec<_>>(), [0, 1, 3]);
+    }
+
+    #[test]
+    fn slot_names_are_cached_until_a_save() {
+        let p = |name: &str| Preset { model: 1, paint: 2, finish: 3, name: name.into(), items: vec![] };
+        let text = format!("{}
+junk
+{}
+", to_line(0, &p("a")), to_line(3, &p("d e")));
+        assert_eq!(names_of(&text), [(0, "a".to_string()), (3, "d_e".to_string())]);
+        *NAMES.lock().unwrap() = Some(vec![(1, "cached".into())]);
+        assert_eq!(slot_name(1), "2 (cached)", "the label uses the cache, not the file");
+        forget_names();
+        assert!(NAMES.lock().unwrap().is_none());
     }
 
     #[test]
