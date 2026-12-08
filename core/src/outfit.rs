@@ -690,14 +690,20 @@ fn add_detail(g: &Game, e: u64, ped: [u64; 2]) {
     if lucia && !has(LUCIA_LOWER.1) {
         add_lower(g, ped);
     }
-    if !lucia
-        && (LOWER_ON.load(std::sync::atomic::Ordering::Relaxed) || lower_add())
+    if donor_lower(lucia, mesh, LOWER_ON.load(std::sync::atomic::Ordering::Relaxed), lower_add())
         && let Some(&(_, slot, donors)) = LOWER.iter().find(|x| x.0 == mesh)
         && !has(slot)
     {
         crate::log!("outfit: ped tone {skin:08x} is not Lucia's {LUCIA_TONE:08x}: lower detail from a tone-matched donor");
         queue_lower(g, ped, slot, donors);
     }
+}
+
+/// The tone-matched donor search runs when the experimental LOWER_ON is set, or as the stand-in for
+/// Lucia's kit on a female upper body whose tone is not hers. "Add lower detail" alone must not start
+/// the donor worker for male bodies (it never added anything to them before).
+fn donor_lower(lucia: bool, mesh: u64, lower_on: bool, add: bool) -> bool {
+    !lucia && (lower_on || add && mesh == FEMALE_UPPER)
 }
 
 /// Lucia's lower kit may go on a ped whose skin tone is hers, or unknown (0).
@@ -936,6 +942,11 @@ mod tests {
         assert!(!super::needs_base(0x1234_5678, &[0x1234_5678]));
         assert!(!super::needs_base(super::BASE, &[]));
         assert!(!super::lucia_fits(0xbcd9_9747));
+        // donor stand-in only for a female body off Lucia's tone; males only with LOWER_ON
+        assert!(super::donor_lower(false, super::FEMALE_UPPER, false, true));
+        assert!(!super::donor_lower(false, super::MALE_UPPER, false, true));
+        assert!(super::donor_lower(false, super::MALE_UPPER, true, true));
+        assert!(!super::donor_lower(true, super::FEMALE_UPPER, true, true));
     }
 
     #[test]
