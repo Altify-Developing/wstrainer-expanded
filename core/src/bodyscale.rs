@@ -340,7 +340,12 @@ const PHYSICS_GAIN_MAX: f32 = 1.4;
 /// Physics gain from size for the ped whose matrix is `mat`: sqrt of the chest and butt factors.
 pub fn physics_gain(mat: u64) -> [f32; 2] {
     let Some(who) = TARGET.iter().position(|t| mat != 0 && t.load(Ordering::Relaxed) == mat) else { return [1.0; 2] };
-    [0, 2].map(|p| knee(f32::from_bits(FACTOR[who][p].load(Ordering::Relaxed)), BONES[p].cap).clamp(STEPS[0], STEPS[STEPS.len() - 1]).sqrt().min(PHYSICS_GAIN_MAX))
+    let hm = heavy_motion(MODEL[who].load(Ordering::Relaxed));
+    [0, 2].map(|p| {
+        let g = knee(f32::from_bits(FACTOR[who][p].load(Ordering::Relaxed)), BONES[p].cap).clamp(STEPS[0], STEPS[STEPS.len() - 1]).sqrt().min(PHYSICS_GAIN_MAX);
+        // XXL meshes: only the extra (above 1x) butt motion is scaled down
+        if p == 2 && g > 1.0 { 1.0 + (g - 1.0) * hm } else { g }
+    })
 }
 
 fn step_of(who: usize, part: usize) -> usize {
@@ -1200,7 +1205,7 @@ fn before(ctx: u64, args: [u64; 3]) {
             }
             if OFFSETS && (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
                 let steps = if p == 0 && !bone.soft { f[LIFT] - 1.0 } else { 0.0 };
-                let (d, r) = if bone.soft { ([0.0; 3], QI) } else { mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, f[CSHAPE], chest_damp(who), &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() }))) };
+                let (d, r) = if bone.soft { ([0.0; 3], QI) } else { mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, f[CSHAPE], chest_damp(who), heavy_motion(MODEL[who].load(Ordering::Relaxed)), &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() }))) };
                 lift(pool, bone, p, f[p], steps, d, r, wrote);
             }
         }
@@ -1429,7 +1434,7 @@ fn rot_now(pool: u64, (lane, def): (Option<u64>, [f32; 4])) -> [f32; 4] {
 /// Gravity sag (chest) and spring-damper motion (butt, thighs) for this frame: a shift in the
 /// bone's parent frame and a turn in its own frame, both from the animated pose, so they follow
 /// the body whether standing or bending.
-fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, shape: f32, cd: f32, m: &[f32; 16], sp: &mut Spring) -> ([f32; 3], [f32; 4]) {
+fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, shape: f32, cd: f32, hm: f32, m: &[f32; 16], sp: &mut Spring) -> ([f32; 3], [f32; 4]) {
     let (from, pg, sg, _) = chest_shape(shape);
     if bone.chain.is_empty() {
         return ([0.0; 3], QI);
@@ -1486,7 +1491,7 @@ fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, shape: f32
     }
     if part == 2 && grow > 0.0 {
         // local x is down for the cheek bones: turning about it moves the back (-y) sideways
-        let yaw = (BUTT_YAW_DEG * grow).min(BUTT_YAW_MAX_DEG).to_radians() / 2.0 * -bone.zout;
+        let yaw = (BUTT_YAW_DEG * grow).min(BUTT_YAW_MAX_DEG).to_radians() / 2.0 * -bone.zout * hm;
         turn = qmul([yaw.sin(), 0.0, 0.0, yaw.cos()], turn);
     }
     if bone.spring && size > 1.0 {
@@ -1509,7 +1514,7 @@ fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, shape: f32
                 }
             }
         }
-        let amp = (0.015 * size.sqrt()).min(0.03);
+        let amp = (0.015 * size.sqrt()).min(0.03) * hm;
         let off: [f32; 3] = std::array::from_fn(|i| (sp.p[i] - w[i]).clamp(-amp, amp));
         let e = [0, 4, 8].map(|o| off[0] * m[o] + off[1] * m[o + 1] + off[2] * m[o + 2]);
         let o = to_parent(e);
@@ -1667,7 +1672,26 @@ fn natural_cap(who: usize, part: usize, eff: f32) -> f32 {
         return eff;
     }
     let m = f32::from_bits(NATURAL[who][2].load(Ordering::Relaxed));
-    butt_cap(m, eff)
+    butt_cap(heavy_gauge(m, MODEL[who].load(Ordering::Relaxed)), eff)
+}
+
+/// XXL meshes (clipping review C: trailerpark lobed and bulging sideways in walk / run, blocky in
+/// stand / lie_up; fitness_sport_xxl milder in bend). Their heaviness is in the mesh, not in the
+/// hip helpers: the gauge reads about 1.00 (matrix.log), the same as Lucia, so butt_cap never
+/// fired on them. These models read as HEAVY_GAUGE for the cap, and their butt motion (cheek
+/// yaw, spring offset, game physics gain) is scaled by HEAVY_MOTION. Model hashes from
+/// matrix.log: trailerpark_casual_xxl_low, fitness_sport_xxl_mid, tourist_swim_xxl_low / _mid.
+/// Every other model (Lucia, Vicki, Mandy, ...) is untouched.
+const HEAVY_MODELS: [u32; 4] = [0x1bca_28f9, 0xa398_811d, 0x1d75_bd33, 0xb17b_57d3];
+const HEAVY_GAUGE: f32 = 1.40;
+const HEAVY_MOTION: f32 = 0.5;
+
+fn heavy_gauge(m: f32, model: u32) -> f32 {
+    if HEAVY_MODELS.contains(&model) { if m.is_finite() { m.max(HEAVY_GAUGE) } else { HEAVY_GAUGE } } else { m }
+}
+
+fn heavy_motion(model: u32) -> f32 {
+    if HEAVY_MODELS.contains(&model) { HEAVY_MOTION } else { 1.0 }
 }
 
 fn butt_cap(m: f32, eff: f32) -> f32 {
@@ -2120,6 +2144,24 @@ mod tests {
         // shrinking is never capped
         assert_eq!(butt_cap(1.5, 0.8), 0.8);
         assert_eq!(butt_cap(f32::NAN, 1.4), 1.4);
+    }
+
+    #[test]
+    fn normal_bodies_unchanged_by_heavy_guard() {
+        // Lucia, Vicki, Mandy (model hashes and butt gauges from measure.log / matrix.log): the
+        // cap input, the cap output and the motion scale are exactly what they were before
+        for (model, m) in [(0xae24_49efu32, 1.0172786f32), (0x13ee_48c8, 1.0), (0xd7c0_cdff, 1.1943698)] {
+            assert_eq!(heavy_gauge(m, model).to_bits(), m.to_bits());
+            assert_eq!(heavy_motion(model), 1.0);
+            for eff in [0.8f32, 1.0, 1.2, 1.3, 1.5, 2.0, 3.0] {
+                assert_eq!(butt_cap(heavy_gauge(m, model), eff).to_bits(), butt_cap(m, eff).to_bits());
+            }
+        }
+        // trailerpark (gauge 1.004): now capped and motion halved
+        let t = 0x1bca_28f9;
+        assert!(butt_cap(heavy_gauge(1.0042802, t), 1.5) <= BUTT_TOTAL_MAX / HEAVY_GAUGE + 1e-4);
+        assert_eq!(heavy_motion(t), HEAVY_MOTION);
+        assert_eq!(heavy_gauge(f32::NAN, t), HEAVY_GAUGE);
     }
 
     #[test]
