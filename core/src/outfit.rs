@@ -355,6 +355,22 @@ pub fn worn_dump(g: &Game, me: bool) -> String {
     format!("{} ({:016x}): {} kits: {}", label(g, e, player), model_of(e), l.len(), l.iter().map(|(k, v, i)| format!("{k:08x}:{v:08x}:{i:08x}")).collect::<Vec<_>>().join(" "))
 }
 
+/// Diagnostic for body sizes: the player's worn kits, marking the skin detail kits the
+/// clothes-off code adds (and whether this session still tracks them as added).
+pub fn detail_report(g: &Game) -> String {
+    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    let l = worn(g, me, true);
+    let det: Vec<String> = l.iter().filter(|x| DETAIL.iter().any(|d| d.0 == x.0)).map(|x| format!("{:08x}", x.0)).collect();
+    format!(
+        "{} kits worn, skin detail kits worn {:?}, tracked as added {}, clothes-off file {}; all: {}",
+        l.len(),
+        det,
+        ADDED.lock().unwrap().len(),
+        active(),
+        l.iter().map(|(k, v, i)| format!("{k:08x}:{v:08x}:{i:08x}")).collect::<Vec<_>>().join(" ")
+    )
+}
+
 pub fn wear_near(g: &Game, kit: u32, var: u32, flags: u64) -> String {
     let Some((_, ped, player)) = target(g, false) else { return "nobody near".into() };
     if player {

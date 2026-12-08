@@ -470,6 +470,15 @@ fn tick_now(g: &Game) {
             f[1]
         );
     }
+    if diag {
+        static LAST_DETAIL: Mutex<String> = Mutex::new(String::new());
+        let r = crate::outfit::detail_report(g);
+        let mut l = LAST_DETAIL.lock().unwrap();
+        if *l != r {
+            log!("body sizes: worn on player: {r}");
+            *l = r;
+        }
+    }
     for who in 0..2 {
         let (ped, ctx) = peds[who];
         let want = ped != 0 && FACTOR[who].iter().any(|f| f.load(Ordering::Relaxed) != 1.0f32.to_bits());
