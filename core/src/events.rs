@@ -252,8 +252,13 @@ pub fn activate(_g: &Game, t: usize) -> String {
 /// `event list` | `event stop` | `event <name> [stack]` (program name or part of the friendly name).
 pub fn devcmd_file(_g: &Game) {
     let Some(path) = crate::log::beside("eventcmd.txt") else { return };
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
-    let _ = std::fs::remove_file(&path);
+    // moved aside first, so a line written while these run is not removed unread
+    let work = path.with_extension("processing");
+    if std::fs::rename(&path, &work).is_err() {
+        return;
+    }
+    let text = std::fs::read_to_string(&work).unwrap_or_default();
+    let _ = std::fs::remove_file(&work);
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let w: Vec<&str> = line.split_whitespace().collect();
         let out = match w.as_slice() {

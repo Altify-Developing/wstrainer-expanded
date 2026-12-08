@@ -80,7 +80,8 @@ fn scan_slots() -> HashMap<String, u32> {
 }
 
 fn car_hash(veh: u64) -> u64 {
-    read::<u64>(veh + 0x20).filter(|&mi| ptr_ok(mi)).and_then(|mi| read::<u64>(mi + 0x60)).unwrap_or(0)
+    // the model info's own key (the partner swap makes one report Lucia's)
+    read::<u64>(veh + 0x20).filter(|&mi| ptr_ok(mi)).and_then(|mi| read::<u64>(mi + 0x60).map(|k| crate::swap::true_key(mi, k))).unwrap_or(0)
 }
 
 fn sample(g: &Game) -> Option<(u64, Spot)> {
