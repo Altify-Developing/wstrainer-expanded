@@ -115,6 +115,14 @@ pub fn held() -> bool {
     HOLD.load(Ordering::Relaxed)
 }
 
+/// Sets the "Block game saves" switch (settings load). Off just drops the hold; on puts the hooks in.
+pub fn set_hold(on: bool) {
+    if on != HOLD.load(Ordering::Relaxed) {
+        let r = toggle_hold();
+        crate::log!("nosave: hold from settings: {r}");
+    }
+}
+
 pub fn toggle_hold() -> String {
     let on = !HOLD.load(Ordering::Relaxed);
     if on {
