@@ -21,6 +21,7 @@
 use crate::handling_lab::{self as lab, Write};
 use crate::handling_vi::{self as vi, Access, Field, Inst, Kind, Mem};
 use crate::locate::Game;
+use crate::lang::tr;
 use std::fmt::Write as _;
 
 pub const USAGE: &str = "handling fields [page] | handling file save [tag] | handling file load [tag] [dry] | handling file list";
@@ -247,7 +248,7 @@ pub struct Load {
 /// A file of another model is refused.
 pub fn plan_load(m: &impl Mem, insts: &[Inst], h: &HFile, model: u32, validated: impl Fn(&str, u64) -> bool + Copy) -> Result<Load, String> {
     if h.model != model {
-        return Err(format!("the file is for model {:08x}, this car is {model:08x}; nothing written", h.model));
+        return Err(tr("the file is for model {file}, this car is {car}; nothing written").replacen("{file}", &format!("{:08x}", h.model), 1).replacen("{car}", &format!("{model:08x}"), 1));
     }
     let mut out = Load::default();
     for b in &h.blocks {
@@ -344,7 +345,7 @@ pub fn save(g: &Game, tag: Option<&str>) -> Result<(String, usize), String> {
     let insts = vi::instances(&vi::Live, &l.parts, &mut Vec::new());
     let h = capture(&vi::Live, l.name, l.parent, &insts);
     let n = h.blocks.iter().map(|b| b.values.len()).sum();
-    let path = crate::log::beside(&file_name(l.name, tag)).ok_or("no log folder")?;
+    let path = crate::log::beside(&file_name(l.name, tag)).ok_or(tr("no log folder"))?;
     std::fs::write(&path, to_toml(&h, vi::is_validated)).map_err(|e| format!("{}: {e}", path.display()))?;
     crate::log!("handling file: vehicle {:#x} entry {:08x}: {n} values saved to {}", l.vehicle, l.name, path.display());
     Ok((path.display().to_string(), n))
@@ -357,7 +358,7 @@ pub type Counts = (usize, usize, usize);
 pub fn load(g: &Game, tag: Option<&str>, dry: bool) -> Result<Counts, String> {
     check_tag(tag)?;
     let l = lab::live(g, true)?;
-    let path = crate::log::beside(&file_name(l.name, tag)).ok_or("no log folder")?;
+    let path = crate::log::beside(&file_name(l.name, tag)).ok_or(tr("no log folder"))?;
     let meta = std::fs::metadata(&path).map_err(|_| format!("no file {}", path.display()))?;
     if meta.len() > MAX_BYTES {
         return Err(format!("{}: bigger than {MAX_BYTES} bytes", path.display()));
@@ -381,7 +382,7 @@ pub fn load(g: &Game, tag: Option<&str>, dry: bool) -> Result<Counts, String> {
             crate::log!("handling file load {:08x}: {w} of {n} values written (every car of this model), {s} skipped, {same} already equal", l.name);
             Ok((w, s, same))
         }
-        Err(e) => Err(format!("refused: {e}")),
+        Err(e) => Err(format!("{}: {e}", tr("refused"))),
     }
 }
 
