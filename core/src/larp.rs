@@ -1,7 +1,7 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 //
-// The host program's own switches, through functions a patched larp exports (larp_set_option,
-// larp_mnk_enabled). A larp without them leaves these rows saying so.
+// The host program's own switches, through functions a patched larp exports (larp_set_option_temp
+// or, on older larps, larp_set_option; larp_mnk_enabled). A larp without them leaves these rows saying so.
 
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
@@ -101,14 +101,23 @@ pub fn switch_layout() -> String {
     if load_layout(to) { format!("GTA {to} keys") } else { format!("bindings-gta{to}.ini not loaded") }
 }
 
+/// Which larp export sets an option: `larp_set_option_temp` (newer larp: this run only, the
+/// settings file keeps its value) when the exe has it, else `larp_set_option` (older larp:
+/// written to the settings file). The bool is true for the run-only one.
+fn option_setter(temp: Option<usize>, lasting: Option<usize>) -> Option<(usize, bool)> {
+    temp.map(|f| (f, true)).or(lasting.map(|f| (f, false)))
+}
+
 fn set_mnk(turn_on: bool) -> String {
-    let Some(f) = export(c"larp_set_option") else { return "this larp has no switch for mods".into() };
+    // resolved on every switch: the host exe can be an older or newer larp
+    let Some((f, this_run)) = option_setter(export(c"larp_set_option_temp"), export(c"larp_set_option")) else { return "this larp has no switch for mods".into() };
     let f: SetOption = unsafe { std::mem::transmute(f) };
     let value: &std::ffi::CStr = if turn_on { c"on" } else { c"off" };
     if unsafe { f(c"darner_mouse".as_ptr().cast(), value.as_ptr().cast()) } == 0 {
+        crate::log!("larp: {} refused darner_mouse {}", if this_run { "larp_set_option_temp" } else { "larp_set_option" }, if turn_on { "on" } else { "off" });
         return "the host refused the switch".into();
     }
-    crate::log!("larp: mouse and keyboard {}", if turn_on { "on" } else { "off" });
+    crate::log!("larp: mouse and keyboard {} ({})", if turn_on { "on" } else { "off" }, if this_run { "this run only, larp_set_option_temp" } else { "saved to larp's settings, larp_set_option" });
     if turn_on { "Mouse & keyboard on".into() } else { "Controller: PlayStation buttons".into() }
 }
 
@@ -155,5 +164,27 @@ pub fn context_tick(g: &crate::locate::Game) {
         let f: SetInputContext = unsafe { std::mem::transmute(f) };
         unsafe { f(now) };
         crate::log!("larp: input context {}", ["foot", "vehicle", "aircraft"][now as usize]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::option_setter;
+
+    #[test]
+    fn run_only_setter_is_preferred() {
+        assert_eq!(option_setter(Some(0x20), Some(0x10)), Some((0x20, true)));
+    }
+
+    #[test]
+    fn older_larp_falls_back_to_the_lasting_setter() {
+        assert_eq!(option_setter(None, Some(0x10)), Some((0x10, false)));
+        assert_eq!(option_setter(None, None), None);
+    }
+
+    #[test]
+    fn the_test_exe_has_no_larp_exports() {
+        assert!(super::export(c"larp_set_option_temp").is_none() && super::export(c"larp_set_option").is_none());
+        assert_eq!(super::set_mnk(true), "this larp has no switch for mods");
     }
 }

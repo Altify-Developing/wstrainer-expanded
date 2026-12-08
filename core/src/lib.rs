@@ -108,6 +108,57 @@ pub(crate) fn stopping() -> bool {
     STOP.load(Ordering::Relaxed)
 }
 
+/// Rounds of stop jobs at unload (each waits at most 1 s per list that still has programs).
+const UNLOAD_STOP_ROUNDS: usize = 3;
+
+/// Unload: stop the robberies and random events we started. Jobs run only when a game script
+/// reaches the hook; if the elected script thread is idle, each round first lets any script
+/// thread take the queue (scriptthread::reelect) and stops only what is still listed. If the
+/// game runs no script at all (paused, loading), the programs are left running and logged:
+/// they are the game's own and end on their own or when the game reloads.
+fn stop_started_at_unload() {
+    robbery::set_keep(0);
+    if !scriptthread::is_open() {
+        let (r, e) = (robbery::pending(), events::pending());
+        if r + e > 0 {
+            log!("unload: script-thread hook not installed, {r} started robberies and {e} started events left running");
+        }
+        return;
+    }
+    let parts: [(&dyn Fn() -> usize, &dyn Fn() -> String); 2] = [(&robbery::pending, &robbery::stop_all), (&events::pending, &events::stop_all)];
+    let (said, left, rounds) = retry_stop(UNLOAD_STOP_ROUNDS, scriptthread::reelect, &parts);
+    log!("unload: {} (round {rounds} of {UNLOAD_STOP_ROUNDS})", said.join("; "));
+    if left.iter().any(|&n| n > 0) {
+        log!(
+            "unload: WARNING {} started robberies and {} started events NOT stopped: no game script thread ran a job in {UNLOAD_STOP_ROUNDS} tries (game paused or loading?). They are left running and end on their own or when the game reloads",
+            left[0],
+            left[1]
+        );
+    }
+}
+
+/// Runs each part's `stop` until its `left` is 0, for at most `rounds` rounds, calling `nudge`
+/// before each round. The first round stops every part (its list may fill from a job still
+/// queued); later rounds only the parts with something left. Returns each part's last message,
+/// what is left of each and the rounds used.
+fn retry_stop(rounds: usize, nudge: impl Fn(), parts: &[(&dyn Fn() -> usize, &dyn Fn() -> String)]) -> (Vec<String>, Vec<usize>, usize) {
+    let mut said = vec![String::new(); parts.len()];
+    let mut used = 0;
+    for round in 0..rounds.max(1) {
+        if round > 0 && parts.iter().all(|(left, _)| left() == 0) {
+            break;
+        }
+        used = round + 1;
+        nudge();
+        for (i, (left, stop)) in parts.iter().enumerate() {
+            if round == 0 || left() > 0 {
+                said[i] = stop();
+            }
+        }
+    }
+    (said, parts.iter().map(|(left, _)| left()).collect(), used)
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ws_start(dir: *const u16) -> i32 {
     let len = (0..).take_while(|&i| unsafe { *dir.add(i) } != 0).count();
@@ -125,8 +176,7 @@ pub extern "C" fn ws_stop() {
         let _ = worker.join();
     }
     // end the robberies and random events we started while the script thread still runs jobs
-    robbery::set_keep(0);
-    log!("unload: {}; {}", robbery::stop_all(), events::stop_all());
+    stop_started_at_unload();
     wallet::restore();
     handling::restore_all();
     toggles::shutdown();
@@ -245,4 +295,57 @@ static NOTICE: &str = "\n\n==== worldsmith by worldsmithh and the worldsmith con
 #[unsafe(no_mangle)]
 pub extern "C" fn ws_notice() -> *const u8 {
     NOTICE.as_ptr()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retry_stop;
+    use std::cell::Cell;
+
+    #[test]
+    fn retry_stop_nudges_and_retries_only_what_is_left() {
+        // robbery list empties on the 2nd try; events never answer
+        let (rob_left, ev_left) = (Cell::new(2usize), Cell::new(1usize));
+        let (rob_calls, ev_calls, nudges) = (Cell::new(0), Cell::new(0), Cell::new(0));
+        let rl = || rob_left.get();
+        let el = || ev_left.get();
+        let rs = || {
+            rob_calls.set(rob_calls.get() + 1);
+            if rob_calls.get() == 2 {
+                rob_left.set(0);
+                "stopped 2".to_string()
+            } else {
+                "busy".to_string()
+            }
+        };
+        let es = || {
+            ev_calls.set(ev_calls.get() + 1);
+            "busy".to_string()
+        };
+        let parts: [(&dyn Fn() -> usize, &dyn Fn() -> String); 2] = [(&rl, &rs), (&el, &es)];
+        let (said, left, rounds) = retry_stop(3, || nudges.set(nudges.get() + 1), &parts);
+        assert_eq!(said, ["stopped 2", "busy"]);
+        assert_eq!(left, [0, 1]);
+        assert_eq!((rounds, nudges.get(), rob_calls.get(), ev_calls.get()), (3, 3, 2, 3));
+    }
+
+    #[test]
+    fn retry_stop_runs_every_part_once_and_stops_when_done() {
+        let calls = Cell::new(0);
+        let none = || 0usize;
+        let stop = || {
+            calls.set(calls.get() + 1);
+            "stopped 0".to_string()
+        };
+        let parts: [(&dyn Fn() -> usize, &dyn Fn() -> String); 2] = [(&none, &stop), (&none, &stop)];
+        let (said, left, rounds) = retry_stop(3, || {}, &parts);
+        assert_eq!((said.len(), left, rounds, calls.get()), (2, vec![0, 0], 1, 2));
+    }
+
+    #[test]
+    fn unload_stop_without_the_hook_returns_at_once() {
+        let t = std::time::Instant::now();
+        super::stop_started_at_unload();
+        assert!(t.elapsed() < std::time::Duration::from_millis(500));
+    }
 }

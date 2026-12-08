@@ -173,6 +173,11 @@ pub fn stop_all() -> String {
     }
 }
 
+/// How many started programs are still on the list (not yet stopped).
+pub fn pending() -> usize {
+    started().len()
+}
+
 pub fn keep_label() -> String {
     format!("Keep robberies running: {}", KEEP_N.load(Ordering::Relaxed))
 }

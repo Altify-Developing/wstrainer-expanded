@@ -239,6 +239,11 @@ pub fn stop_all() -> String {
     }
 }
 
+/// How many started programs are still on the list (not yet stopped).
+pub fn pending() -> usize {
+    started().len()
+}
+
 pub fn label(t: usize) -> String {
     match t {
         STOP => "Stop event".into(),

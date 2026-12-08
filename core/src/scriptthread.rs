@@ -210,6 +210,19 @@ pub fn remove() {
     AFFINE.lock().unwrap().clear();
 }
 
+/// True while the hook is installed and takes jobs (false before install, after remove, in tests).
+pub fn is_open() -> bool {
+    OPEN.load(Ordering::SeqCst)
+}
+
+/// Unload nudge: jobs run only on the elected game script thread, and another thread takes over
+/// only after the elected one has been silent for 1 s. Forgetting the election lets the next
+/// script thread that reaches the hook run the queue at once (the per-frame work moves with it,
+/// as on a normal takeover). It cannot make an idle game run scripts.
+pub fn reelect() {
+    ELECTED.store(u64::MAX, Ordering::SeqCst);
+}
+
 pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
     if !OPEN.load(Ordering::SeqCst) {
         return None;

@@ -29,6 +29,10 @@ pub fn set_god(g: &Game, ped: u64, on: bool) {
     if entity_cmd(g.base, ped, SET_ENTITY_INVINCIBLE, &[u64::from(on)]).is_some() {
         return;
     }
+    god_on_game(g, ped, on);
+}
+
+fn god_on_game(g: &Game, ped: u64, on: bool) {
     let base = g.base;
     on_game(move || unsafe {
         let f: unsafe extern "system" fn(u64, i32, f32) = std::mem::transmute(base + 0x04be_3640);
@@ -42,6 +46,10 @@ pub fn set_ammo(g: &Game, ped: u64, on: bool) {
     if entity_cmd(g.base, ped, SET_PED_INFINITE_AMMO_CLIP, &[u64::from(on)]).is_some() && entity_cmd(g.base, ped, SET_PED_INFINITE_AMMO_ALL_WEAPONS, &[u64::from(on)]).is_some() {
         return;
     }
+    ammo_on_game(g, ped, on);
+}
+
+fn ammo_on_game(g: &Game, ped: u64, on: bool) {
     let (base, id) = (g.base, read::<u32>(ped + 0x9c).unwrap_or(0));
     on_game(move || unsafe {
         let inv_of: unsafe extern "system" fn(u32) -> u64 = std::mem::transmute(base + 0x050a_b0d0);
@@ -60,6 +68,10 @@ pub fn set_stamina(g: &Game, ped: u64, on: bool) {
     if entity_cmd(g.base, ped, SET_PED_CONFIG_FLAG, &[u64::from(INFINITE_STAMINA_FLAG), u64::from(on)]).is_some() {
         return;
     }
+    stamina_on_game(g, ped, on);
+}
+
+fn stamina_on_game(g: &Game, ped: u64, on: bool) {
     let base = g.base;
     on_game(move || unsafe {
         let f: unsafe extern "system" fn(u64, u32, u8) = std::mem::transmute(base + 0x0126_7370);
@@ -124,13 +136,85 @@ pub fn tick(g: &Game) {
         return;
     }
     let Ok(ped) = crate::game::player_ped(g) else { return };
-    if god {
-        set_god(g, ped, true);
+    // Every 2 s on the worker: one script-thread job for all three, bounded by POLL (not the 5 s
+    // of entity_cmd), so a stalled script thread (loading, pause) does not hold the menu.
+    let open = crate::scriptthread::is_open();
+    let base = g.base;
+    let ran = if open {
+        crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
+            use crate::scriptthread::{handle_of, native};
+            let h = handle_of(base, ped);
+            let one = |id: u64, rest: &[u64]| native(id, &[&h[..], rest].concat()).is_some();
+            [
+                !god || one(SET_ENTITY_INVINCIBLE, &[1]),
+                !ammo || (one(SET_PED_INFINITE_AMMO_CLIP, &[1]) && one(SET_PED_INFINITE_AMMO_ALL_WEAPONS, &[1])),
+                !stamina || one(SET_PED_CONFIG_FLAG, &[u64::from(INFINITE_STAMINA_FLAG), 1]),
+            ]
+        })
+    } else {
+        None
+    };
+    static STALLED: AtomicBool = AtomicBool::new(false);
+    let stalled = open && ran.is_none();
+    if STALLED.swap(stalled, Ordering::Relaxed) != stalled {
+        if stalled {
+            crate::log!("player: script thread did not answer in {:?}; god mode / ammo / stamina keep their last state, retried every 2 s", crate::scriptthread::POLL);
+        } else {
+            crate::log!("player: script thread answers again; god mode / ammo / stamina reapplied");
+        }
     }
-    if ammo {
-        set_ammo(g, ped, true);
+    let fallbacks: [(bool, fn(&Game, u64, bool)); 3] = [(god, god_on_game), (ammo, ammo_on_game), (stamina, stamina_on_game)];
+    for (i, (want, on_game_fn)) in fallbacks.into_iter().enumerate() {
+        if want && after_poll(open, ran.map(|r| r[i])) == Reapply::GameThread {
+            on_game_fn(g, ped, true);
+        }
     }
-    if stamina {
-        set_stamina(g, ped, true);
+}
+
+/// What the player tick does for one switch after asking the script thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reapply {
+    /// The script thread set it.
+    Done,
+    /// No script-thread hook, or the command is not bound: set it on the game thread.
+    GameThread,
+    /// The hook is there but did not answer within POLL: leave it as last applied, the next tick
+    /// tries again (a game-thread write while the game is stalled would only wait too).
+    KeepLast,
+}
+
+/// `open`: the script-thread hook takes jobs; `ran`: None = no answer in time, Some(bound) = the
+/// job ran and the command was (or was not) bound.
+fn after_poll(open: bool, ran: Option<bool>) -> Reapply {
+    match (open, ran) {
+        (false, _) | (true, Some(false)) => Reapply::GameThread,
+        (true, None) => Reapply::KeepLast,
+        (true, Some(true)) => Reapply::Done,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Reapply, after_poll};
+
+    #[test]
+    fn timeout_keeps_the_last_state() {
+        assert_eq!(after_poll(true, None), Reapply::KeepLast);
+    }
+
+    #[test]
+    fn no_hook_or_unbound_command_uses_the_game_thread() {
+        assert_eq!(after_poll(false, None), Reapply::GameThread);
+        assert_eq!(after_poll(true, Some(false)), Reapply::GameThread);
+    }
+
+    #[test]
+    fn answered_is_done() {
+        assert_eq!(after_poll(true, Some(true)), Reapply::Done);
+    }
+
+    #[test]
+    fn hook_is_closed_in_tests() {
+        assert!(!crate::scriptthread::is_open());
     }
 }
