@@ -35,6 +35,20 @@ const MAX_PEOPLE: usize = 10;
 /// Animation flags as the scripts pass them: 1 loops, 2 holds the last frame.
 const LOOP: u64 = 1;
 const HOLD: u64 = 2;
+/// Our own marker bits above the game's flags, stripped before the clip plays.
+/// GROUND: the clip's mover sits on the floor, so the ped's origin (normally ~1 m up, the capsule
+/// centre) is moved down to the ground and frozen there; without it ground clips float.
+const GROUND: u64 = 1 << 40;
+/// SLOW: blend in over 1 s instead of 0.25 s, so a full-body clip settles instead of popping back.
+const SLOW: u64 = 1 << 41;
+const OUR_BITS: u64 = GROUND | SLOW;
+/// Ground clips: the ped's origin goes this far above the probed ground.
+const GROUND_LIFT: f32 = 0.02;
+/// `act clear_near`: peds within this many metres of you are deleted (capture spot cleanup).
+const CLEAR_RADIUS: f32 = 8.0;
+const FREEZE_ENTITY_POSITION: u64 = 0x294E_68AB_8261_0485;
+const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xAD73_8C3C_7C30_C61B;
+const DELETE_PED: u64 = 0x066C_9A3A_33F1_0EBF;
 
 pub const fn joaat(s: &str) -> u32 {
     let b = s.as_bytes();
@@ -287,8 +301,13 @@ const LIST: &[(&str, &str, usize, Kind)] = &[
     ("scene_bedroom", "Scene: bedroom (two)", 5, Scene(52)),
     // Ground lying clips played directly. "sunbathe" above is a beach-chair scenario: started in place
     // without a chair it never begins, so the ped stays standing. These need no surface or prop.
-    ("lie_up", "Lie face up (sunbathe on the ground)", 5, a("ambient@scenarios@lying@ground@sunbathe@faceup@female_a@average@base", "base", LOOP)),
-    ("lie_down", "Lie face down (sunbathe on the ground)", 5, a("ambient@scenarios@lying@ground@sunbathe@facedown@female_a@average@base", "base", LOOP)),
+    // GROUND: snapped to the floor (they floated 0.5-1 m at the capsule height before).
+    ("lie_up", "Lie face up (sunbathe on the ground)", 5, a("ambient@scenarios@lying@ground@sunbathe@faceup@female_a@average@base", "base", LOOP | GROUND)),
+    ("lie_down", "Lie face down (sunbathe on the ground)", 5, a("ambient@scenarios@lying@ground@sunbathe@facedown@female_a@average@base", "base", LOOP | GROUND)),
+    // Clip versions of sit_ground_drink / bend_over: the scenarios want a prop (can) or a shelf and
+    // mostly left her standing. These need neither.
+    ("sit_ground_clip", "Sit on the ground (clip, no prop)", 5, a("ambient@scenarios@sit@ground@bored@female_a@average@base", "base", LOOP | GROUND)),
+    ("bend_hold", "Bend over (clip, held)", 5, a("ambient@scenarios@stand@browse@lowshelf@female_a@average@base", "base", LOOP | SLOW)),
     // More solo scenarios. Every name below hashes to a member of the 1.0.2.1 scenario enum
     // (checked by joaat against its 1557 hashes; see MOVES.md, "Group activities (game)").
     ("cheer_smoke", "Cheer with a cigarette", 1, s("stand_cheer_smoke")),
@@ -443,6 +462,23 @@ mod tests {
             assert!(matches!(k, Anim(..)), "{n} must play a clip, not a scenario that needs a chair");
         }
     }
+
+    #[test]
+    fn ground_clips_snap_and_bend_holds() {
+        let k = |n: &str| LIST.iter().find(|x| x.0 == n).unwrap().3;
+        for n in ["lie_up", "lie_down", "sit_ground_clip"] {
+            assert!(matches!(k(n), Anim(_, _, fl) if fl & GROUND != 0 && fl & LOOP != 0), "{n}");
+        }
+        assert!(matches!(k("sit_ground_clip"), Anim(d, ..) if d == joaat("ambient@scenarios@sit@ground@bored@female_a@average@base")));
+        let Anim(d, c, fl) = k("bend_hold") else { panic!("bend_hold must be a clip") };
+        assert!(fl & LOOP != 0 && fl & SLOW != 0);
+        let b = anim_params(d, c, fl);
+        assert_eq!(f32::from_le_bytes(b[0x20..0x24].try_into().unwrap()), 1.0);
+        // our marker bits never reach the game
+        assert_eq!(u64::from_le_bytes(b[0x38..0x40].try_into().unwrap()), LOOP);
+        let Anim(d, c, fl) = k("lie_up") else { panic!() };
+        assert_eq!(u64::from_le_bytes(anim_params(d, c, fl)[0x38..0x40].try_into().unwrap()), LOOP);
+    }
 }
 
 /// Menu item ids: STOP and TARGET, then one per action.
@@ -528,6 +564,7 @@ pub fn run_by_name(g: &Game, name: &str, all: bool) -> String {
     match name {
         "stop" => stop(g),
         "list" => LIST.iter().map(|e| e.0).collect::<Vec<_>>().join(" "),
+        "clear_near" => clear_near(g),
         n => match LIST.iter().position(|e| e.0 == n) {
             Some(i) => match LIST[i].3 {
                 Scene(k) => crate::scene::play(g, k, *crate::scene::CAST.lock().unwrap()),
@@ -574,10 +611,11 @@ fn anim_params(dict: u32, clip: u32, flags: u64) -> [u8; 0xA0] {
     put(&mut b, 0x10, &0.0f32.to_le_bytes());
     put(&mut b, 0x14, &1.0f32.to_le_bytes());
     put(&mut b, 0x18, &1.0f32.to_le_bytes());
-    put(&mut b, 0x20, &0.25f32.to_le_bytes());
-    put(&mut b, 0x24, &0.25f32.to_le_bytes());
+    let blend = if flags & SLOW != 0 { 1.0f32 } else { 0.25 };
+    put(&mut b, 0x20, &blend.to_le_bytes());
+    put(&mut b, 0x24, &blend.to_le_bytes());
     put(&mut b, 0x28, &(-1i32).to_le_bytes());
-    put(&mut b, 0x38, &flags.to_le_bytes());
+    put(&mut b, 0x38, &(flags & !OUR_BITS).to_le_bytes());
     put(&mut b, 0x50, &(-1.0f32).to_le_bytes());
     b
 }
@@ -640,8 +678,22 @@ fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool) -> String {
         return format!("{name}: the animation did not load");
     }
     let base = g.base;
+    // ground clips: each ped's ground position, probed before the script-thread call
+    let grounded = matches!(kind, Anim(_, _, fl) if fl & GROUND != 0);
+    let mut floor: Vec<(u64, [f32; 3])> = Vec::new();
+    if grounded {
+        let me_ent = crate::game::player_ped(g).ok();
+        for e in me_ent.into_iter().filter(|_| !all).chain(others.iter().copied()).take(MAX_PEOPLE + 1) {
+            if let Some(p) = crate::game::world_position(e)
+                && let Some(gz) = crate::spawn::ground_z(g, p[0], p[1], p[2] + 1.5)
+            {
+                floor.push((e, [p[0], p[1], gz + GROUND_LIFT]));
+            }
+        }
+    }
     let done = st::call(move || {
         let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;
+        let floor: Vec<([u64; 2], [f32; 3])> = floor.into_iter().map(|(e, w)| (st::handle_of(base, e), w)).collect();
         let mut peds = vec![me];
         let mut n = 0;
         for e in others {
@@ -670,6 +722,12 @@ fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool) -> String {
             match kind {
                 Scenario(h) => c(TASK_START_SCENARIO_IN_PLACE_HASH, &[u64::from(h), 0, 1, 0, f(-1.0), 0]),
                 Anim(d, k, fl) => {
+                    let at = floor.iter().find(|x| x.0 == p).map(|x| x.1);
+                    if let Some(w) = at {
+                        let v = st::v3(w);
+                        c(st::SET_ENTITY_COORDS, &[v[0], v[1], 0, 1, 1, 0, f(-1.0)]);
+                        c(FREEZE_ENTITY_POSITION, &[1]);
+                    }
                     let prm = anim_params(d, k, fl);
                     c(PLAY_ENTITY_SCRIPTED_ANIM, &[prm.as_ptr() as u64]);
                 }
@@ -785,6 +843,32 @@ fn group_candidates(g: &Game, me: u64, p: [f32; 3]) -> Vec<u64> {
     .unwrap_or_default()
 }
 
+/// Deletes every ped within CLEAR_RADIUS of you (not you, not the people you play as).
+fn clear_near(g: &Game) -> String {
+    let Ok(me) = crate::game::player_ped(g) else { return "no player".into() };
+    let Some(p) = crate::game::world_position(me) else { return "no position".into() };
+    let near: Vec<u64> = crate::people::peds_near(g, me, p, CLEAR_RADIUS).into_iter().filter(|&e| e != me).collect();
+    let base = g.base;
+    let n = st::call(move || {
+        let mine = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]]);
+        let mut n = 0;
+        for e in near {
+            let mut h = st::handle_of(base, e);
+            if h[0] == 0 || Some(h) == mine || native(DOES_ENTITY_EXIST, &h).is_none_or(|r| r[0] & 0xff == 0) {
+                continue;
+            }
+            native(SET_ENTITY_AS_MISSION_ENTITY, &[h[0], h[1], 1, 1]);
+            native(DELETE_PED, &[h.as_mut_ptr() as u64]);
+            n += 1;
+        }
+        n
+    });
+    match n {
+        Some(n) => format!("{n} people cleared within {CLEAR_RADIUS} m"),
+        None => "the script thread did not answer".into(),
+    }
+}
+
 fn stop(_g: &Game) -> String {
     if crate::scene::running() > 0 {
         crate::scene::stop();
@@ -796,6 +880,8 @@ fn stop(_g: &Game) -> String {
         for p in std::iter::once(me).chain(others.into_iter().filter(|&p| p != me)) {
             if native(DOES_ENTITY_EXIST, &p).is_some_and(|r| r[0] & 0xff != 0) {
                 native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]);
+                // ground clips froze the ped on the floor
+                native(FREEZE_ENTITY_POSITION, &[p[0], p[1], 0]);
                 if p != me {
                     native(SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &[p[0], p[1], 0]);
                 }
