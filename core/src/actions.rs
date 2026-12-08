@@ -16,6 +16,9 @@ const TASK_START_SCENARIO_IN_PLACE_HASH: u64 = 0xEDD6_EAB0_ADB4_ABC9;
 const PLAY_ENTITY_SCRIPTED_ANIM: u64 = 0xB818_030E_885E_113A;
 const REQUEST_ANIM_DICT: u64 = 0xCDE0_6B4B_579D_5D52;
 const HAS_ANIM_DICT_LOADED: u64 = 0xFF64_BF35_D800_9017;
+// STREAMING::REMOVE_ANIM_DICT (handler rva 0x04469C50). Game scripts call it with the same dict
+// hash right after REQUEST_ANIM_DICT / HAS_ANIM_DICT_LOADED once the clip is started.
+const REMOVE_ANIM_DICT: u64 = 0xAC5C_C2B9_B89C_EBAF;
 const CLEAR_PED_TASKS: u64 = 0xE950_0D32_1E10_C3ED;
 const TASK_JUMP: u64 = 0xFB1F_984E_F51B_F79E;
 const TASK_CLIMB: u64 = 0xBCAE_ED0E_7626_033D;
@@ -453,6 +456,23 @@ mod tests {
     }
 
     #[test]
+    fn anim_dict_holds_release_only_unused() {
+        let mut h = Vec::new();
+        assert!(hold_in(&mut h, Owner::Last, &[1, 2]).is_empty());
+        assert!(hold_in(&mut h, Owner::Ped(9), &[2]).is_empty());
+        // Last moves to dict 3: 1 is free, 2 is still used by the ped
+        assert_eq!(hold_in(&mut h, Owner::Last, &[3]), vec![1]);
+        assert_eq!(hold_in(&mut h, Owner::Ped(9), &[]), vec![2]);
+        assert_eq!(hold_in(&mut h, Owner::Last, &[3]), Vec::<u32>::new());
+        assert_eq!(hold_in(&mut h, Owner::Last, &[]), vec![3]);
+        assert!(h.is_empty());
+        for p in 0..(MAX_PED_HOLDS as u64 + 1) {
+            let free = hold_in(&mut h, Owner::Ped(p), &[100 + p as u32]);
+            assert_eq!(free, if p == MAX_PED_HOLDS as u64 { vec![100] } else { vec![] });
+        }
+    }
+
+    #[test]
     fn names_are_unique() {
         for (i, x) in LIST.iter().enumerate() {
             assert!(LIST[i + 1..].iter().all(|y| y.0 != x.0), "duplicate action {}", x.0);
@@ -533,6 +553,51 @@ pub const END: usize = FIRST + LIST.len();
 
 pub static ALL: AtomicBool = AtomicBool::new(false);
 static LAST: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
+
+/// Who holds a requested anim dict: the menu/devcmd action (the one `stop` ends) or a director
+/// ped (ended by `stop_on` or by its next action).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Owner {
+    Last,
+    Ped(u64),
+}
+
+/// Requested anim dicts and the running action that uses each.
+static HELD: Mutex<Vec<(u32, Owner)>> = Mutex::new(Vec::new());
+/// Director peds remembered in HELD; past this the oldest hold is dropped.
+const MAX_PED_HOLDS: usize = 64;
+
+/// Makes `dicts` the dicts `owner` uses (empty: it stopped) and returns the dicts nobody uses
+/// any more, which the caller then releases. Done before loading so a release cannot undo
+/// the request of a dict that the new action needs.
+fn hold_in(held: &mut Vec<(u32, Owner)>, owner: Owner, dicts: &[u32]) -> Vec<u32> {
+    let mut old: Vec<u32> = held.iter().filter(|h| h.1 == owner).map(|h| h.0).collect();
+    held.retain(|h| h.1 != owner);
+    for &d in dicts {
+        if !held.contains(&(d, owner)) {
+            held.push((d, owner));
+        }
+    }
+    while held.iter().filter(|h| matches!(h.1, Owner::Ped(_))).count() > MAX_PED_HOLDS {
+        let i = held.iter().position(|h| matches!(h.1, Owner::Ped(_))).unwrap();
+        old.push(held.remove(i).0);
+    }
+    old.sort_unstable();
+    old.dedup();
+    old.retain(|d| !held.iter().any(|h| h.0 == *d));
+    old
+}
+
+fn hold(owner: Owner, dicts: &[u32]) {
+    let free = hold_in(&mut HELD.lock().unwrap(), owner, dicts);
+    if !free.is_empty() {
+        st::call(move || {
+            for d in free {
+                native(REMOVE_ANIM_DICT, &[u64::from(d)]);
+            }
+        });
+    }
+}
 
 pub const fn count(cat: usize) -> usize {
     let mut n = 0;
@@ -687,7 +752,7 @@ fn load_dict(dict: u32) -> bool {
 }
 
 fn play(g: &Game, i: usize, all: bool) -> String {
-    play_list(g, i, targets(g, all), all)
+    play_list(g, i, targets(g, all), all, Owner::Last)
 }
 
 /// Devcmd names of the actions that play on one person (scenes excluded).
@@ -700,7 +765,7 @@ pub fn run_on(g: &Game, name: &str, ped: u64) -> String {
     match LIST.iter().position(|e| e.0 == name) {
         Some(i) if matches!(LIST[i].3, Scene(_) | SceneCast) => format!("{name} is a scene: use dir scene"),
         Some(i) if matches!(LIST[i].3, Group(_)) => format!("{name} is a group activity: play it with act {name}"),
-        Some(i) => play_list(g, i, vec![ped], true),
+        Some(i) => play_list(g, i, vec![ped], true, Owner::Ped(ped)),
         None => format!("no action {name} (act list)"),
     }
 }
@@ -712,11 +777,14 @@ pub fn stop_on(g: &Game, ped: u64) -> String {
         let p = st::handle_of(base, ped);
         native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]).is_some()
     });
+    hold(Owner::Ped(ped), &[]);
     if r == Some(true) { "stopped".into() } else { "the script thread did not answer".into() }
 }
 
-fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool) -> String {
+fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool, owner: Owner) -> String {
     let (_, name, _, kind) = LIST[i];
+    let dicts: Vec<u32> = if let Anim(d, _, _) = kind { vec![d] } else { Vec::new() };
+    hold(owner, &dicts);
     if let Anim(dict, _, _) = kind
         && !load_dict(dict)
     {
@@ -805,6 +873,8 @@ fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool) -> String {
 fn play_group(g: &Game, gi: usize) -> String {
     let Some(&(_, roles)) = GROUPS.get(gi) else { return "no such group".into() };
     let label = LIST.iter().find(|e| matches!(e.3, Group(k) if k == gi)).map_or("group", |e| e.1);
+    let dicts: Vec<u32> = roles.iter().filter_map(|r| if let Anim(d, _, _) = r.1 { Some(d) } else { None }).collect();
+    hold(Owner::Last, &dicts);
     for (_, k) in roles {
         if let Anim(d, _, _) = *k
             && !load_dict(d)
@@ -921,6 +991,7 @@ fn stop(_g: &Game) -> String {
         crate::scene::stop();
     }
     let others = std::mem::take(&mut *LAST.lock().unwrap());
+    hold(Owner::Last, &[]);
     let r = st::call(move || {
         let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;
         let mut n = 0;
