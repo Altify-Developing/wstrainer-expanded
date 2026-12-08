@@ -186,6 +186,7 @@ pub fn reset_all(g: &Game) -> String {
     crate::height::reset_all();
     crate::combat::reset_all();
     crate::worldx::reset_all();
+    crate::director::reset(g);
     crate::handling::restore_all();
     crate::robbery::set_keep(0);
     crate::log!("settings: reset: {}; {}", crate::robbery::stop_all(), crate::events::stop_all());

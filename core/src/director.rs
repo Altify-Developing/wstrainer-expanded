@@ -596,20 +596,52 @@ pub fn release_all() {
     // script thread is still open here, lib.rs ws_stop).
     let base = ATTACH_BASE.load(Ordering::Relaxed);
     let mine: Vec<(u64, bool)> = on_player(&items).into_iter().filter(|e| ent_ok(e.0)).collect();
-    if base != 0 && !mine.is_empty() {
-        let n = mine.len();
-        st::call(move || {
-            for (e, collision) in mine {
-                let h = st::handle_of(base, e);
-                if h[0] != 0 {
-                    native(DETACH_ENTITY, &[h[0], h[1], 1, u64::from(collision)]);
-                }
-            }
-        });
+    let n = mine.len();
+    if base != 0 && n != 0 && let_go(base, mine) {
         log!("director: unload: {n} items attached to you let go");
     }
     for it in items.iter().filter(|i| i.kind == Kind::Prop) {
         crate::spawn::release(it.ent);
+    }
+}
+
+/// Script thread: DETACH_ENTITY on each (entity, collision), in one job. False if it did not run.
+fn let_go(base: u64, mine: Vec<(u64, bool)>) -> bool {
+    st::run(move || {
+        for (e, collision) in mine {
+            let h = st::handle_of(base, e);
+            if h[0] != 0 {
+                native(DETACH_ENTITY, &[h[0], h[1], 1, u64::from(collision)]);
+            }
+        }
+    })
+    .is_some()
+}
+
+/// Menu > Reset everything: items attached to you fall free where they hang. The scene itself is
+/// kept (Director > Clear deletes it); items attached to other items stay attached.
+pub fn reset(g: &Game) -> usize {
+    let mine: Vec<(u64, bool)> = on_player(&STATE.lock().unwrap().items).into_iter().filter(|e| ent_ok(e.0)).collect();
+    let n = mine.len();
+    if n != 0 && !let_go(g.base, mine) {
+        log!("director: reset: the script thread did not answer, {n} items stay attached to you");
+        return 0;
+    }
+    forget_player_attach(&mut STATE.lock().unwrap().items);
+    if n != 0 {
+        log!("director: reset: {n} items attached to you let go");
+    }
+    n
+}
+
+/// Items attached to the player are marked as free (the scene keeps them).
+fn forget_player_attach(items: &mut [Item]) {
+    for it in items.iter_mut().filter(|i| i.att.as_ref().is_some_and(|a| a.parent == Parent::Me)) {
+        it.att = None;
+        if ent_ok(it.ent) {
+            // the item stays where it hung; keep its stored rotation in step
+            it.rot[2] = yaw_of(it.ent);
+        }
     }
 }
 
@@ -1872,6 +1904,12 @@ mod tests {
         };
         let items = [item(1, true, None), item(2, false, Some(Parent::Me)), item(3, true, Some(Parent::Ent(1))), item(4, true, Some(Parent::Me))];
         assert_eq!(on_player(&items), [(2, false), (4, true)]);
+        // Reset everything: those two are free, the item on item 1 stays attached, nothing is removed
+        let mut items = items;
+        forget_player_attach(&mut items);
+        assert_eq!(items.len(), 4);
+        assert!(on_player(&items).is_empty());
+        assert_eq!(items.iter().map(|i| i.att.as_ref().map(|a| a.parent)).collect::<Vec<_>>(), [None, None, Some(Parent::Ent(1)), None]);
     }
 
     #[test]
