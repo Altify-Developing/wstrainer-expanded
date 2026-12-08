@@ -156,6 +156,29 @@ fn loaded(h: u64) -> Option<bool> {
 /// request and threw the result away) never saw the program load. scriptspawn::run_task makes the
 /// same call on a thread that owns the type, pins the returned task the way the game's own
 /// `await` does, and polls it to completion on that same script thread.
+/// Program hashes with a menu start in flight (events and robberies). One press = one load: a
+/// second press while it loads is refused instead of starting another thread and request.
+static IN_FLIGHT: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// Held by a start job; removes its hash when dropped (also on panic).
+pub(crate) struct Claim(u64);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        IN_FLIGHT.lock().unwrap_or_else(|p| p.into_inner()).retain(|&x| x != self.0);
+    }
+}
+
+/// None if a start of program `h` is already in flight.
+pub(crate) fn claim(h: u64) -> Option<Claim> {
+    let mut v = IN_FLIGHT.lock().unwrap_or_else(|p| p.into_inner());
+    if v.contains(&h) {
+        return None;
+    }
+    v.push(h);
+    Some(Claim(h))
+}
+
 pub fn ensure_loaded(g: &Game, h: u64) -> Result<(), &'static str> {
     if loaded(h) == Some(true) {
         return Ok(());
@@ -239,8 +262,10 @@ pub fn activate(g: &Game, t: usize) -> String {
         STOP => stop_all(),
         t @ FIRST..END => {
             // Loading can take seconds: run off the menu thread.
+            let Some(c) = claim(hash(t - FIRST)) else { return format!("{} is already starting", EVENTS[t - FIRST].0) };
             let g = *g;
             crate::background(move || {
+                let _c = c;
                 let out = start(&g, t - FIRST, DEFAULT_STACK);
                 log!("events: {out}");
             });
@@ -273,6 +298,15 @@ pub fn devcmd_file(g: &Game) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claim_dedupes_until_dropped() {
+        let h = 0x5eed_0000_1234;
+        let c = super::claim(h).expect("first claim");
+        assert!(super::claim(h).is_none());
+        drop(c);
+        assert!(super::claim(h).is_some());
+    }
+
     #[test]
     fn joaat_matches_names_programs() {
         assert_eq!(super::joaat("freewaychallenge"), 0xE275_26D0);

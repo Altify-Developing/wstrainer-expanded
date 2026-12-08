@@ -195,8 +195,12 @@ pub fn activate(g: &Game, t: usize) -> String {
         KEEP => set_keep((KEEP_N.load(Ordering::Relaxed) + 1) % 6),
         STOP => stop_all(),
         t @ FIRST..END => {
+            let Some(c) = crate::events::claim(hash(t - FIRST)) else { return format!("{} is already starting", TARGETS[t - FIRST].1) };
             let g = *g;
-            crate::background(move || log!("robbery: {}", start(Some(&g), t - FIRST, DEFAULT_STACK)));
+            crate::background(move || {
+                let _c = c;
+                log!("robbery: {}", start(Some(&g), t - FIRST, DEFAULT_STACK));
+            });
             format!("starting {}...", TARGETS[t - FIRST].1)
         }
         _ => String::new(),
