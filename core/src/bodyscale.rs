@@ -1116,10 +1116,10 @@ fn before(ctx: u64, args: [u64; 3]) {
                     let l = (1.0 - LIFT_LOWER * (f[LIFT] - 1.0)).clamp(0.6, 1.4);
                     a = a.map(|x| x * l);
                 }
-                apply(slot, bone.def, a, wrote);
-                if PROBE_ONCE.load(Ordering::Relaxed) {
-                    later(format!("body sizes: probe part {p} bone {:08x} lane {:#x} want {a:?} now {:?}", bone.hash, bone.slot, read::<[f32; 3]>(slot)));
+                if probing {
+                    later(format!("body sizes: probe part {p} bone {:08x} lane {:#x} want {a:?} natural {:?} rest {:?} soft {}", bone.hash, bone.slot, natural_scale(slot, bone.def, wrote), bone.rest, bone.soft));
                 }
+                apply(slot, bone.def, a, wrote);
             }
             if OFFSETS && (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
                 let steps = if p == 0 && !bone.soft { f[LIFT] - 1.0 } else { 0.0 };
