@@ -44,6 +44,7 @@ mod people;
 mod player;
 mod positions;
 mod props;
+mod race;
 mod resume;
 mod shot;
 mod spawn;
@@ -116,6 +117,7 @@ pub extern "C" fn ws_stop() {
     gamethread::remove();
     jiggle::remove();
     bodyscale::remove();
+    race::remove();
     vmhook::remove();
 }
 
