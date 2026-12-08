@@ -280,8 +280,12 @@ pub fn parse_hash(s: &str) -> Option<u64> {
         return u64::from_str_radix(h, 16).ok();
     }
     if let Some(neg) = s.strip_prefix('-') {
-        let v: i64 = neg.parse().ok()?;
-        return (v <= i64::from(i32::MAX) + 1).then(|| u64::from((-v) as i32 as u32));
+        // digits only: "--5" or "-+5" are not numbers, and i64::MIN must not be negated (overflow)
+        if neg.is_empty() || !neg.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let v: u64 = neg.parse().ok()?;
+        return (v <= 1 << 31).then(|| u64::from((v as u32).wrapping_neg()));
     }
     if s.bytes().all(|c| c.is_ascii_digit()) && !s.is_empty() {
         return s.parse().ok();
@@ -556,6 +560,13 @@ mod tests {
         assert_eq!(parse_hash("0x1234567890ABCDEF"), Some(0x1234_5678_90AB_CDEF));
         assert_eq!(parse_hash("prop_x"), None);
         assert_eq!(parse_hash(""), None);
+        // bad input from a hand-edited file: no panic (i64::MIN used to overflow on negation)
+        assert_eq!(parse_hash("--9223372036854775808"), None);
+        assert_eq!(parse_hash("-9223372036854775808"), None);
+        assert_eq!(parse_hash("--5"), None);
+        assert_eq!(parse_hash("-+5"), None);
+        assert_eq!(parse_hash("-"), None);
+        assert_eq!(parse_hash("-0"), Some(0));
     }
 
     #[test]
