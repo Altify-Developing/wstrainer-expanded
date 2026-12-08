@@ -304,7 +304,8 @@ fn model_of(obj: u64) -> Option<u32> {
 /// spawned.txt: one line per spawn (`pid obj fresh model`) and per release (`pid obj released`).
 /// Every read, append and rewrite holds this lock, so a trim never loses a line written meanwhile.
 static FILE: Mutex<()> = Mutex::new(());
-/// Lines appended since the last trim; at TRIM_EVERY the file is trimmed.
+/// Lines appended since the last trim; at TRIM_EVERY the worker trims the file (trim_tick), so
+/// the thread that spawned (possibly the game's) never pays for the rewrite.
 static APPENDED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Where the game keeps the object pool pointer (set once a Game is known), for `alive`.
 static POOL_SLOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -414,7 +415,7 @@ fn know_pool(g: &Game) {
 }
 
 /// Rewrites spawned.txt to what `trimmed` keeps (an empty result removes the file). Called at
-/// load, every TRIM_EVERY appended lines and at unload after release_all.
+/// load, on the worker every TRIM_EVERY appended lines (trim_tick) and at unload after release_all.
 pub fn trim() {
     let Some(p) = crate::log::beside("spawned.txt") else { return };
     let _l = file_lock();
@@ -454,7 +455,12 @@ fn note(line: &str) {
             let _ = writeln!(f, "{} {line}", std::process::id());
         }
     }
-    if APPENDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 >= TRIM_EVERY {
+    APPENDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Worker tick: trim once TRIM_EVERY lines were appended since the last trim.
+pub fn trim_tick() {
+    if APPENDED.load(std::sync::atomic::Ordering::Relaxed) >= TRIM_EVERY {
         trim();
     }
 }

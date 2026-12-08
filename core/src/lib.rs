@@ -278,6 +278,7 @@ fn run() {
             larp::context_tick(&g);
             director::tick(&g);
             robbery::tick();
+            spawn::trim_tick();
             worldx::tick(&g);
             settings::save();
         });
