@@ -402,7 +402,8 @@ pub fn combat_end() {
     *TARGET.lock().unwrap() = None;
 }
 
-const GUARD_LOADOUTS: [&str; 5] = [
+/// Bodyguard loadouts; guardx.rs WEAPON_NAMES names them in this order.
+pub(crate) const GUARD_LOADOUTS: [&str; 5] = [
     "lo_mission_default_assault",
     "lo_mission_default_smg_tactical",
     "lo_mission_default_shotgun_pump",
@@ -464,15 +465,16 @@ pub fn bodyguards(g: &Game) -> String {
         Err(_) => (0, String::new()),
     };
     let mut made = 0;
-    for i in 0..guard_size() {
+    let (n, fw) = (guard_size(), read::<[f32; 2]>(me + 0x50).unwrap_or([0.0, 1.0]));
+    for i in 0..n {
         let ((model, name), nth) = if mix { ((MANDY_VICKI[i % 2].0, MANDY_VICKI[i % 2].1.to_string()), i / 2) } else { (chosen.clone(), i) };
-        let (xy, heading) = spot(p, i);
+        let (xy, heading) = crate::guardx::place(p, fw, i, n).unwrap_or_else(|| spot(p, i));
         let z = crate::spawn::ground_z(g, xy[0], xy[1], p[2] + 3.0).map_or(p[2], |z| z + 1.0);
         if let Some((ped, thread)) = create(g, model, [xy[0], xy[1], z], heading, guard) {
             log!("people: bodyguard {name} {ped:x?} (thread {thread})");
             passenger_index(ped, thread, i);
             crate::outfit::wear_outfit(g, ped, model, nth);
-            let l = GUARD_LOADOUTS[i % GUARD_LOADOUTS.len()];
+            let l = GUARD_LOADOUTS[crate::guardx::loadout_index(i, GUARD_LOADOUTS.len())];
             loadout(g, ped, l);
             crate::scriptthread::call(move || draw(ped));
             log!("people: guard {i} {l}");
@@ -895,6 +897,14 @@ pub fn guard_loadout(g: &Game, i: usize, name: &str) -> String {
     let armed = draw_armed(ped);
     let best = crate::scriptthread::call(move || native(GET_BEST_PED_WEAPON, &[ped[0], ped[1], 0, 1]).map_or(0, |r| r[0] as u32));
     format!("guard {i} {name}: armed {armed} best {best:08x?}")
+}
+
+/// guardx.rs weapon rows: give guard `i` (already out) its chosen loadout and draw.
+pub fn rearm_guard(g: &Game, i: usize) -> String {
+    let name = GUARD_LOADOUTS[crate::guardx::loadout_index(i, GUARD_LOADOUTS.len())];
+    let Some(ped) = guards().get(i).copied() else { return "no such guard".into() };
+    loadout(g, ped, name);
+    if draw_armed(ped) { "armed".into() } else { "not armed yet".into() }
 }
 
 pub fn guard_weapons() -> String {

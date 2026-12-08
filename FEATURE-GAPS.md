@@ -150,3 +150,31 @@ Needs live testing:
 - Lock time: the 2 s re-set should not flicker the sky; check missions that set the time themselves.
 - Loco types: whether each type sticks while walking (scripts set them once), how slow / relaxed / low_stamina look, and that Game clears them.
 - Facial mood: the effect of the third cell (4 here; scripts also pass 0 and 6), and whether cutscenes or scripts replace the mood.
+
+## Added (gaps5) 2026-12-08 (branch gaps5 from integrate6, commit c15122d; experimental, not tested in game)
+
+Same method as gaps1-gaps4: every hash below is in `openrage/assets/gta6_script_names/natives-gta6-merged.json` under the name given, with the cell count shown (entity = 2 cells; a group is an entity). The control id is the joaat of the input name, a hash-slot in names-text.tsv (INPUT_PHONE 0x4CF871D0, checked in `phone::tests`).
+
+| Row | Where | How | Natives (hash, cells, confidence) |
+|---|---|---|---|
+| Bodyguard formation (slider: game, loose, circle, line, tight) | People, id 4280 (`guardx::FORMATION`, after Guards count) | About once a second (script frame) sets the formation type and spacing on your group (the bodyguards are its members). Game puts it back (type 0, spacing -1). Types are GTA V's (0 follow, 1 circle around the leader, 3 line abreast) with spacing 5 / 3 / 2 / 1.2 m; VI's type numbers are not checked. New bodyguards spawn in that shape around you and face your way (pure offsets, `guardx::offset`); game keeps the old spiral. If your group changes (Play as), the old group is put back first | GET_PED_GROUP_INDEX 0x4B18598A0E9D1ECC (2, ret 2, listing, already used); SET_GROUP_FORMATION 0x508173E131D0A03C (3, listing, 42 script calls); SET_GROUP_FORMATION_SPACING 0xB3D736E9E262BAFF (5, listing, 5 script calls) |
+| Bodyguard weapon 1..5 (slider each: mixed, assault rifle, SMG, pump shotgun, sniper rifle, heavy weapon) | People, ids 4281..4285 (`guardx::WEAPON`..) | Picks one of the crate's 5 bodyguard loadouts (people.rs GUARD_LOADOUTS: lo_mission_default_assault, lo_mission_default_smg_tactical, lo_mission_default_shotgun_pump, lo_coa_ship_sniper, lo_air_final_kordell_heavy) for that guard; mixed = the old one-of-each order. Used by the next Bodyguards; a guard already out gets the loadout at once and draws his best weapon (`people::rearm_guard`) | No new native: the existing loadout script task (GIVE_LOADOUT_TO_PED 0xCAC8B3FE410DB19E, 6, already used) and draw (GET_BEST_PED_WEAPON 0x7477751D7B7C1671, SET_CURRENT_PED_WEAPON 0xAB6883F352096D4D, already used) |
+| Phone off (toggle; label shows "on while you play as someone else" when it is on by itself) | Character & body and Playable characters, id 4290 (`phone::PHONE_OFF`) | Every script frame the phone button is disabled, as padmenu.rs does while the pad menu is open. It is **also on by itself while you play as someone else** (swap.rs Play as / Vicki / Mandy / nearest), because the phone must not be used in a borrowed body; this only blocks an input for one frame at a time, so there is nothing to put back. A phone that comes up anyway (a story call) is logged once ("phone: the phone is up although Phone off is on") | DISABLE_CONTROL_ACTION 0xF863094301664992 (3, listing, already used by padmenu.rs); IS_PED_RUNNING_MOBILE_PHONE_TASK 0x7D0DA88AD501AD08 (3, ret 1, listing, 526 script calls) |
+
+Ids: guardx is 4280..4285 and phone is 4290 in the extras range (worldx dispatch), the gap gaps3 left between vehx (4260..4267) and cheats (4300..4340); `worldx::tests::ranges_do_not_overlap` covers both. No devcmds were added.
+
+Restore paths: Reset everything -> worldx::reset_all -> guardx::reset (game formation, mixed weapons; the next frames put the group back) and phone::reset; unload -> worldx::shutdown -> guardx::shutdown (puts the group's formation back at once on the script thread).
+
+Skipped:
+- **Map blip tools (hide / show blips)**: the table has no way to list all blips (no GET_FIRST_BLIP_INFO_ID or equivalent) and no display or alpha setter (no SET_BLIP_DISPLAY / SET_BLIP_ALPHA). The only hide candidate is BLIP_ADD_MODIFIER 0x40E921D099D2C9B5 (2, listing) with the text hash blip_modifier_hidden 0xB946AEF0, whose name is a value-only guess, and it needs a blip handle per blip; GET_BLIP_FROM_ENTITY 0x4292902F92D3BE57 takes an unknown hash as its third cell. _SET_BLIP_TYPE_ENABLED 0xF2E464A4CC623307 (exe-ghidra-medium, low estimate) takes type hashes nobody has named. Not used.
+- **Mobile radio (radio on foot)**: no mobile or phone radio command (GTA V's SET_MOBILE_RADIO_ENABLED_DURING_GAMEPLAY and SET_MOBILE_PHONE_RADIO_STATE are absent). The candidates act on the player's vehicle radio or on an entity's radio emitter: _TURN_PLAYER_RADIO_ON 0x5F757FE3CEA9DC72 (1, exe-ghidra-consensus-3, 2 script calls) and _TURN_ENTITY_RADIO_ON 0x31B01D2DA84EFE7B (3, exe-ghidra-consensus-3); nothing shows a ped has an emitter. VI does have portable radio props (VI-Patch ri.c), which could be a later route.
+
+Translations: 20 new strings and the three changed section descriptions (Character & body, People, Playable characters) are in ru, tr and zh-CN, **translated by Claude** (AI, not checked by a native speaker).
+
+Tests: 101 passed, 1 ignored (new: guardx formation offsets, your-frame to world and heading, slider cycling and weapon picks; phone state with auto while playing as someone else and the INPUT_PHONE hash).
+
+Needs live testing:
+- Formation: whether VI uses V's type numbers (0 / 1 / 3) and spacing values, whether guards keep the shape while you walk, run and fight, and that Game puts the default back. Check also after Play as and back (the group changes).
+- Spawn placement: new guards stand in the chosen shape, on the ground, facing your way.
+- Weapons: a fresh guard holds the chosen weapon; a guard already out gets the new loadout added, but may keep holding an older weapon if the game rates it better (spawn again to be sure). "Heavy weapon" (lo_air_final_kordell_heavy) and "Sniper rifle" (lo_coa_ship_sniper) are named from the loadout names only.
+- Phone off: the phone button does nothing with it on, and during Play as with it off (label shows the auto state); the menu and its pad keys still work; a story call still rings (expected; look for the log line).
