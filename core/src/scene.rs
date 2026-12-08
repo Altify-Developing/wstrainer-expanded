@@ -39,10 +39,18 @@ const SET_ENTITY: M = M(0x04bf_fc30, [0x56, 0x48, 0x83, 0xec, 0x40, 0x48, 0x89, 
 const SET_BOOL: M = M(0x04c0_0420, [0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x11, 0x4c]); // slot 63, 0x21CAE173 SetBool(key, b, 0)
 const SET_STRING: M = M(0x05bb_5700, [0x56, 0x48, 0x83, 0xec, 0x30, 0x48, 0x89, 0xce]); // slot 72, 0x9F72484A SetString(key, hash, 0)
 
-/// Roles as the strip club script uses them.
+/// Roles as the strip club script (0x074C5C69) uses them.
 const CUSTOMER_M: u32 = 0x257E_5BAC;
 const CUSTOMER_F: u32 = 0x2FE5_AF54;
 const DANCER: u32 = 0x611C_A455;
+/// Second club role: the player on a stage or cage scene, the second dancer in the VIP finale.
+const SECOND: u32 = 0x2F85_C120;
+/// Private dance (0x4369A9E0): the dancer, and the second dancer when two customers watch.
+const PRIVATE_DANCER: u32 = 0xD5D7_3112;
+const PRIVATE_DANCER2: u32 = 0x8988_AA2D;
+/// VIP dance mood (SetString 0xBC27D5D4): 0x3A423FE8 (enjoying), 0x0C801D6C (the other one).
+const MOOD: u32 = 0xBC27_D5D4;
+const MOVE: u32 = 0xBD60_2C74;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Role {
@@ -54,29 +62,60 @@ enum Role {
 pub struct Def {
     pub name: &'static str,
     pub label: &'static str,
-    /// Scene for a male customer, then for a female one (the same for scenes without a customer).
+    /// Scene for a male customer (or first actor without a customer role), then for a female one.
     scene: [u32; 2],
     flags: u64,
     roles: &'static [Role],
-    strings: &'static [(u32, u32)],
+    /// SetString key, then its value for a male and for a female customer (or first actor).
+    strings: &'static [(u32, [u32; 2])],
     bools: &'static [(u32, u64)],
+    /// Role index whose actor gives the origin (position and heading), as the scripts do.
+    origin: usize,
 }
 
 const CF: u64 = 0x808_0000;
 use Role::*;
-pub const LIST: [Def; 11] = [
-    Def { name: "private", label: "Scene: private dance", scene: [0x4369_A9E0; 2], flags: CF, roles: &[Customer, Fixed(DANCER)], strings: &[(0xDB78_C9B2, 0xBF13_2336)], bools: &[] },
-    Def { name: "lapdance", label: "Scene: VIP lap dance", scene: [0x6800_0986, 0x0FEE_68B9], flags: CF, roles: &[Fixed(DANCER), Customer], strings: &[], bools: &[] },
-    Def { name: "lapdance2", label: "Scene: lap dance (booth)", scene: [0x3CEF_4E9A, 0xBA5D_E801], flags: 0, roles: &[Customer, Fixed(DANCER)], strings: &[(0xBD60_2C74, 0x0C37_3021)], bools: &[] },
-    Def { name: "storylap", label: "Scene: lap dance (story)", scene: [0xD4A4_9832; 2], flags: CF, roles: &[Customer, Fixed(DANCER)], strings: &[], bools: &[] },
-    Def { name: "vippole", label: "Scene: VIP pole dance", scene: [0x2762_7F73; 2], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[] },
-    Def { name: "stage", label: "Scene: stage dance 1", scene: [0x4C3B_92F4; 2], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[] },
-    Def { name: "stage2", label: "Scene: stage dance 2", scene: [0xB81F_0D9A; 2], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[] },
-    Def { name: "stage3", label: "Scene: stage dance 3", scene: [0x3D95_4E08; 2], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[] },
-    Def { name: "stage4", label: "Scene: stage dance 4", scene: [0x28E1_64A9; 2], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[] },
-    Def { name: "cage", label: "Scene: cage dance", scene: [0x44C3_F0F2; 2], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[] },
-    // sexrobots (program 0xF78BC0FA), ig1_robots_pair: three robots.
-    Def { name: "robots", label: "Scene: sex robots", scene: [0x1DA9_953D; 2], flags: 0, roles: &[Fixed(0x5C84_F793), Fixed(0x3033_9EF5), Fixed(0x1A61_7351)], strings: &[], bools: &[] },
+/// Every role, SetString/SetBool and create flag below is what the scripts pass (see SCENES.md).
+pub const LIST: [Def; 33] = [
+    // Strip club: private dance; customer = player, dancer 0xD5D73112 (set when the dancer arrives).
+    Def { name: "private", label: "Scene: private dance", scene: [0x4369_A9E0; 2], flags: 0, roles: &[Customer, Fixed(PRIVATE_DANCER)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0)], origin: 1 },
+    Def { name: "private2", label: "Scene: private dance (two customers)", scene: [0xB26A_9C1C; 2], flags: 0, roles: &[Customer, Customer, Fixed(PRIVATE_DANCER), Fixed(PRIVATE_DANCER2)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0), (0xEA3E_8444, 1)], origin: 2 },
+    // VIP room: lap dance (dancer + customer), the VIP dances picked by func_021811 (move, mood).
+    Def { name: "lapdance", label: "Scene: VIP lap dance", scene: [0x6800_0986, 0x0FEE_68B9], flags: CF, roles: &[Customer, Fixed(DANCER)], strings: &[], bools: &[], origin: 1 },
+    Def { name: "vipdance", label: "Scene: VIP dance 1", scene: [0xCFB4_4967; 2], flags: 0, roles: &[Customer, Fixed(DANCER)], strings: &[(MOVE, [0x1B34_0004, 0x9921_C5BF]), (MOOD, [0x3A42_3FE8, 0x0C80_1D6C])], bools: &[], origin: 1 },
+    Def { name: "vipdance2", label: "Scene: VIP dance 2", scene: [0xAEC0_D95F; 2], flags: 0, roles: &[Customer, Fixed(DANCER)], strings: &[(MOVE, [0x5528_9213; 2]), (MOOD, [0x3A42_3FE8; 2])], bools: &[], origin: 1 },
+    Def { name: "vipdance3", label: "Scene: VIP dance 3", scene: [0xD97A_AA1B; 2], flags: 0, roles: &[Customer, Fixed(DANCER)], strings: &[(MOVE, [0xB0DC_C97A; 2]), (MOOD, [0x3A42_3FE8; 2])], bools: &[], origin: 1 },
+    Def { name: "vipdance4", label: "Scene: VIP dance 4", scene: [0x6421_72BD; 2], flags: 0, roles: &[Customer, Fixed(DANCER)], strings: &[(MOVE, [0xD4D1_916F; 2]), (MOOD, [0x3A42_3FE8; 2])], bools: &[], origin: 1 },
+    Def { name: "vipseat", label: "Scene: VIP seat", scene: [0xAA72_DC4C; 2], flags: 0, roles: &[Customer, Fixed(DANCER)], strings: &[(0x4BAE_1903, [0x23F1_7BD6, 0x2D46_487F])], bools: &[], origin: 1 },
+    Def { name: "vipfinale", label: "Scene: VIP finale", scene: [0x75FD_1A0F; 2], flags: 0, roles: &[Customer, Fixed(DANCER)], strings: &[(0xDA06_10B5, [CUSTOMER_M, CUSTOMER_F])], bools: &[], origin: 1 },
+    Def { name: "vipfinale2", label: "Scene: VIP finale (couple, two dancers)", scene: [0x75FD_1A0F; 2], flags: 0, roles: &[Customer, Customer, Fixed(SECOND), Fixed(DANCER)], strings: &[(0xDA06_10B5, [0x36E0_E421; 2])], bools: &[], origin: 3 },
+    Def { name: "vippole", label: "Scene: VIP pole dance", scene: [0x2762_7F73; 2], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[], origin: 0 },
+    Def { name: "vipintro", label: "Scene: VIP dance intro", scene: [0x385F_5F7C, 0xB851_DF63], flags: CF, roles: &[Fixed(DANCER)], strings: &[], bools: &[], origin: 0 },
+    Def { name: "vipwait", label: "Scene: VIP waiting", scene: [0xAFE3_77A8; 2], flags: 0, roles: &[Fixed(0x6F07_83F5)], strings: &[], bools: &[], origin: 0 },
+    // Booth lap dance (func_0BFF29).
+    Def { name: "lapdance2", label: "Scene: lap dance (booth)", scene: [0x3CEF_4E9A, 0xBA5D_E801], flags: 0, roles: &[Customer, Fixed(DANCER)], strings: &[(MOVE, [0x0C37_3021; 2])], bools: &[], origin: 1 },
+    // Stages and cage: dancer + the watching player (0x2F85C120); tip scenes have only the customer.
+    Def { name: "stage", label: "Scene: stage dance 1", scene: [0x4C3B_92F4; 2], flags: 0, roles: &[Fixed(DANCER), Fixed(SECOND)], strings: &[], bools: &[], origin: 0 },
+    Def { name: "stage2", label: "Scene: stage dance 2", scene: [0xB81F_0D9A; 2], flags: 0, roles: &[Fixed(DANCER), Fixed(SECOND)], strings: &[], bools: &[], origin: 0 },
+    Def { name: "stage3", label: "Scene: stage dance 3", scene: [0x682F_23C3; 2], flags: 0, roles: &[Fixed(DANCER), Fixed(SECOND)], strings: &[], bools: &[], origin: 0 },
+    Def { name: "cage", label: "Scene: cage dance", scene: [0x44C3_F0F2; 2], flags: 0, roles: &[Fixed(DANCER), Fixed(SECOND)], strings: &[(0xC5AC_48B2, [0xBCA4_0C14; 2])], bools: &[], origin: 0 },
+    Def { name: "tip", label: "Scene: stage tip 1", scene: [0x3D95_4E08; 2], flags: 0, roles: &[Customer], strings: &[], bools: &[], origin: 0 },
+    Def { name: "tip2", label: "Scene: stage tip 2", scene: [0xD658_DBCD; 2], flags: 0, roles: &[Customer], strings: &[], bools: &[], origin: 0 },
+    Def { name: "tip3", label: "Scene: stage tip 3", scene: [0x28E1_64A9; 2], flags: 0, roles: &[Customer], strings: &[], bools: &[], origin: 0 },
+    Def { name: "tip4", label: "Scene: stage tip 4", scene: [0x71DF_0C40; 2], flags: 0, roles: &[Customer], strings: &[], bools: &[], origin: 0 },
+    Def { name: "tip5", label: "Scene: cage tip", scene: [0x6225_AA95; 2], flags: 0, roles: &[Customer], strings: &[], bools: &[], origin: 0 },
+    // Story program 0xCFBACD79 (func_0424B5): index 25 lap dance, 23 and 24 club scenes.
+    Def { name: "storylap", label: "Scene: lap dance (story)", scene: [0xD4A4_9832; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(CUSTOMER_F), Fixed(0xA645_EFD0), Fixed(0x0E3B_32B6), Fixed(0xFFFD_963B)], strings: &[], bools: &[], origin: 2 },
+    Def { name: "story23", label: "Scene: club dance (story 1)", scene: [0x586C_B487; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(0xF76C_C7D3)], strings: &[], bools: &[], origin: 1 },
+    Def { name: "story24", label: "Scene: club dance (story 2)", scene: [0x42B5_8919; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(0x3E57_D5A8)], strings: &[], bools: &[], origin: 1 },
+    // sexrobots (program 0xF78BC0FA): func_000753 roles; singles also set SetString 0x4BAE1903.
+    Def { name: "robots", label: "Scene: sex robots", scene: [0x1DA9_953D; 2], flags: 0, roles: &[Fixed(0x5C84_F793), Fixed(0x3033_9EF5), Fixed(0x1A61_7351)], strings: &[], bools: &[], origin: 0 },
+    Def { name: "robot1", label: "Scene: sex robot 1", scene: [0x0058_C61A; 2], flags: 0, roles: &[Fixed(0x5C84_F793)], strings: &[(0x4BAE_1903, [0x506F_9148; 2])], bools: &[], origin: 0 },
+    Def { name: "robot2", label: "Scene: sex robot 2", scene: [0x0EFE_6365; 2], flags: 0, roles: &[Fixed(0x3033_9EF5)], strings: &[(0x4BAE_1903, [0x166F_C97F; 2])], bools: &[], origin: 0 },
+    Def { name: "robot3", label: "Scene: sex robot 3", scene: [0xDDDB_8120; 2], flags: 0, roles: &[Fixed(0x1A61_7351)], strings: &[(0x4BAE_1903, [0x2F6C_E475; 2])], bools: &[], origin: 0 },
+    Def { name: "robotsyou", label: "Scene: robots with you", scene: [0x5C7F_AB24; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(0xC2A1_43D2), Fixed(0xADCF_9A2F)], strings: &[], bools: &[], origin: 1 },
+    Def { name: "robotsfour", label: "Scene: four robots", scene: [0x562C_6E44; 2], flags: 0, roles: &[Fixed(0xFAE7_B45E), Fixed(0xE429_6DD2), Fixed(0xCD76_406C), Fixed(0x8AA0_BABA)], strings: &[], bools: &[], origin: 0 },
+    Def { name: "robotsolo", label: "Scene: robot solo", scene: [0x44FF_D552; 2], flags: 0, roles: &[Fixed(0xB408_A6A1)], strings: &[], bools: &[], origin: 0 },
 ];
 
 /// Who plays the roles.
@@ -195,8 +234,9 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
         let groups: Vec<Vec<[u64; 2]>> = if d.roles.len() == 1 { people.iter().map(|&p| vec![p]).collect() } else { vec![people.clone()] };
         let mut ids = Vec::new();
         for grp in groups {
-            let cust = d.roles.iter().position(|r| *r == Customer).and_then(|k| grp.get(k)).copied();
-            let male = cust.is_none_or(|p| yes(IS_PED_MALE, &p));
+            // Variant by the customer's sex, or by the first actor's when there is no customer role.
+            let who = d.roles.iter().position(|r| *r == Customer).and_then(|k| grp.get(k)).or(grp.first()).copied();
+            let male = who.is_none_or(|p| yes(IS_PED_MALE, &p));
             let hash = d.scene[usize::from(!male)];
             let r = native(CREATE_ANIM_SCENE, &[u64::from(hash), d.flags, 0, 0, 1])?;
             if r[0] == 0 {
@@ -209,7 +249,7 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
             for (k, &p) in grp.iter().enumerate() {
                 let Some(role) = d.roles.get(k) else { break };
                 let role = match *role {
-                    Customer => if male { CUSTOMER_M } else { CUSTOMER_F },
+                    Customer => if yes(IS_PED_MALE, &p) { CUSTOMER_M } else { CUSTOMER_F },
                     Fixed(h) => h,
                 };
                 if p != me {
@@ -219,14 +259,16 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
                 method(&SET_ENTITY, id, &[u64::from(role), p[0], p[1], 0]);
             }
             for &(k, v) in d.strings {
-                method(&SET_STRING, id, &[u64::from(k), u64::from(v), 0]);
+                method(&SET_STRING, id, &[u64::from(k), u64::from(v[usize::from(!male)]), 0]);
             }
             for &(k, v) in d.bools {
                 method(&SET_BOOL, id, &[u64::from(k), v, 0]);
             }
-            // Origin: where the first actor stands, facing as they face.
-            let at = native(GET_ENTITY_COORDS, &[grp[0][0], grp[0][1], 1])?;
-            let rot = native(GET_ENTITY_ROTATION, &[grp[0][0], grp[0][1], 2])?;
+            // Origin (SetOrigin, rotation order 2): where the dancer / robot stands, facing as they
+            // face, like the scripts; the first actor if that role is not cast.
+            let o = grp.get(d.origin).unwrap_or(&grp[0]);
+            let at = native(GET_ENTITY_COORDS, &[o[0], o[1], 1])?;
+            let rot = native(GET_ENTITY_ROTATION, &[o[0], o[1], 2])?;
             method(&SET_ORIGIN, id, &[at[0], at[1], rot[0], rot[1], 2]);
             method(&LOAD, id, &[]);
             ids.push((id, grp));
