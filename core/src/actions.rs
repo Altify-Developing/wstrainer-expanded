@@ -50,7 +50,8 @@ const GROUND_LIFT: f32 = 0.02;
 /// `act clear_near`: peds within this many metres of you are deleted (capture spot cleanup).
 const CLEAR_RADIUS: f32 = 8.0;
 const FREEZE_ENTITY_POSITION: u64 = 0x294E_68AB_8261_0485;
-const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xAD73_8C3C_7C30_C61B;
+// as director.rs / combat.rs (handlers.tsv); was 0xAD73_8C3C_7C30_C61B, a hash no handler answers
+const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xF7D1_A791_23E6_3D77;
 const DELETE_PED: u64 = 0x066C_9A3A_33F1_0EBF;
 
 pub const fn joaat(s: &str) -> u32 {
@@ -473,6 +474,20 @@ mod tests {
     }
 
     #[test]
+    fn gone_director_peds_release_their_dicts() {
+        let mut h = Vec::new();
+        hold_in(&mut h, Owner::Last, &[1]);
+        hold_in(&mut h, Owner::Ped(7), &[1, 2]);
+        hold_in(&mut h, Owner::Ped(8), &[3]);
+        hold_in(&mut h, Owner::Ped(9), &[3]);
+        // 7 and 8 deleted: 2 is free, 1 is still Last's, 3 still ped 9's
+        assert_eq!(drop_gone(&mut h, |p| p == 9), vec![2]);
+        assert_eq!(h, vec![(1, Owner::Last), (3, Owner::Ped(9))]);
+        assert_eq!(drop_gone(&mut h, |_| false), vec![3]);
+        assert_eq!(h, vec![(1, Owner::Last)]);
+    }
+
+    #[test]
     fn names_are_unique() {
         for (i, x) in LIST.iter().enumerate() {
             assert!(LIST[i + 1..].iter().all(|y| y.0 != x.0), "duplicate action {}", x.0);
@@ -588,8 +603,36 @@ fn hold_in(held: &mut Vec<(u32, Owner)>, owner: Owner, dicts: &[u32]) -> Vec<u32
     old
 }
 
+/// Drops the holds of director peds that `alive` says are gone (deleted without `stop`) and
+/// returns the dicts nobody uses any more.
+fn drop_gone(held: &mut Vec<(u32, Owner)>, alive: impl Fn(u64) -> bool) -> Vec<u32> {
+    let mut old = Vec::new();
+    held.retain(|h| match h.1 {
+        Owner::Ped(p) if !alive(p) => {
+            old.push(h.0);
+            false
+        }
+        _ => true,
+    });
+    old.sort_unstable();
+    old.dedup();
+    old.retain(|d| !held.iter().any(|h| h.0 == *d));
+    old
+}
+
+fn ped_alive(p: u64) -> bool {
+    p != 0 && crate::mem::ptr_ok(p) && crate::game::world_position(p).is_some()
+}
+
 fn hold(owner: Owner, dicts: &[u32]) {
-    let free = hold_in(&mut HELD.lock().unwrap(), owner, dicts);
+    let free = {
+        let mut held = HELD.lock().unwrap();
+        let mut free = drop_gone(&mut held, |p| Owner::Ped(p) == owner || ped_alive(p));
+        free.extend(hold_in(&mut held, owner, dicts));
+        free.sort_unstable();
+        free.dedup();
+        free
+    };
     if !free.is_empty() {
         st::call(move || {
             for d in free {
@@ -768,6 +811,11 @@ pub fn run_on(g: &Game, name: &str, ped: u64) -> String {
         Some(i) => play_list(g, i, vec![ped], true, Owner::Ped(ped)),
         None => format!("no action {name} (act list)"),
     }
+}
+
+/// Director: the ped is being deleted (or is gone): release the dicts only it used, no task call.
+pub fn forget_ped(ped: u64) {
+    hold(Owner::Ped(ped), &[]);
 }
 
 /// Director: clears the tasks of one ped.

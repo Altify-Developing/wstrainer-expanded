@@ -632,11 +632,18 @@ fn set_collision(g: &Game, on: Option<bool>) -> String {
 
 /// Removes one item from the game, the way its kind was made.
 fn remove(g: &Game, it: &Item) {
+    if it.kind == Kind::Ped {
+        // its anim dicts, even when the ped is already gone (deleted without `stop`)
+        crate::actions::forget_ped(it.ent);
+    }
     if !ent_ok(it.ent) {
         return;
     }
     match it.kind {
         Kind::Ped => {
+            if crate::moves::pose_of(it.ent).is_some() {
+                crate::moves::pose_stop(g, it.ent);
+            }
             let h = st::call({
                 let (base, e) = (g.base, it.ent);
                 move || st::handle_of(base, e)
