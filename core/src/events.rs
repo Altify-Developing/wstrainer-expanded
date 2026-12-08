@@ -240,7 +240,7 @@ pub fn activate(g: &Game, t: usize) -> String {
         t @ FIRST..END => {
             // Loading can take seconds: run off the menu thread.
             let g = *g;
-            std::thread::spawn(move || {
+            crate::background(move || {
                 let out = start(&g, t - FIRST, DEFAULT_STACK);
                 log!("events: {out}");
             });

@@ -103,6 +103,21 @@ pub(crate) fn nap(d: Duration) -> bool {
     !STOP.load(Ordering::Relaxed)
 }
 
+/// Short-lived jobs started off the worker (program loads that can take seconds). ws_stop joins
+/// them before the hooks go and the DLL is unloaded: a detached thread still running here after
+/// the unload executes freed code and takes the game down.
+static BACKGROUND: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+pub(crate) fn background(f: impl FnOnce() + Send + 'static) -> bool {
+    let mut v = BACKGROUND.lock().unwrap_or_else(|p| p.into_inner());
+    v.retain(|h| !h.is_finished());
+    if STOP.load(Ordering::Relaxed) {
+        return false;
+    }
+    v.push(std::thread::spawn(move || guard("background job", f)));
+    true
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ws_start(dir: *const u16) -> i32 {
     let len = (0..).take_while(|&i| unsafe { *dir.add(i) } != 0).count();
@@ -118,6 +133,10 @@ pub extern "C" fn ws_stop() {
     STOP.store(true, Ordering::Relaxed);
     if let Some(worker) = WORKER.lock().unwrap().take() {
         let _ = worker.join();
+    }
+    // they notice STOP through nap() and the closed script thread within a few seconds
+    for h in std::mem::take(&mut *BACKGROUND.lock().unwrap_or_else(|p| p.into_inner())) {
+        let _ = h.join();
     }
     wallet::restore();
     toggles::shutdown();

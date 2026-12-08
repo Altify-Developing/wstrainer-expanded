@@ -116,7 +116,8 @@ pub fn tick() {
     }
     s.last = Some(Instant::now());
     drop(s);
-    std::thread::spawn(|| {
+    // joined by ws_stop before race::remove, so a late scan cannot patch after the revert
+    let started = crate::background(|| {
         let found = find();
         SCANNING.store(false, Ordering::SeqCst);
         let mut s = S.lock().unwrap();
@@ -132,6 +133,9 @@ pub fn tick() {
             }
         }
     });
+    if !started {
+        SCANNING.store(false, Ordering::SeqCst);
+    }
 }
 
 fn revert() {

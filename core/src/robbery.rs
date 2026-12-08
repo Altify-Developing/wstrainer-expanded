@@ -196,7 +196,7 @@ pub fn activate(g: &Game, t: usize) -> String {
         STOP => stop_all(),
         t @ FIRST..END => {
             let g = *g;
-            std::thread::spawn(move || log!("robbery: {}", start(Some(&g), t - FIRST, DEFAULT_STACK)));
+            crate::background(move || log!("robbery: {}", start(Some(&g), t - FIRST, DEFAULT_STACK)));
             format!("starting {}...", TARGETS[t - FIRST].1)
         }
         _ => String::new(),
