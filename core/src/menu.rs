@@ -6,7 +6,7 @@ use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -483,6 +483,9 @@ pub(crate) fn is_overlay(h: HWND) -> bool {
     h as usize == HWND_.load(Ordering::Relaxed)
 }
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+/// Unload asked the overlay thread to end. A thread that makes its window only after `remove`
+/// stopped waiting for it sees this and closes the window itself instead of looping forever.
+static QUIT: AtomicBool = AtomicBool::new(false);
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -2710,6 +2713,7 @@ unsafe fn wndproc_inner(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
 }
 
 pub fn install() {
+    QUIT.store(false, Ordering::SeqCst);
     let t = std::thread::spawn(|| unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
         let class = wide(CLASS);
@@ -2721,7 +2725,14 @@ pub fn install() {
             return log!("menu: overlay window not created");
         }
         SetTimer(h, 1, 50, None);
-        HWND_.store(h as usize, Ordering::Relaxed);
+        HWND_.store(h as usize, Ordering::SeqCst);
+        // unload began before the window existed. Whoever takes HWND_ back to 0 closes the
+        // window: `remove` (it posts WM_CLOSE, handled by the loop below) or this thread here.
+        if QUIT.load(Ordering::SeqCst) && HWND_.compare_exchange(h as usize, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            DestroyWindow(h);
+            UnregisterClassW(class.as_ptr(), inst);
+            return log!("menu: overlay window made after unload began; closed");
+        }
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), inst, 0);
         if hook.is_null() {
             log!("menu: keyboard hook not set: menu keys also reach the game");
@@ -2743,26 +2754,54 @@ pub fn install() {
 
 pub fn remove() {
     let Some(t) = THREAD.lock().unwrap().take() else { return };
+    // set before HWND_ is read: a window made after this point is closed by the thread itself
+    QUIT.store(true, Ordering::SeqCst);
     // an unload right after install: the window may not exist yet, and without the WM_CLOSE the
     // message loop never ends and the join below would hang the unload
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while HWND_.load(Ordering::Relaxed) == 0 && !t.is_finished() && std::time::Instant::now() < end {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let h = HWND_.swap(0, Ordering::Relaxed);
+    wait_for(&t, std::time::Duration::from_secs(3), || HWND_.load(Ordering::SeqCst) != 0);
+    let h = HWND_.swap(0, Ordering::SeqCst);
     if h != 0 {
         unsafe { PostMessageW(h as HWND, WM_CLOSE, 0, 0) };
+    } else if !t.is_finished() {
+        // review12: no window yet. QUIT makes the thread close it as soon as it is made, so it
+        // ends on its own; wait for that rather than unmapping code it still runs
+        wait_for(&t, std::time::Duration::from_secs(10), || false);
     }
     if h != 0 || t.is_finished() {
         let _ = t.join();
     } else {
-        log!("menu: overlay thread did not start its window; left running");
+        log!("menu: overlay thread stuck before its window for 13 s; left running");
+    }
+}
+
+/// Wait up to `most` until `done` or the thread has ended.
+fn wait_for(t: &JoinHandle<()>, most: std::time::Duration, done: impl Fn() -> bool) {
+    let end = std::time::Instant::now() + most;
+    while !done() && !t.is_finished() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unload_wait_ends_with_the_thread_or_the_condition() {
+        // review12: remove waits for the overlay thread with wait_for; it must not sit out the
+        // whole wait once the thread has ended or the window is there
+        let t = std::thread::spawn(|| {});
+        let s = std::time::Instant::now();
+        wait_for(&t, std::time::Duration::from_secs(5), || false);
+        assert!(s.elapsed() < std::time::Duration::from_secs(2));
+        let t = std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_secs(3)));
+        let s = std::time::Instant::now();
+        wait_for(&t, std::time::Duration::from_secs(5), || true);
+        assert!(s.elapsed() < std::time::Duration::from_secs(1));
+        wait_for(&t, std::time::Duration::from_millis(50), || false);
+        assert!(!t.is_finished(), "the wait is bounded");
+        let _ = t.join();
+    }
 
     #[test]
     fn tracker_flag_follows_the_car_you_are_in() {
