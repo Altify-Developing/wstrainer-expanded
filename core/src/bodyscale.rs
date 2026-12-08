@@ -157,7 +157,7 @@ fn chest_in(g: f32) -> f32 {
 /// Returns (projection start in growth, projection gain, sag gain, lower-pole scale per growth).
 fn chest_shape(v: f32) -> (f32, f32, f32, f32) {
     let c = ((v - 1.0) / 5.0).clamp(-1.0, 1.0);
-    if c >= 0.0 { (PROJ_FROM - 0.5 * c, 1.0 + 0.6 * c, 1.0 - 0.7 * c, -0.08 * c) } else { (PROJ_FROM - 0.5 * c, 1.0 + c, 1.0 - 0.6 * c, -0.15 * c) }
+    if c >= 0.0 { (PROJ_FROM - 0.6 * c, 1.0 + 1.0 * c, 1.0 - 0.9 * c, -0.15 * c) } else { (PROJ_FROM - 0.5 * c, 1.0 + c, 1.0 - 0.6 * c, -0.15 * c) }
 }
 
 fn med_flat(g: f32) -> f32 {
@@ -1266,8 +1266,9 @@ fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, shape: f32
         // growth goes into forward projection and a fuller upper pole: shift the breast out and up
         // (the approved default profile is the forward scale alone: the shift only comes in toward
         // the implant end)
-        let k = (grow - from) * ((pg - 1.0) / 0.6).max(0.0);
-        proj = [PROJ_UP_M * k, PROJ_OUT_M * k, 0.0];
+        let k = (grow - from) * (pg - 1.0).max(0.0);
+        // the upper pole fills twice as fast as the tip moves out (round implant profile)
+        proj = [2.0 * PROJ_UP_M * k, PROJ_OUT_M * k, 0.0];
     }
     if part == 0 && grow > 0.0 {
         // world down in the entity frame: minus the z of each axis row
