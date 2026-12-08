@@ -28,6 +28,7 @@ mod game;
 mod garage;
 mod gamethread;
 mod handling;
+mod handling_lab;
 mod handling_vi;
 mod height;
 mod hotkey;
@@ -185,6 +186,7 @@ pub extern "C" fn ws_stop() {
     stop_started_at_unload();
     wallet::restore();
     handling::restore_all();
+    handling_lab::restore_all();
     toggles::shutdown();
     camerafov::shutdown();
     worldx::shutdown();
