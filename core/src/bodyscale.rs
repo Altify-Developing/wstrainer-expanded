@@ -1681,8 +1681,10 @@ fn natural_cap(who: usize, part: usize, eff: f32) -> f32 {
 /// fired on them. These models read as HEAVY_GAUGE for the cap, and their butt motion (cheek
 /// yaw, spring offset, game physics gain) is scaled by HEAVY_MOTION. Model hashes from
 /// matrix.log: trailerpark_casual_xxl_low, fitness_sport_xxl_mid, tourist_swim_xxl_low / _mid.
+/// The other female XXL archetypes in ped-models.tsv (genpoprural_casual_xxl_low / _mid,
+/// tourist_casual_xxl_low, touristbeachwear_casual_xxl_low) share the build and are included too.
 /// Every other model (Lucia, Vicki, Mandy, ...) is untouched.
-const HEAVY_MODELS: [u32; 4] = [0x1bca_28f9, 0xa398_811d, 0x1d75_bd33, 0xb17b_57d3];
+const HEAVY_MODELS: [u32; 8] = [0x1bca_28f9, 0xa398_811d, 0x1d75_bd33, 0xb17b_57d3, 0xf995_db8f, 0x70d6_8690, 0xae62_6db4, 0xfac3_9e80];
 const HEAVY_GAUGE: f32 = 1.40;
 const HEAVY_MOTION: f32 = 0.5;
 
@@ -2162,6 +2164,14 @@ mod tests {
         assert!(butt_cap(heavy_gauge(1.0042802, t), 1.5) <= BUTT_TOTAL_MAX / HEAVY_GAUGE + 1e-4);
         assert_eq!(heavy_motion(t), HEAVY_MOTION);
         assert_eq!(heavy_gauge(f32::NAN, t), HEAVY_GAUGE);
+    }
+
+    #[test]
+    fn every_female_xxl_model_is_heavy() {
+        // joaat of each a_f_*_xxl_* name in ped-models.tsv (build 1.0.2.1)
+        for n in ["a_f_x_aa_fitness_sport_xxl_mid_00", "a_f_x_aa_genpoprural_casual_xxl_low_00", "a_f_x_aa_genpoprural_casual_xxl_mid_00", "a_f_x_aa_tourist_casual_xxl_low_00", "a_f_x_aa_tourist_swim_xxl_low_00", "a_f_x_aa_tourist_swim_xxl_mid_00", "a_f_x_aa_touristbeachwear_casual_xxl_low_00", "a_f_x_aa_trailerpark_casual_xxl_low_00"] {
+            assert_eq!(heavy_motion(joaat(n)), HEAVY_MOTION, "{n}");
+        }
     }
 
     #[test]
