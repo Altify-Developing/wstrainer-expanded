@@ -527,6 +527,7 @@ fn tick_now(g: &Game) {
             }
         }
     }
+    refresh_sex(g, &peds);
     publish();
     if has_store && any_scaled() {
         ensure_hook(g);
@@ -1157,7 +1158,7 @@ fn before(ctx: u64, args: [u64; 3]) {
     let probing = PROBE_ONCE.load(Ordering::Relaxed);
     // breast shaping (projection, medial flattening, lower pole, lift, sag, inward push) is for
     // female bodies only; a male chest gets the plain size scale
-    let fem = !is_male_model(MODEL[who].load(Ordering::Relaxed));
+    let fem = female_now(who);
     for p in [0usize, 2] {
         // chest: the main breast bones; butt: the outer hip helpers (the cheek lanes stay at the
         // default on every body, the hip helpers carry the body's heaviness)
@@ -1702,6 +1703,69 @@ fn is_male_model(model: u32) -> bool {
     model != 0 && MALE.get_or_init(|| crate::props::data_text("ped-models.tsv").map(|t| male_models(&t)).unwrap_or_default()).contains(&model)
 }
 
+const IS_PED_MALE: u64 = 0x8B77_45B9_9260_A055;
+/// Body sex per slot, set on the game side by `refresh_sex`: 0 not known yet, 1 female, 2 male.
+static SEX: [std::sync::atomic::AtomicU8; 2] = [const { std::sync::atomic::AtomicU8::new(0) }; 2];
+/// (ped, model, when) the sex in SEX was read for; read again when the ped or model changes,
+/// and every 3 s while it is still unknown.
+static SEX_KEY: Mutex<[(u64, u32, Option<std::time::Instant>); 2]> = Mutex::new([(0, 0, None); 2]);
+
+/// The breast shaping gate for a slot: the sex `refresh_sex` read, else the name pattern.
+fn female_now(who: usize) -> bool {
+    match SEX[who].load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => !is_male_model(MODEL[who].load(Ordering::Relaxed)),
+    }
+}
+
+/// newpeds4: the body's sex. Lucia's model is always female and Jason's always male (story
+/// characters whose names carry no sex token); otherwise IS_PED_MALE when the native answered,
+/// else the ped-models.tsv name pattern, else female.
+fn sex_female(ent_model: u32, native_male: Option<bool>, name_male: bool) -> bool {
+    if ent_model == crate::character::LEADS[1] {
+        return true;
+    }
+    if ent_model == crate::character::LEADS[0] {
+        return false;
+    }
+    native_male.map_or(!name_male, |m| !m)
+}
+
+fn refresh_sex(g: &Game, peds: &[(u64, u64); 2]) {
+    let mut keys = SEX_KEY.lock().unwrap();
+    for who in 0..2 {
+        let (ped, model) = (peds[who].0, MODEL[who].load(Ordering::Relaxed));
+        let k = &mut keys[who];
+        if ped == 0 {
+            *k = (0, 0, None);
+            SEX[who].store(0, Ordering::Relaxed);
+            continue;
+        }
+        let changed = k.0 != ped || k.1 != model;
+        let retry = SEX[who].load(Ordering::Relaxed) == 0 && k.2.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3));
+        if !changed && !retry {
+            continue;
+        }
+        *k = (ped, model, Some(std::time::Instant::now()));
+        let base = g.base;
+        let got = crate::scriptthread::call(move || {
+            let h = crate::scriptthread::handle_of(base, ped);
+            let ent = crate::scriptthread::native(GET_ENTITY_MODEL, &h).map_or(0, |r| r[0] as u32);
+            let male = crate::scriptthread::native(IS_PED_MALE, &h).map(|r| r[0] & 0xff != 0);
+            (ent, male)
+        });
+        let (ent, male) = got.unwrap_or((0, None));
+        if ent == 0 && male.is_none() {
+            // nothing answered: keep the name pattern for now, try again later
+            SEX[who].store(0, Ordering::Relaxed);
+            continue;
+        }
+        let fem = sex_female(ent, male, is_male_model(model));
+        SEX[who].store(if fem { 1 } else { 2 }, Ordering::Relaxed);
+    }
+}
+
 fn male_models(tsv: &str) -> std::collections::HashSet<u32> {
     tsv.lines()
         .filter(|l| !l.starts_with('#'))
@@ -2227,6 +2291,36 @@ mod tests {
         let t = "# h\tj\tname\n3425175ea74efae5\t1bca28f9\ta_f_x_aa_trailerpark_casual_xxl_low_00\tx\nc7b77bd15cc17384\t09d94618\ta_m_x_aa_trailerpark_casual_xxl_low_00\tx\n";
         let m = male_models(t);
         assert!(m.contains(&0x09d9_4618) && !m.contains(&0x1bca_28f9) && m.len() == 1);
+    }
+
+    #[test]
+    fn sex_sources() {
+        let (jason, lucia) = (crate::character::LEADS[0], crate::character::LEADS[1]);
+        // Lucia: female whatever the native or the name says (her shaping stays bit-identical)
+        assert!(sex_female(lucia, Some(true), true));
+        assert!(sex_female(lucia, None, false));
+        // Jason: male even with no native answer and a name without a sex token
+        assert!(!sex_female(jason, None, false));
+        assert!(!sex_female(jason, Some(false), false));
+        // other models: the native wins over the name
+        assert!(!sex_female(0x1234, Some(true), false));
+        assert!(sex_female(0x1234, Some(false), true));
+        // no native: the name pattern, else female
+        assert!(!sex_female(0x1234, None, true));
+        assert!(sex_female(0x1234, None, false));
+        assert!(sex_female(0, None, male_name("player_story000_01")));
+    }
+
+    #[test]
+    fn sex_slot_falls_back_to_name() {
+        SEX[1].store(0, Ordering::Relaxed);
+        MODEL[1].store(0, Ordering::Relaxed);
+        assert!(female_now(1));
+        SEX[1].store(2, Ordering::Relaxed);
+        assert!(!female_now(1));
+        SEX[1].store(1, Ordering::Relaxed);
+        assert!(female_now(1));
+        SEX[1].store(0, Ordering::Relaxed);
     }
 
     #[test]
