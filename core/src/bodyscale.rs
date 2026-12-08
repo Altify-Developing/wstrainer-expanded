@@ -690,6 +690,9 @@ pub fn devcmd(g: &Game) {
             ["act", n] => crate::actions::run_by_name(g, n, false),
             ["act", n, "all"] => crate::actions::run_by_name(g, n, true),
             ["scene", rest @ ..] => crate::scene::run_by_name(g, rest),
+            ["move", rest @ ..] => crate::moves::devcmd(g, rest),
+            ["pose", rest @ ..] => crate::moves::pose_cmd(g, rest),
+            ["group", rest @ ..] => crate::moves::group_cmd(g, rest),
             ["mark", ..] => String::new(),
             _ => "unknown".into(),
         };
@@ -984,6 +987,15 @@ fn find_ctx(ped: u64, seen: &[u64]) -> Option<u64> {
     None
 }
 
+/// For moves.rs: install the skeleton hook even when no body part is scaled.
+pub fn ensure_pose_hook(g: &Game) {
+    ensure_hook(g);
+}
+
+pub fn hooked() -> bool {
+    AT.load(Ordering::SeqCst) != 0
+}
+
 fn ensure_hook(g: &Game) {
     if AT.load(Ordering::SeqCst) != 0 || crate::toggles::dev_off(crate::toggles::DEV_JIGGLE) {
         return;
@@ -1065,6 +1077,8 @@ fn before(ctx: u64, args: [u64; 3]) {
         s.push(ctx);
     }
     let Some(mat) = read::<u64>(ctx + 0xd0).filter(|&m| m != 0) else { return };
+    // moves.rs: workout moves and poses on any ped's skeleton
+    crate::moves::on_pose(ctx, mat);
     let Some(who) = TARGET.iter().position(|t| t.load(Ordering::Relaxed) == mat) else { return };
     if let (Some(t), Some(k)) = (read::<u64>(ctx + 0xc0), read::<u64>(ctx + 0xc8)) {
         LAST_CTX[who].store(t, Ordering::Relaxed);

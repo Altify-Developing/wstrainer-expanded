@@ -37,6 +37,7 @@ mod log;
 mod mem;
 mod menu;
 mod mission;
+mod moves;
 mod natives;
 mod outfit;
 mod padmenu;
