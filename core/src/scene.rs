@@ -57,6 +57,8 @@ enum Role {
     /// Customer: male or female role by IS_PED_MALE of whoever plays it.
     Customer,
     Fixed(u32),
+    /// A further role the first actor also takes (no extra person). Listed after the other roles.
+    Also(u32),
 }
 
 pub struct Def {
@@ -76,7 +78,7 @@ pub struct Def {
 const CF: u64 = 0x808_0000;
 use Role::*;
 /// Every role, SetString/SetBool and create flag below is what the scripts pass (see SCENES.md).
-pub const LIST: [Def; 53] = [
+pub const LIST: [Def; 59] = [
     // Strip club: private dance; customer = player, dancer 0xD5D73112 (set when the dancer arrives).
     Def { name: "private", label: "Scene: private dance", scene: [0x4369_A9E0; 2], flags: 0, roles: &[Customer, Fixed(PRIVATE_DANCER)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0)], origin: 1 },
     Def { name: "private2", label: "Scene: private dance (two customers)", scene: [0xB26A_9C1C; 2], flags: 0, roles: &[Customer, Customer, Fixed(PRIVATE_DANCER), Fixed(PRIVATE_DANCER2)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0), (0xEA3E_8444, 1)], origin: 2 },
@@ -153,7 +155,26 @@ pub const LIST: [Def; 53] = [
     // func_016FBE: "ped" + player whose role SetString 0xC3809C09 names; bed object not passed).
     Def { name: "bedped", label: "Scene: lying in bed", scene: [0x9879_E24F; 2], flags: 516, roles: &[Fixed(0x26F6_2A24)], strings: &[], bools: &[], origin: 0 },
     Def { name: "bedroom", label: "Scene: bedroom (two)", scene: [0xB425_74A3; 2], flags: 16, roles: &[Customer, Fixed(0x34D9_0761)], strings: &[(0xC380_9C09, [CUSTOMER_M, CUSTOMER_F])], bools: &[], origin: 0 },
+    // ho_par_dtowk breakfast kiss (0x7A1DF6CC func_01A82C case 5): 0x257E5BAC = player (set for every
+    // scene there after the switch), partner 0x2FE5AF54 (joins by a task on load); coffee_cup prop left out.
+    Def { name: "kiss", label: "Scene: breakfast kiss", scene: [0xB23C_F6D1; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(CUSTOMER_F)], strings: &[], bools: &[], origin: 0 },
+    // Paired respawns (story000 0x0E8E47D1 around line 499900): player and partner each Jason/Lucia
+    // role by sex, SetString 0x4BAE1903 by the player's sex, flags 32|64|1024. The exit ("action")
+    // string the respawn sets on input is not set, so they hold until Stop.
+    Def { name: "standhug", label: "Scene: standing hug", scene: [0xA03F_A52A; 2], flags: 0x460, roles: &[Customer, Customer], strings: &[(0x4BAE_1903, [0xB853_4739, 0xB676_DE89])], bools: &[], origin: 0 },
+    Def { name: "liedown", label: "Scene: lying down together", scene: [0x61A3_3391; 2], flags: 0x460, roles: &[Customer, Customer], strings: &[(0x4BAE_1903, [0xB853_4739, 0xB676_DE89])], bools: &[], origin: 0 },
+    Def { name: "wallbeer", label: "Scene: wall lean with a beer", scene: [0x6F83_6F5B; 2], flags: 0x460, roles: &[Customer, Customer], strings: &[(0x4BAE_1903, [0xB853_4739, 0xB676_DE89])], bools: &[], origin: 0 },
+    // ie_haufw road crawl (0xCDC14107 func_009D8E case 1): "ghost" 0xA5030132 only.
+    Def { name: "roadcrawl", label: "Scene: crawling on the road", scene: [0x7722_8279; 2], flags: 0, roles: &[Fixed(0xA503_0132)], strings: &[], bools: &[], origin: 0 },
+    // css_misst ig16 crawl (0x68F2E830 func_00667E): the player in Jason, Lucia and 0x6F0783F5 roles,
+    // SetString 0xC3809C09 = the role by model.
+    Def { name: "misstcrawl", label: "Scene: crawling (strand)", scene: [0xD68F_71D6; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Also(CUSTOMER_F), Also(0x6F07_83F5)], strings: &[(0xC380_9C09, [CUSTOMER_M, CUSTOMER_F])], bools: &[], origin: 0 },
 ];
+
+/// People a scene needs (roles other than the first actor's extra ones).
+fn actors(d: &Def) -> usize {
+    d.roles.iter().filter(|r| !matches!(r, Also(_))).count()
+}
 
 /// Who plays the roles.
 #[derive(Clone, Copy, PartialEq)]
@@ -243,9 +264,9 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
         return "scenes: game build differs (method handlers not where expected)".into();
     }
     let need = match cast {
-        Cast::You => d.roles.len().saturating_sub(1),
-        Cast::Nearest => d.roles.len(),
-        Cast::TwoNearest => d.roles.len().max(2),
+        Cast::You => actors(d).saturating_sub(1),
+        Cast::Nearest => actors(d),
+        Cast::TwoNearest => actors(d).max(2),
     };
     let (base, cands) = (g.base, nearest(g, need));
     let started = st::call(move || {
@@ -268,7 +289,7 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
             return Some(Err("nobody near enough".to_string()));
         }
         // One scene for a one-role scene played by two people; otherwise one scene, roles in order.
-        let groups: Vec<Vec<[u64; 2]>> = if d.roles.len() == 1 { people.iter().map(|&p| vec![p]).collect() } else { vec![people.clone()] };
+        let groups: Vec<Vec<[u64; 2]>> = if actors(d) == 1 { people.iter().map(|&p| vec![p]).collect() } else { vec![people.clone()] };
         let mut ids = Vec::new();
         for grp in groups {
             // Variant by the customer's sex, or by the first actor's when there is no customer role.
@@ -287,13 +308,18 @@ pub fn play(g: &Game, i: usize, cast: Cast) -> String {
                 let Some(role) = d.roles.get(k) else { break };
                 let role = match *role {
                     Customer => if yes(IS_PED_MALE, &p) { CUSTOMER_M } else { CUSTOMER_F },
-                    Fixed(h) => h,
+                    Fixed(h) | Also(h) => h,
                 };
                 if p != me {
                     native(SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &[p[0], p[1], 1]);
                 }
                 native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]);
                 method(&SET_ENTITY, id, &[u64::from(role), p[0], p[1], 0]);
+            }
+            for r in d.roles {
+                if let Also(h) = *r {
+                    method(&SET_ENTITY, id, &[u64::from(h), grp[0][0], grp[0][1], 0]);
+                }
             }
             for &(k, v) in d.strings {
                 method(&SET_STRING, id, &[u64::from(k), u64::from(v[usize::from(!male)]), 0]);
