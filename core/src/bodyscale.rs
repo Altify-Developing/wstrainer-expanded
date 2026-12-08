@@ -25,10 +25,20 @@ const GET_ENTITY_MODEL: u64 = 0x6DEF_2C9A_2589_560C;
 const MAX_BONES: u32 = 0x478;
 const MARK: u32 = u32::MAX;
 
-pub const PARTS: [&str; 11] = ["Chest", "Stomach", "Buttocks", "Thighs", "Calves", "Upper arms", "Forearms", "Hands", "Feet", "Neck", "Head"];
+pub const PARTS: [&str; 12] = ["Chest", "Stomach", "Buttocks", "Thighs", "Calves", "Upper arms", "Forearms", "Hands", "Feet", "Neck", "Head", "Chest lift"];
 pub const WHO: [&str; 2] = ["you", "partner"];
 pub const STEPS: [f32; 16] = [0.25, 0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 7.5, 10.0];
 const ONE: u8 = 4;
+/// The chest lift slider: stored like a part, index ONE means 0, shown as -2 ..= +5.
+const LIFT: usize = 11;
+const LIFT_MIN: usize = ONE as usize - 2;
+const LIFT_MAX: usize = ONE as usize + 5;
+/// Per lift step: pitch of the breast bone toward local +x (up) and a small up/forward shift.
+const LIFT_DEG: f32 = 1.5;
+const LIFT_UP_M: f32 = 0.0015;
+const LIFT_OUT_M: f32 = 0.001;
+/// Upward shift per unit of chest growth, so the breast grows a little more up than down.
+const GROW_UP_M: f32 = 0.004;
 const N: usize = PARTS.len();
 pub const ACTIONS: usize = 600;
 pub const RESET: usize = ACTIONS + 2 * N;
@@ -54,31 +64,47 @@ macro_rules! j {
 /// Bones per part, both sides. In this build only helper bones carry a scale lane in the pose
 /// pool (the main SKEL_ bones of thighs, calves, arms, hands, feet, neck and head do not), so
 /// each part names leaf helpers found on Lucia's skeleton by hash and by mirroring the bone tree.
-/// `main` takes the slider factor; `soft` neighbours take its square root so the mesh blends.
+/// `main` takes the slider factor; `soft` neighbours take 60% of the change so the mesh blends.
+/// `shape` is a per local axis exponent on the factor (x, y, z). For the breast bones local +y
+/// points out of the chest (the child helpers sit 7 cm along +y), x runs along the body and z
+/// sideways toward the arm, so growth goes mostly forward and least toward the armpit.
 /// Only leaves are listed, so no bone's scale is applied twice through a parent.
 struct Part {
     main: &'static [u32],
     soft: &'static [u32],
+    shape: [f32; 3],
+    /// Exponent on the slider for `main` (below 1 caps the bone; neighbours carry the rest).
+    gain: f32,
+    /// Share of the change the `soft` neighbours take.
+    share: f32,
+    /// Bone shift in its local axes (metres) per unit of growth, so growth goes one way.
+    push: [f32; 3],
 }
+
+const EVEN: [f32; 3] = [1.0, 1.0, 1.0];
+const BREAST: [f32; 3] = [0.7, 1.0, 0.4];
+const BUTT: [f32; 3] = [0.5, 1.0, 0.6];
 
 const BONES: [Part; N] = [
     // breast L (0xb9f605fe, bone 495) / R (0x9588b38e, 502); their sibling helpers 498 / 505
-    Part { main: &[0xB9F6_05FE, 0x9588_B38E], soft: &[0xD162_4A07, 0xEC1E_6328] },
-    Part { main: j!("MH_Belly", "SKEL_Belly", "RB_Belly", "MH_Stomach", "SKEL_Stomach"), soft: &[] },
-    // MH_L_Butt (77) and its mirror 83, both leaves
-    Part { main: &[0x3082_960E, 0xA6CB_B422], soft: &[] },
+    Part { main: &[0xB9F6_05FE, 0x9588_B38E], soft: &[0xD162_4A07, 0xEC1E_6328], shape: BREAST, gain: 1.0, share: 0.6, push: [GROW_UP_M, 0.0, 0.0] },
+    Part { main: j!("MH_Belly", "SKEL_Belly", "RB_Belly", "MH_Stomach", "SKEL_Stomach"), soft: &[], shape: EVEN, gain: 1.0, share: 0.6, push: [0.0; 3] },
+    // MH_L_Butt (77) and its mirror 83, both leaves; soft: RB_L_Hip (36) and its mirror 72.
+    // Their local x points down, y forward, z sideways (from the rest pose).
+    Part { main: &[0x3082_960E, 0xA6CB_B422], soft: &[0xC261_9D2C, 0x5989_73DE], shape: BUTT, gain: 0.7, share: 0.5, push: [0.0, -0.025, 0.0] },
     // thigh rolls: L 37, RB_R_ThighRoll 73
-    Part { main: &[0x5F09_7801, 0x3A4C_DB89], soft: &[] },
+    Part { main: &[0x5F09_7801, 0x3A4C_DB89], soft: &[], shape: EVEN, gain: 1.0, share: 0.6, push: [0.0; 3] },
     // calf helpers: L 22, R 58
-    Part { main: &[0x4DA2_EA0D, 0x3F7B_E8FD], soft: &[] },
+    Part { main: &[0x4DA2_EA0D, 0x3F7B_E8FD], soft: &[], shape: EVEN, gain: 1.0, share: 0.6, push: [0.0; 3] },
     // upper arm leaf helpers: L 184, 185 / R 409, 410
-    Part { main: &[0xAA06_01D5, 0x85B2_D268, 0xCEBA_4B8D, 0xE258_56D8], soft: &[] },
+    Part { main: &[0xAA06_01D5, 0x85B2_D268, 0xCEBA_4B8D, 0xE258_56D8], soft: &[], shape: EVEN, gain: 1.0, share: 0.6, push: [0.0; 3] },
     // forearm leaf helpers: L 168, 169, 170 / R 393, 405, 406
-    Part { main: &[0x8D54_EDE4, 0x6282_46ED, 0x5448_2A79, 0x9C87_3418, 0x3AC4_61B5, 0x2ABE_C1AA], soft: &[] },
-    Part { main: &[], soft: &[] },
-    Part { main: &[], soft: &[] },
-    Part { main: &[], soft: &[] },
-    Part { main: &[], soft: &[] },
+    Part { main: &[0x8D54_EDE4, 0x6282_46ED, 0x5448_2A79, 0x9C87_3418, 0x3AC4_61B5, 0x2ABE_C1AA], soft: &[], shape: EVEN, gain: 1.0, share: 0.6, push: [0.0; 3] },
+    Part { main: &[], soft: &[], shape: EVEN, gain: 1.0, share: 0.6, push: [0.0; 3] },
+    Part { main: &[], soft: &[], shape: EVEN, gain: 1.0, share: 0.6, push: [0.0; 3] },
+    Part { main: &[], soft: &[], shape: EVEN, gain: 1.0, share: 0.6, push: [0.0; 3] },
+    Part { main: &[], soft: &[], shape: EVEN, gain: 1.0, share: 0.6, push: [0.0; 3] },
+    Part { main: &[], soft: &[], shape: EVEN, gain: 1.0, share: 0.6, push: [0.0; 3] },
 ];
 
 static AT: AtomicU64 = AtomicU64::new(0);
@@ -98,6 +124,13 @@ static PEDS: Mutex<[(u64, u64); 2]> = Mutex::new([(0, 0); 2]);
 
 struct Bone {
     soft: bool,
+    gain: f32,
+    share: f32,
+    push: [f32; 3],
+    /// Rotation and translation lanes (byte offsets in the pool) and their defaults, if animated.
+    rot: Option<(u64, [f32; 4])>,
+    pos: Option<(u64, [f32; 3])>,
+    shape: [f32; 3],
     /// Byte offset of the scale lane inside the pose pool (pools move per frame).
     slot: u64,
     def: [f32; 3],
@@ -121,18 +154,33 @@ fn step_of(who: usize, part: usize) -> usize {
     STORE.lock().unwrap().as_ref().and_then(|s| s.get(&m)).map_or(ONE, |v| v[part]) as usize % STEPS.len()
 }
 
+/// The stored value of a part as published in FACTOR: a size factor, or for the lift 1 + lift.
+fn value(part: usize, k: usize) -> f32 {
+    if part == LIFT { 1.0 + (k.clamp(LIFT_MIN, LIFT_MAX) as f32 - f32::from(ONE)) } else { STEPS[k % STEPS.len()] }
+}
+
 fn fmt(f: f32) -> String {
     format!("{}x", (f * 100.0).round() / 100.0)
 }
 
 pub fn label(i: usize) -> String {
     let (who, part) = ((i - ACTIONS) / N, (i - ACTIONS) % N);
-    let v = if MODEL[who].load(Ordering::Relaxed) == 0 { "-".to_string() } else { fmt(STEPS[step_of(who, part)]) };
+    let k = step_of(who, part);
+    let v = if MODEL[who].load(Ordering::Relaxed) == 0 {
+        "-".to_string()
+    } else if part == LIFT {
+        format!("{:+}", value(part, k) as i32 - 1)
+    } else {
+        fmt(STEPS[k])
+    };
     format!("{} ({}): {v}", tr(PARTS[part]), tr(WHO[who]))
 }
 
 pub fn slider(i: usize) -> (Option<usize>, usize) {
     let (who, part) = ((i - ACTIONS) / N, (i - ACTIONS) % N);
+    if part == LIFT {
+        return (Some(step_of(who, part).clamp(LIFT_MIN, LIFT_MAX) - LIFT_MIN), LIFT_MAX - LIFT_MIN + 1);
+    }
     (Some(step_of(who, part)), STEPS.len())
 }
 
@@ -146,7 +194,8 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
         let mut s = STORE.lock().unwrap();
         let e = s.get_or_insert_with(HashMap::new).entry(m).or_insert([ONE; N]);
         let k = usize::from(e[part]).min(STEPS.len() - 1);
-        e[part] = if up { (k + 1).min(STEPS.len() - 1) } else { k.saturating_sub(1) } as u8;
+        let (lo, hi) = if part == LIFT { (LIFT_MIN, LIFT_MAX) } else { (0, STEPS.len() - 1) };
+        e[part] = if up { (k + 1).min(hi) } else { k.saturating_sub(1).max(lo) } as u8;
         if e.iter().all(|&v| v == ONE) {
             s.as_mut().unwrap().remove(&m);
         }
@@ -180,7 +229,7 @@ fn publish() {
         let m = MODEL[who].load(Ordering::Relaxed);
         let v = s.as_ref().and_then(|s| s.get(&m)).copied().unwrap_or([ONE; N]);
         for (p, k) in v.iter().enumerate() {
-            FACTOR[who][p].store(STEPS[usize::from(*k) % STEPS.len()].to_bits(), Ordering::SeqCst);
+            FACTOR[who][p].store(value(p, usize::from(*k)).to_bits(), Ordering::SeqCst);
         }
     }
 }
@@ -204,7 +253,7 @@ fn parse(text: &str) -> HashMap<u32, [u8; N]> {
             let d: Vec<u8> = k.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect::<Option<_>>()?;
             let mut a = [ONE; N];
             for (p, x) in d.iter().take(N).enumerate() {
-                a[p] = (*x).min(STEPS.len() as u8 - 1);
+                a[p] = if p == LIFT { (*x).clamp(LIFT_MIN as u8, LIFT_MAX as u8) } else { (*x).min(STEPS.len() as u8 - 1) };
             }
             (m != 0 && a.iter().any(|&x| x != ONE)).then_some((m, a))
         })
@@ -535,8 +584,75 @@ fn before(ctx: u64, args: [u64; 3]) {
                 if wrote.len() > 4096 {
                     wrote.clear();
                 }
-                apply(slot, bone.def, if bone.soft { f[p].sqrt() } else { f[p] }, wrote);
+                apply(slot, bone.def, axes(f[p], bone), wrote);
             }
+            if !bone.soft && (bone.push != [0.0; 3] || p == 0) {
+                lift(pool, bone, f[p], if p == 0 { f[LIFT] - 1.0 } else { 0.0 }, wrote);
+            }
+        }
+    }
+}
+
+/// Bone shift for directional growth (part `push`), and for the chest the lift: pitch the breast bone up about its local z
+/// (local +y points out of the chest, +x up) and shift it slightly up and forward.
+fn lift(pool: u64, bone: &Bone, size: f32, steps: f32, wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
+    let grow = (size.clamp(STEPS[0], STEPS[STEPS.len() - 1]) - 1.0).max(0.0);
+    let d = [bone.push[0] * grow + LIFT_UP_M * steps, bone.push[1] * grow + LIFT_OUT_M * steps.max(0.0), bone.push[2] * grow];
+    if let Some((lane, def)) = bone.pos {
+        let slot = pool + lane;
+        if let Some(cur) = read::<[u32; 3]>(slot) {
+            let orig = match wrote.get(&slot) {
+                Some(&(o, w)) if w == cur => o,
+                _ => cur,
+            };
+            let base: [f32; 3] = std::array::from_fn(|i| if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) });
+            if d == [0.0; 3] {
+                if wrote.get(&slot).is_some_and(|&(_, w)| w == cur) {
+                    let _ = put(slot, cur, orig);
+                }
+                wrote.remove(&slot);
+            } else if base.iter().all(|x| x.is_finite() && x.abs() < 2.0) {
+                let new: [u32; 3] = std::array::from_fn(|i| (base[i] + d[i]).to_bits());
+                if put(slot, cur, new) {
+                    wrote.insert(slot, (orig, new));
+                }
+            }
+        }
+    }
+    if let Some((lane, def)) = bone.rot {
+        let slot = pool + lane;
+        let Some(cur) = read::<[u32; 4]>(slot) else { return };
+        let key = slot | 1;
+        let cur3 = [cur[0], cur[1], cur[2]];
+        let orig3 = match wrote.get(&key) {
+            Some(&(o, w)) if w == cur3 => o,
+            _ => cur3,
+        };
+        let orig = if orig3 == cur3 { cur } else { [orig3[0], orig3[1], orig3[2], cur[3]] };
+        let mut q: [f32; 4] = std::array::from_fn(|i| if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) });
+        if steps == 0.0 {
+            if wrote.get(&key).is_some_and(|&(_, w)| w == cur3) {
+                let _ = put(slot, cur3, orig3);
+            }
+            wrote.remove(&key);
+            return;
+        }
+        let n = q.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if !(0.9..1.1).contains(&n) {
+            return;
+        }
+        q = q.map(|x| x / n);
+        // post-multiply by a rotation of -angle about local z: turns +y toward +x (up)
+        let a = -(LIFT_DEG * steps).to_radians() / 2.0;
+        let (sz, cz) = (a.sin(), a.cos());
+        let r = [q[0] * cz + q[1] * sz, q[1] * cz - q[0] * sz, q[2] * cz + q[3] * sz, q[3] * cz - q[2] * sz];
+        let new4 = r.map(f32::to_bits);
+        let new3 = [new4[0], new4[1], new4[2]];
+        // the w lane is written first-hand: only when x, y, z went through
+        if put(slot, cur3, new3) {
+            let at = unsafe { &*((slot + 12) as *const AtomicU32) };
+            let _ = at.compare_exchange(cur[3], new4[3], Ordering::SeqCst, Ordering::SeqCst);
+            wrote.insert(key, (orig3, new3));
         }
     }
 }
@@ -559,14 +675,22 @@ fn later(l: String) {
     }
 }
 
-fn apply(slot: u64, def: [f32; 3], f: f32, wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
+/// Per axis factors for a bone: soft neighbours take SOFT_SHARE of the change, then each local
+/// axis takes the factor to its shape exponent.
+fn axes(f: f32, b: &Bone) -> [f32; 3] {
+    let f = f.clamp(STEPS[0], STEPS[STEPS.len() - 1]);
+    let g = if b.soft { 1.0 + b.share * (f - 1.0) } else { f.powf(b.gain) };
+    b.shape.map(|e| g.powf(e))
+}
+
+fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
     let Some(cur) = read::<[u32; 3]>(slot) else { return };
     let prev = wrote.get(&slot).copied();
     let orig = match prev {
         Some((o, w)) if w == cur => o,
         _ => cur,
     };
-    if f == 1.0 {
+    if f == [1.0; 3] {
         if let Some((o, w)) = prev {
             if w == cur {
                 let _ = put(slot, w, o);
@@ -585,14 +709,14 @@ fn apply(slot: u64, def: [f32; 3], f: f32, wrote: &mut HashMap<u64, ([u32; 3], [
     }
 }
 
-fn scaled(orig: [u32; 3], def: [f32; 3], f: f32) -> Option<[u32; 3]> {
+fn scaled(orig: [u32; 3], def: [f32; 3], f: [f32; 3]) -> Option<[u32; 3]> {
     let mut out = [0u32; 3];
     for i in 0..3 {
         let base = if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) };
         if !sane(base) {
             return None;
         }
-        out[i] = (base * f.clamp(STEPS[0], STEPS[STEPS.len() - 1])).to_bits();
+        out[i] = (base * f[i].clamp(STEPS[0], STEPS[STEPS.len() - 1])).to_bits();
     }
     Some(out)
 }
@@ -652,6 +776,16 @@ fn build(ctx: u64) -> Option<Cache> {
             *uses.entry(w[2] & 0x7fff).or_insert(0) += 1;
         }
     }
+    let mut uses_any: HashMap<u16, u32> = HashMap::new();
+    for b in 0..total {
+        if let Some(w) = read::<[u16; 6]>(tracks + 0x20 + 12 * u64::from(track(b))) {
+            for i in [w[0], w[1]] {
+                if i & 0x8000 == 0 {
+                    *uses_any.entry(i & 0x7fff).or_insert(0) += 1;
+                }
+            }
+        }
+    }
     let resolve = |hash: u32| -> Option<Bone> {
         let (b, k, v) = bone_lookup(s, hash)??;
         if b >= total {
@@ -675,13 +809,18 @@ fn build(ctx: u64) -> Option<Cache> {
         let defs = read::<u64>(sd + 0x28).filter(|&p| ptr_ok(p))?;
         let d = read::<[f32; 4]>(defs + 0x50 * u64::from(v) + 0x20)?;
         let def = [d[0], d[1], d[2]];
-        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { soft: false, slot: lane, def })
+        let q = read::<[f32; 4]>(defs + 0x50 * u64::from(v))?;
+        let t = read::<[f32; 4]>(defs + 0x50 * u64::from(v) + 0x10)?;
+        let lane_of = |i: u16| (i & 0x8000 == 0 && uses_any.get(&(i & 0x7fff)) == Some(&1)).then(|| 4 * u64::from(i & 0x7fff)).filter(|l| l % 16 == 0);
+        let rot = lane_of(w[1]).filter(|_| q.iter().all(|x| x.is_finite()) && (q.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 0.01).map(|l| (l, q));
+        let pos = lane_of(w[0]).filter(|_| t[..3].iter().all(|x| x.is_finite() && x.abs() < 2.0)).map(|l| (l, [t[0], t[1], t[2]]));
+        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { soft: false, gain: 1.0, share: 0.6, push: [0.0; 3], rot, pos, shape: EVEN, slot: lane, def })
     };
     let parts = BONES
         .iter()
         .map(|part| {
-            let mut v: Vec<Bone> = part.main.iter().filter_map(|&h| resolve(h)).collect();
-            v.extend(part.soft.iter().filter_map(|&h| resolve(h)).map(|b| Bone { soft: true, ..b }));
+            let mut v: Vec<Bone> = part.main.iter().filter_map(|&h| resolve(h)).map(|b| Bone { shape: part.shape, gain: part.gain, push: part.push, ..b }).collect();
+            v.extend(part.soft.iter().filter_map(|&h| resolve(h)).map(|b| Bone { soft: true, shape: part.shape, share: part.share, ..b }));
             v
         })
         .collect();
@@ -750,17 +889,17 @@ mod tests {
         assert_eq!(STEPS[STEPS.len() - 1], 10.0);
         assert!(STEPS.windows(2).all(|w| w[0] < w[1]));
         assert!(STEPS.len() <= 16);
-        assert_eq!(RESET, ACTIONS + 22);
+        assert_eq!(RESET, ACTIONS + 2 * N);
     }
 
     #[test]
     fn scale_math() {
         let one = 1.0f32.to_bits();
-        assert_eq!(scaled([one, one, one], [1.0; 3], 2.0), Some([2.0f32.to_bits(); 3]));
-        assert_eq!(scaled([MARK, MARK, MARK], [1.0; 3], 0.5), Some([0.5f32.to_bits(); 3]));
-        assert_eq!(scaled([f32::NAN.to_bits(), one, one], [1.0; 3], 2.0), None);
-        assert_eq!(scaled([0.0f32.to_bits(), one, one], [1.0; 3], 2.0), None);
-        assert_eq!(scaled([one, one, one], [1.0; 3], 100.0), Some([10.0f32.to_bits(); 3]));
+        assert_eq!(scaled([one, one, one], [1.0; 3], [2.0; 3]), Some([2.0f32.to_bits(); 3]));
+        assert_eq!(scaled([MARK, MARK, MARK], [1.0; 3], [0.5; 3]), Some([0.5f32.to_bits(); 3]));
+        assert_eq!(scaled([f32::NAN.to_bits(), one, one], [1.0; 3], [2.0; 3]), None);
+        assert_eq!(scaled([0.0f32.to_bits(), one, one], [1.0; 3], [2.0; 3]), None);
+        assert_eq!(scaled([one, one, one], [1.0; 3], [100.0; 3]), Some([10.0f32.to_bits(); 3]));
     }
 
     #[test]

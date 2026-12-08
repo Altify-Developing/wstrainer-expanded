@@ -267,13 +267,13 @@ const SECTIONS: [(&str, &str, &[usize]); 27] = [
     ("Money", "Cash, bank, wallet & bank status, no wallet limit, empty the bank", &[85, 13, TOGGLE + 30, 35, 86]),
     ("Keys", "Rebind the menu keys", &[92, 93, 99]),
     ("Handling", "Mass, drive force, top speed, brakes, grip, suspension of the car you are in; reset to stock", &[150, 151, 152, 153, 154, 155, 156, 157, 158, 159]),
-    ("Body sizes", "Size of each body part for you and your partner, 0.25x to 5x, saved per character", &BODY_SIZES),
+    ("Body sizes", "Size of each body part for you and your partner, 0.25x to 10x, and chest lift, saved per character", &BODY_SIZES),
 ];
 
-const BODY_SIZES: [usize; 23] = {
-    let mut a = [0; 23];
+const BODY_SIZES: [usize; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 1] = {
+    let mut a = [0; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 1];
     let mut k = 0;
-    while k < 23 {
+    while k < a.len() {
         a[k] = crate::bodyscale::ACTIONS + k;
         k += 1;
     }
