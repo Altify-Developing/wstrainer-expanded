@@ -273,8 +273,23 @@ fn apply(g: &Game, partner: Option<u64>) -> Result<bool, String> {
     let lucia_index = crate::mem::read::<u32>(lucia_slot).ok_or("unreadable")?;
     let partner_index = crate::mem::read::<u32>(partner_slot).ok_or("unreadable")?;
     let partner_mi = model_info_of(g, partner_index).ok_or("the partner's model is not registered")?;
-    if crate::mem::read::<u64>(partner_mi + 0x60) != Some(partner) {
-        return Err("the partner's model info does not match its key".into());
+    let tag = crate::mem::read::<u64>(partner_mi + 0x60);
+    if tag == Some(LUCIA_KEY) && lucia_index == partner_index {
+        // already swapped by an earlier load of this mod (a hot-reload resets the statics): adopt it,
+        // finding Lucia's own model info (still tagged with her key) for the undo
+        let own = find_tagged(g, LUCIA_KEY, partner_mi).ok_or("swapped earlier, Lucia's own model not found")?;
+        *st = Some(Applied { partner, lucia_slot, lucia_index: (partner_index & !0x3f_ffff) | own, partner_mi });
+        log!("swap: Lucia's key already uses {partner:016x} (adopted; her own index {own:#x})");
+        return Ok(true);
+    }
+    if tag == Some(LUCIA_KEY) {
+        // a different earlier partner state: only the tag is left; take it back and continue
+        unsafe { ((partner_mi + 0x60) as *mut u64).write_volatile(partner) };
+    } else if tag != Some(partner) {
+        return Err(format!("the partner's model info does not match its key ({tag:x?})"));
+    }
+    if lucia_index & 0x3f_ffff == partner_index & 0x3f_ffff {
+        return Err("Lucia's slot already holds the partner but the tag does not".into());
     }
     model_info_of(g, lucia_index).ok_or("Lucia's model is not registered")?;
     unsafe {
@@ -284,6 +299,11 @@ fn apply(g: &Game, partner: Option<u64>) -> Result<bool, String> {
     *st = Some(Applied { partner, lucia_slot, lucia_index, partner_mi });
     log!("swap: Lucia's key now uses {partner:016x} (index {lucia_index:#x} -> {partner_index:#x}, mi {partner_mi:#x})");
     Ok(true)
+}
+
+/// The model index (low 22 bits) whose model info carries `key` at +0x60, other than `skip`.
+fn find_tagged(g: &Game, key: u64, skip: u64) -> Option<u32> {
+    (0..0x4_0000u32).find(|&i| model_info_of(g, i).is_some_and(|mi| mi != skip && crate::mem::read::<u64>(mi + 0x60) == Some(key)))
 }
 
 /// The partner's own model index, read from its (unchanged) map entry.
