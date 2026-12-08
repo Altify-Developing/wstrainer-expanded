@@ -488,12 +488,12 @@ pub fn pending() -> usize {
 
 pub fn label(t: usize) -> String {
     match t {
-        STOP => "Stop event".into(),
+        STOP => tr("Stop event").into(),
         AUTO => match AUTO_MIN.load(Ordering::Relaxed) {
             0 => format!("{}: {}", tr("Auto random event"), tr("off")),
             m => format!("{}: {m} min", tr("Auto random event")),
         },
-        PRESS => format!("{}: {}", tr("Event row press"), PRESSES[PRESS_I.load(Ordering::Relaxed) % PRESSES.len()]),
+        PRESS => format!("{}: {}", tr("Event row press"), tr(PRESSES[PRESS_I.load(Ordering::Relaxed) % PRESSES.len()])),
         RANDOM => tr("Start a random event now").into(),
         SPOTS => tr("Reload event spots").into(),
         t @ FIRST..END => format!("{} [{}]", EVENTS[t - FIRST].0, info(t - FIRST)),
@@ -503,12 +503,12 @@ pub fn label(t: usize) -> String {
 
 pub fn help(t: usize) -> &'static str {
     match t {
-        STOP => "Ends every random event worldsmith started",
-        AUTO => "Left / Right: start a random event (one that needs no special place) every N minutes (saved)",
-        PRESS => "Left / Right: what an event row does: start here, teleport to its spot, or teleport and then start (saved)",
-        RANDOM => "Starts one random event that needs no special place, around you now",
-        SPOTS => "Re-reads eventspots.txt beside worldsmith.log (event spots, built outside worldsmith)",
-        _ => "Starts this random event around you now (experimental; some only make sense on a road, freeway or in water)",
+        STOP => tr("Ends every random event worldsmith started"),
+        AUTO => tr("Left / Right: start a random event (one that needs no special place) every N minutes (saved)"),
+        PRESS => tr("Left / Right: what an event row does: start here, teleport to its spot, or teleport and then start (saved)"),
+        RANDOM => tr("Starts one random event that needs no special place, around you now"),
+        SPOTS => tr("Re-reads eventspots.txt beside worldsmith.log (event spots, built outside worldsmith)"),
+        _ => tr("Starts this random event around you now (experimental; some only make sense on a road, freeway or in water)"),
     }
 }
 

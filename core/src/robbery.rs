@@ -121,6 +121,20 @@ const COOLS: [u64; 7] = [0, 5, 10, 20, 30, 60, 120];
 static SCHED_LAST: AtomicU64 = AtomicU64::new(0);
 /// Game hour seen at the last tick (hour mode fires on the change to HOUR_AT); 99 = not read yet.
 static PREV_HOUR: AtomicU64 = AtomicU64::new(99);
+/// Unix seconds of the last game-clock read (hour mode): the worker ticks every 50 ms, and a
+/// blocking script-thread call each tick for the whole session is not needed to see an hour change.
+static HOUR_READ: AtomicU64 = AtomicU64::new(0);
+const HOUR_EVERY: u64 = 5;
+
+/// Hour mode: is it time to read the game clock again (and note the read)?
+fn hour_read_due(at: u64) -> bool {
+    let last = HOUR_READ.load(Ordering::Relaxed);
+    if last != 0 && at.saturating_sub(last) < HOUR_EVERY && at >= last {
+        return false;
+    }
+    HOUR_READ.store(at, Ordering::Relaxed);
+    true
+}
 /// Unix seconds of the last availability refresh.
 static AVAIL_AT: AtomicU64 = AtomicU64::new(0);
 /// Per target: bit 0 checked, bit 1 in the game files, bit 2 loaded.
@@ -244,13 +258,14 @@ pub fn set_mode(m: usize) -> String {
     MODE.store(m % MODES.len(), Ordering::Relaxed);
     SCHED_LAST.store(now(), Ordering::Relaxed);
     PREV_HOUR.store(99, Ordering::Relaxed);
+    HOUR_READ.store(0, Ordering::Relaxed);
     label(SCHED)
 }
 
 fn pick_name(k: usize) -> String {
     match k {
-        0 => "next free-roam in turn".into(),
-        1 => "random free-roam".into(),
+        0 => tr("next free-roam in turn").into(),
+        1 => tr("random free-roam").into(),
         k => TARGETS[(k - 2) % TARGETS.len()].1.into(),
     }
 }
@@ -379,6 +394,9 @@ fn sched_tick(g: &Game) {
             SCHED_LAST.store(at, Ordering::Relaxed);
         }
         2 => {
+            if !hour_read_due(at) {
+                return;
+            }
             let Some(h) = on_thread(|| native(GET_CLOCK_HOURS, &[]).map(|r| r[0] & 0xffff_ffff)).flatten() else { return };
             let prev = PREV_HOUR.swap(h, Ordering::Relaxed);
             if h != HOUR_AT.load(Ordering::Relaxed) || prev == h || prev == 99 {
@@ -513,7 +531,7 @@ pub fn label(t: usize) -> String {
         CHECK => "Check robbery programs".into(),
         KEEP => keep_label(),
         STOP => "Stop robberies I started".into(),
-        SCHED => format!("{}: {}", tr("Robbery schedule"), MODES[MODE.load(Ordering::Relaxed) % MODES.len()]),
+        SCHED => format!("{}: {}", tr("Robbery schedule"), tr(MODES[MODE.load(Ordering::Relaxed) % MODES.len()])),
         EVERY => format!("{}: {} min", tr("Schedule every"), EVERY_MIN.load(Ordering::Relaxed)),
         HOUR => format!("{}: {:02}:00", tr("Schedule at game hour"), HOUR_AT.load(Ordering::Relaxed)),
         PICK => format!("{}: {}", tr("Scheduled robbery"), pick_name(PICK_I.load(Ordering::Relaxed))),
@@ -527,17 +545,17 @@ pub fn label(t: usize) -> String {
 
 pub fn help(t: usize) -> &'static str {
     match t {
-        CHECK => "Counts which robbery programs the game has",
-        KEEP => "0 to 5: restarts free-roam stickups, smash and grabs, store and illegal jobs every 30 s (experimental)",
-        STOP => "Ends every robbery program worldsmith started",
-        SCHED => "Left / Right: off, every N real minutes, or when the game clock reaches the hour below (saved)",
-        EVERY => "Left / Right: minutes between scheduled robberies (real time, saved)",
-        HOUR => "Left / Right: game hour at which the scheduler starts one robbery (saved)",
-        PICK => "Left / Right: what the scheduler starts: free-roam in turn, a random one, or one robbery (saved)",
-        COOL => "Left / Right: worldsmith's own wait before the scheduler starts the same robbery again (the game's cooldown was not found)",
-        RESET_CD => "Clears worldsmith's cooldown on every robbery (the game's own state is untouched)",
-        STATUS => "Checks which robbery programs the game has and has loaded; rows show it with cooldown and last start",
-        _ => "Starts this robbery program now if the game has it loaded (experimental, no teleport: locations unknown)",
+        CHECK => tr("Counts which robbery programs the game has"),
+        KEEP => tr("0 to 5: restarts free-roam stickups, smash and grabs, store and illegal jobs every 30 s (experimental)"),
+        STOP => tr("Ends every robbery program worldsmith started"),
+        SCHED => tr("Left / Right: off, every N real minutes, or when the game clock reaches the hour below (saved)"),
+        EVERY => tr("Left / Right: minutes between scheduled robberies (real time, saved)"),
+        HOUR => tr("Left / Right: game hour at which the scheduler starts one robbery (saved)"),
+        PICK => tr("Left / Right: what the scheduler starts: free-roam in turn, a random one, or one robbery (saved)"),
+        COOL => tr("Left / Right: worldsmith's own wait before the scheduler starts the same robbery again (the game's cooldown was not found)"),
+        RESET_CD => tr("Clears worldsmith's cooldown on every robbery (the game's own state is untouched)"),
+        STATUS => tr("Checks which robbery programs the game has and has loaded; rows show it with cooldown and last start"),
+        _ => tr("Starts this robbery program now if the game has it loaded (experimental, no teleport: locations unknown)"),
     }
 }
 
@@ -732,6 +750,18 @@ mod tests {
         assert!(state(3).contains("last ok"));
         reset_cooldown(None);
         assert_eq!(cooldown_left(3, now()), 0);
+    }
+
+    #[test]
+    fn hour_mode_reads_the_clock_at_most_every_few_seconds() {
+        use super::*;
+        HOUR_READ.store(0, Ordering::Relaxed);
+        assert!(hour_read_due(1000));
+        assert!(!hour_read_due(1000));
+        assert!(!hour_read_due(1000 + HOUR_EVERY - 1));
+        assert!(hour_read_due(1000 + HOUR_EVERY));
+        // a clock that went back does not stall the reads
+        assert!(hour_read_due(10));
     }
 
     #[test]

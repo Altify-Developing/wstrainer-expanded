@@ -357,7 +357,7 @@ fn yes(id: u64, args: &[u64]) -> bool {
 }
 
 fn nearest(g: &Game, n: usize) -> Vec<u64> {
-    let Ok(me) = crate::game::player_ped(g) else { return Vec::new() };
+    let Ok(me) = crate::game::current_player_ped(g) else { return Vec::new() };
     let Some(p) = crate::game::world_position(me) else { return Vec::new() };
     let mut near: Vec<(f32, u64)> = crate::people::peds_near(g, me, p, 15.0)
         .into_iter()
@@ -439,7 +439,7 @@ pub fn spot(name: &str) -> Option<Spot> {
 
 /// Puts the player (and the spawned peds within 20 m of them, same offsets) at `at`.
 fn go_to(g: &Game, at: [f32; 3]) -> Result<(), String> {
-    let me = crate::game::player_ped(g).map_err(|_| "no player".to_string())?;
+    let me = crate::game::current_player_ped(g).map_err(|_| "no player".to_string())?;
     let p = crate::game::world_position(me).ok_or("no player")?;
     if !crate::spawn::teleport(g, me, [at[0], at[1], at[2] + 0.5]) {
         return Err("teleport failed".into());
@@ -483,7 +483,7 @@ pub fn play_flags(g: &Game, i: usize, cast: Cast, over: Option<u64>) -> String {
     let (base, near) = (g.base, nearest(g, need));
     let spawned = crate::people::spawned();
     // Vehicles around you for a vehicle role (the first actor is you or one of the people near you).
-    let pos = crate::game::player_ped(g).ok().and_then(crate::game::world_position);
+    let pos = crate::game::current_player_ped(g).ok().and_then(crate::game::world_position);
     let cars: Vec<u64> = match (vehicle_role(d), pos) {
         (Some(_), Some(p)) => crate::spawn::vehicles_near(g, [p[0], p[1]], VEHICLE_RANGE + 15.0),
         _ => Vec::new(),
