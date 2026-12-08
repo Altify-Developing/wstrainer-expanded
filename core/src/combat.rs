@@ -94,19 +94,8 @@ pub const DAMAGE: usize = BASE + 14;
 pub const END: usize = BASE + 15;
 pub const IDS: [usize; 14] = [AIMBOT, BONE, TARGET, COPS, FOV, SMOOTH, TRIGGER, ONE_SHOT, RAPID, NO_RECOIL, GRAVITY, DELETE, FORCE, TELEPORT];
 
-const SWITCHES: [(usize, &str); 10] = [
-    (AIMBOT, "Aimbot"),
-    (COPS, "Aimbot / triggerbot: include police"),
-    (TRIGGER, "Triggerbot"),
-    (ONE_SHOT, "One-shot kill"),
-    (RAPID, "Rapid fire"),
-    (NO_RECOIL, "No recoil (camera shake)"),
-    (GRAVITY, "Gravity gun"),
-    (DELETE, "Delete gun"),
-    (FORCE, "Force gun"),
-    (TELEPORT, "Teleport gun"),
-];
-const TARGETS: [&str; 2] = ["hostiles only", "all people"];
+/// Aimbot target choices: hostiles only, all people.
+const TARGETS: usize = 2;
 const FOVS: [f32; 5] = [5.0, 10.0, 20.0, 45.0, 90.0];
 const SMOOTHS: [f32; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
 /// Weapon damage multiplier steps; index 0 is the game's (1.0). One-shot kill (100x) overrides it.
@@ -184,21 +173,37 @@ fn dir_of(heading: f32, pitch: f32) -> [f32; 3] {
 // ---------- menu ----------
 
 pub fn label(t: usize) -> String {
-    let st = |v: bool| if v { "on" } else { "off" };
+    let st = |v: bool| if v { tr("on") } else { tr("off") };
     match t {
-        BONE => format!("Aim at: {}", BONES[BONE_I.load(Ordering::Relaxed) % 2].0),
-        TARGET => format!("Aimbot targets: {}", TARGETS[TARGET_I.load(Ordering::Relaxed) % 2]),
-        FOV => format!("Aimbot field of view: {:.0} deg", FOVS[FOV_I.load(Ordering::Relaxed) % FOVS.len()]),
+        BONE => format!("{}: {}", tr("Aim at"), if BONE_I.load(Ordering::Relaxed) % 2 == 0 { tr("head") } else { tr("chest") }),
+        TARGET => format!("{}: {}", tr("Aimbot targets"), if TARGET_I.load(Ordering::Relaxed) % 2 == 0 { tr("hostiles only") } else { tr("all people") }),
+        FOV => tr("Aimbot field of view: {n} deg").replacen("{n}", &format!("{:.0}", FOVS[FOV_I.load(Ordering::Relaxed) % FOVS.len()]), 1),
         SMOOTH => match SMOOTH_I.load(Ordering::Relaxed) % SMOOTHS.len() {
-            0 => "Aimbot smoothing: off (snap)".into(),
-            i => format!("Aimbot smoothing: {}", ["", "light", "medium", "strong", "very strong"][i]),
+            0 => format!("{}: {}", tr("Aimbot smoothing"), tr("off (snap)")),
+            i => format!("{}: {}", tr("Aimbot smoothing"), [tr("light"), tr("medium"), tr("strong"), tr("very strong")][i - 1]),
         },
         DAMAGE => match DAMAGE_I.load(Ordering::Relaxed) % DAMAGES.len() {
             0 => format!("{}: {}", tr("Weapon damage"), tr("game")),
             i => format!("{}: {}", tr("Weapon damage"), DAMAGES[i].1),
         },
-        t => SWITCHES.iter().find(|s| s.0 == t).map_or_else(String::new, |s| format!("{}: {}", s.1, st(on(t)))),
+        t => switch_name(t).map_or_else(String::new, |n| format!("{n}: {}", st(on(t)))),
     }
+}
+
+fn switch_name(t: usize) -> Option<&'static str> {
+    Some(match t {
+        AIMBOT => tr("Aimbot"),
+        COPS => tr("Aimbot / triggerbot: include police"),
+        TRIGGER => tr("Triggerbot"),
+        ONE_SHOT => tr("One-shot kill"),
+        RAPID => tr("Rapid fire"),
+        NO_RECOIL => tr("No recoil (camera shake)"),
+        GRAVITY => tr("Gravity gun"),
+        DELETE => tr("Delete gun"),
+        FORCE => tr("Force gun"),
+        TELEPORT => tr("Teleport gun"),
+        _ => return None,
+    })
 }
 
 pub fn help(t: usize) -> &'static str {
@@ -226,7 +231,7 @@ pub fn slider(t: usize) -> Option<(Option<usize>, usize)> {
     let at = |a: &AtomicUsize, n: usize| Some((Some(a.load(Ordering::Relaxed) % n), n));
     match t {
         BONE => at(&BONE_I, BONES.len()),
-        TARGET => at(&TARGET_I, TARGETS.len()),
+        TARGET => at(&TARGET_I, TARGETS),
         FOV => at(&FOV_I, FOVS.len()),
         SMOOTH => at(&SMOOTH_I, SMOOTHS.len()),
         DAMAGE => at(&DAMAGE_I, DAMAGES.len()),
@@ -237,7 +242,7 @@ pub fn slider(t: usize) -> Option<(Option<usize>, usize)> {
 pub fn step(t: usize, up: bool) -> String {
     let (a, n) = match t {
         BONE => (&BONE_I, BONES.len()),
-        TARGET => (&TARGET_I, TARGETS.len()),
+        TARGET => (&TARGET_I, TARGETS),
         FOV => (&FOV_I, FOVS.len()),
         SMOOTH => (&SMOOTH_I, SMOOTHS.len()),
         DAMAGE => (&DAMAGE_I, DAMAGES.len()),
@@ -286,7 +291,7 @@ pub fn from_settings(v: Option<&str>) {
     if let Some(b) = p.first().and_then(|s| u32::from_str_radix(s, 16).ok()) {
         ON.store(b & ((1 << IDS.len()) - 1), Ordering::Relaxed);
     }
-    for (i, (a, n)) in [(&BONE_I, BONES.len()), (&TARGET_I, TARGETS.len()), (&FOV_I, FOVS.len()), (&SMOOTH_I, SMOOTHS.len()), (&DAMAGE_I, DAMAGES.len())].into_iter().enumerate() {
+    for (i, (a, n)) in [(&BONE_I, BONES.len()), (&TARGET_I, TARGETS), (&FOV_I, FOVS.len()), (&SMOOTH_I, SMOOTHS.len()), (&DAMAGE_I, DAMAGES.len())].into_iter().enumerate() {
         if let Some(x) = p.get(i + 1).and_then(|s| s.parse::<usize>().ok()).filter(|&x| x < n) {
             a.store(x, Ordering::Relaxed);
         }

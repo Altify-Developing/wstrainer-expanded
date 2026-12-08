@@ -165,7 +165,24 @@ const AUTOS: [u64; 7] = [0, 2, 5, 10, 15, 30, 60];
 static AUTO_LAST: AtomicU64 = AtomicU64::new(0);
 /// What pressing an event row does: 0 start here, 1 teleport to its spot, 2 teleport then start.
 static PRESS_I: AtomicUsize = AtomicUsize::new(0);
-const PRESSES: [&str; 3] = ["start here", "teleport to event spot", "teleport, then start"];
+const PRESSES: usize = 3;
+
+fn press_name(i: usize) -> &'static str {
+    match i {
+        0 => tr("start here"),
+        1 => tr("teleport to event spot"),
+        _ => tr("teleport, then start"),
+    }
+}
+
+/// The place an event needs, for display.
+fn need_name(w: &str) -> &'static str {
+    match w {
+        "freeway" => tr("freeway"),
+        "water" => tr("water"),
+        _ => tr("in your car"),
+    }
+}
 /// Spots read from eventspots.txt: (program, points). None until first read.
 static SPOT_LIST: Mutex<Option<Vec<(String, Vec<[f32; 3]>)>>> = Mutex::new(None);
 /// Next spot per press (cycles through an event's points).
@@ -231,15 +248,15 @@ pub fn to_spot(g: &Game, i: usize) -> Result<String, String> {
     let (name, prog) = EVENTS[i];
     let s = spots(prog);
     if s.is_empty() {
-        return Err(format!("{name}: no spot known (eventspots.txt){}", need(i).map(|n| format!("; needs: {n}")).unwrap_or_default()));
+        return Err(format!("{name}: {}{}", tr("no spot known (eventspots.txt)"), need(i).map(|n| format!("; {}: {}", tr("needs"), need_name(n))).unwrap_or_default()));
     }
     let k = SPOT_NEXT.fetch_add(1, Ordering::Relaxed) % s.len();
-    Ok(crate::teleports::to_point(g, s[k], &format!("{name} spot {} of {}", k + 1, s.len())))
+    Ok(crate::teleports::to_point(g, s[k], &format!("{name} {}", tr("spot {n} of {total}").replacen("{n}", &(k + 1).to_string(), 1).replacen("{total}", &s.len().to_string(), 1))))
 }
 
 /// Starts event i off the calling thread; `wait` lets the world stream in after a teleport.
 fn start_bg(g: &Game, i: usize, wait: Duration) -> String {
-    let Some(c) = claim(hash(i)) else { return format!("{} is already starting", EVENTS[i].0) };
+    let Some(c) = claim(hash(i)) else { return tr("{name} is already starting").replacen("{name}", EVENTS[i].0, 1) };
     let g = *g;
     let queued = crate::background(move || {
         let _c = c;
@@ -249,7 +266,7 @@ fn start_bg(g: &Game, i: usize, wait: Duration) -> String {
         let out = start(&g, i, DEFAULT_STACK);
         log!("events: {out}");
     });
-    if queued { format!("starting {}...", EVENTS[i].0) } else { "unloading".into() }
+    if queued { tr("starting {name}...").replacen("{name}", EVENTS[i].0, 1) } else { tr("unloading").into() }
 }
 
 /// A random event that needs no special place (for Auto and the menu's random row).
@@ -267,7 +284,7 @@ pub fn set_auto(min: u64) -> String {
 pub fn slider(t: usize) -> Option<(Option<usize>, usize)> {
     match t {
         AUTO => Some((AUTOS.iter().position(|&x| x == AUTO_MIN.load(Ordering::Relaxed)), AUTOS.len())),
-        PRESS => Some((Some(PRESS_I.load(Ordering::Relaxed) % PRESSES.len()), PRESSES.len())),
+        PRESS => Some((Some(PRESS_I.load(Ordering::Relaxed) % PRESSES), PRESSES)),
         _ => None,
     }
 }
@@ -283,7 +300,7 @@ pub fn step(t: usize, up: bool) -> String {
         }
         PRESS => {
             let v = PRESS_I.load(Ordering::Relaxed);
-            PRESS_I.store(if up { (v + 1) % PRESSES.len() } else { (v + PRESSES.len() - 1) % PRESSES.len() }, Ordering::Relaxed);
+            PRESS_I.store(if up { (v + 1) % PRESSES } else { (v + PRESSES - 1) % PRESSES }, Ordering::Relaxed);
             label(PRESS)
         }
         _ => String::new(),
@@ -300,7 +317,7 @@ pub fn from_settings(v: Option<&str>) {
     if let Some(m) = p.first().and_then(|s| s.parse::<u64>().ok()).filter(|&m| m <= 1440) {
         set_auto(m);
     }
-    if let Some(k) = p.get(1).and_then(|s| s.parse::<usize>().ok()).filter(|&k| k < PRESSES.len()) {
+    if let Some(k) = p.get(1).and_then(|s| s.parse::<usize>().ok()).filter(|&k| k < PRESSES) {
         PRESS_I.store(k, Ordering::Relaxed);
     }
 }
@@ -329,10 +346,10 @@ pub fn tick(g: &Game) {
 pub fn info(i: usize) -> String {
     let n = spots(EVENTS[i].1).len();
     match (need(i), n) {
-        (Some(w), 0) => format!("needs {w}"),
-        (Some(w), n) => format!("needs {w}, {n} spot(s)"),
-        (None, 0) => "around you".into(),
-        (None, n) => format!("{n} spot(s)"),
+        (Some(w), 0) => format!("{} {}", tr("needs"), need_name(w)),
+        (Some(w), n) => format!("{} {}, {}", tr("needs"), need_name(w), tr("{n} spot(s)").replacen("{n}", &n.to_string(), 1)),
+        (None, 0) => tr("around you").into(),
+        (None, n) => tr("{n} spot(s)").replacen("{n}", &n.to_string(), 1),
     }
 }
 
@@ -407,7 +424,7 @@ pub fn ensure_loaded(g: &Game, h: u64) -> Result<(), &'static str> {
     log!("events: request {h:#x} task -> {}", if r.is_some() { "done" } else { "failed or timed out" });
     for _ in 0..50 {
         if crate::stopping() {
-            return Err("unloading, not started");
+            return Err(tr("unloading, not started"));
         }
         if loaded(h) == Some(true) {
             return Ok(());
@@ -416,7 +433,7 @@ pub fn ensure_loaded(g: &Game, h: u64) -> Result<(), &'static str> {
             break;
         }
     }
-    Err("program did not load (see worldsmith.log scriptspawn lines)")
+    Err(tr("program did not load (see worldsmith.log scriptspawn lines)"))
 }
 
 pub fn start(g: &Game, i: usize, stack: u64) -> String {
@@ -424,8 +441,8 @@ pub fn start(g: &Game, i: usize, stack: u64) -> String {
     let h = hash(i);
     match st::call_for(WAIT, move || native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0)).flatten() {
         Some(true) => {}
-        Some(false) => return format!("{name}: program {prog} not in the game files"),
-        None => return format!("{name}: script thread busy or command not bound"),
+        Some(false) => return format!("{name}: {}", tr("program {prog} not in the game files").replacen("{prog}", prog, 1)),
+        None => return format!("{name}: {}", tr("script thread busy or command not bound")),
     }
     if let Err(e) = ensure_loaded(g, h) {
         return format!("{name}: {e}");
@@ -445,10 +462,10 @@ pub fn start(g: &Game, i: usize, stack: u64) -> String {
     })
     .flatten();
     match r {
-        Some(0) | None => format!("{name}: start refused"),
+        Some(0) | None => format!("{name}: {}", tr("start refused")),
         Some(t) => {
             log!("events: started {prog} ({h:#x}) thread {t} stack {stack}");
-            format!("{name} started")
+            tr("{name} started").replacen("{name}", name, 1)
         }
     }
 }
@@ -468,8 +485,8 @@ pub fn stop_all() -> String {
         n
     });
     match r {
-        Some(n) => format!("stopped {n} event(s)"),
-        None => format!("events not stopped, script thread busy ({} kept)", started().len()),
+        Some(n) => tr("stopped {n} event(s)").replacen("{n}", &n.to_string(), 1),
+        None => tr("events not stopped, script thread busy ({n} kept)").replacen("{n}", &started().len().to_string(), 1),
     }
 }
 
@@ -480,12 +497,12 @@ pub fn pending() -> usize {
 
 pub fn label(t: usize) -> String {
     match t {
-        STOP => "Stop event".into(),
+        STOP => tr("Stop event").into(),
         AUTO => match AUTO_MIN.load(Ordering::Relaxed) {
             0 => format!("{}: {}", tr("Auto random event"), tr("off")),
-            m => format!("{}: {m} min", tr("Auto random event")),
+            m => format!("{}: {}", tr("Auto random event"), tr("{n} min").replacen("{n}", &m.to_string(), 1)),
         },
-        PRESS => format!("{}: {}", tr("Event row press"), PRESSES[PRESS_I.load(Ordering::Relaxed) % PRESSES.len()]),
+        PRESS => format!("{}: {}", tr("Event row press"), press_name(PRESS_I.load(Ordering::Relaxed) % PRESSES)),
         RANDOM => tr("Start a random event now").into(),
         SPOTS => tr("Reload event spots").into(),
         t @ FIRST..END => format!("{} [{}]", EVENTS[t - FIRST].0, info(t - FIRST)),
@@ -509,7 +526,7 @@ pub fn activate(g: &Game, t: usize) -> String {
         STOP => stop_all(),
         AUTO | PRESS => step(t, true),
         RANDOM => start_bg(g, random_event(), Duration::ZERO),
-        SPOTS => format!("{} events and robberies with spots in eventspots.txt", load_spots()),
+        SPOTS => tr("{n} events and robberies with spots in eventspots.txt").replacen("{n}", &load_spots().to_string(), 1),
         // Loading can take seconds: starts run off the menu thread.
         t @ FIRST..END => match PRESS_I.load(Ordering::Relaxed) {
             1 => to_spot(g, t - FIRST).unwrap_or_else(|e| e),
