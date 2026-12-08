@@ -234,9 +234,12 @@ fn describe(items: &[Item], i: usize) -> String {
     let it = &items[i];
     let p = world_position(it.ent).unwrap_or([0.0; 3]);
     let att = match &it.att {
-        Some(a) => format!(" {} {}{}", tr("attached to"), match a.parent {
-            Parent::Me => tr("you").to_string(),
-            Parent::Ent(e) => items.iter().position(|x| x.ent == e).map_or(tr("an item").into(), |k| format!("#{}", k + 1)),
+        Some(a) => format!(" {}{}", match a.parent {
+            Parent::Me => tr("attached to you").to_string(),
+            Parent::Ent(e) => match items.iter().position(|x| x.ent == e) {
+                Some(k) => tr("attached to #{n}").replacen("{n}", &(k + 1).to_string(), 1),
+                None => tr("attached to an item").to_string(),
+            },
         }, if a.bone.is_empty() { String::new() } else { format!(" {} {}", tr("bone"), a.bone) }),
         None => String::new(),
     };
