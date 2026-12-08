@@ -385,7 +385,8 @@ fn loaded(h: u64) -> Option<bool> {
     st::call_for(WAIT, move || native(HAS_SCRIPT_WITH_NAME_HASH_LOADED, &[h]).map(|r| r[0] & 0xff != 0)).flatten()
 }
 
-/// Loads program `h` and waits until HAS_SCRIPT_WITH_NAME_HASH_LOADED is true.
+/// Loads program `h`: Ok once the awaited request task completes without error (as the game's
+/// own loader does), or, if the request fails, once 0xBB37C9E0E033A2A5 reports it resident.
 ///
 /// The request (0xC1D326E309B1F532) does not load anything by itself: like the vehicle and outfit
 /// requests it creates an async task object (type 0x4EA3FF3F5A0CAF96) and returns it. A task
@@ -421,7 +422,14 @@ pub fn ensure_loaded(g: &Game, h: u64) -> Result<(), &'static str> {
         return Ok(());
     }
     let r = crate::scriptspawn::run_task(g, has_request_type, REQUEST_TYPE, REQUEST_SCRIPT_ASYNC, move |tok| vec![h, 0, u64::from(tok)]);
-    log!("events: request {h:#x} task -> {}", if r.is_some() { "done" } else { "failed or timed out" });
+    log!("events: request {h:#x} task -> {}", r.map_or("failed or timed out".into(), |(v, t)| format!("done (result {v:x?}, thread {t})")));
+    // The game's own loader (func_74470A in 0x08D17348, then func_4B6DD1) awaits this request and,
+    // unless cancelled, calls START_NEW_SCRIPT_WITH_NAME_HASH straight away. It never checks
+    // 0xBB37C9E0E033A2A5: that handler is unnamed and is not "has loaded" in VI (it stays false
+    // for a freshly requested program), so waiting on it refused every start.
+    if r.is_some() {
+        return Ok(());
+    }
     for _ in 0..50 {
         if crate::stopping() {
             return Err(tr("unloading, not started"));
