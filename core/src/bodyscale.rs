@@ -98,9 +98,12 @@ const SAG_M: f32 = 0.006;
 const SAG_MAX_M: f32 = 0.03;
 const SAG_DEG: f32 = 3.0;
 const SAG_MAX_DEG: f32 = 14.0;
+/// Inward yaw of each breast per unit of growth (they splay outward in the rest pose), capped.
+const YAW_DEG: f32 = 4.0;
+const YAW_MAX_DEG: f32 = 12.0;
 const BREAST: [f32; 3] = [0.85, 0.9, 0.7];
 /// Butt: down (x) nearly as much as back (y), a little sideways, so it rounds instead of shelving.
-const BUTT: [f32; 3] = [0.85, 0.9, 0.75];
+const BUTT: [f32; 3] = [0.75, 0.9, 0.65];
 
 const fn part(main: &'static [u32], soft: &'static [u32], shape: [f32; 3], gain: f32, share: f32, push: [f32; 3], cap: f32, limb: Option<[f32; 3]>) -> Part {
     Part { main, soft, shape, gain, share, push, cap, limb }
@@ -110,11 +113,11 @@ const NONE: Part = part(&[], &[], EVEN, 1.0, 0.6, [0.0; 3], 10.0, None);
 /// Bone numbers are Lucia's (other leads share the rig). Root space: x left, -y forward, z up.
 const BONES: [Part; N] = [
     // breast L (0xb9f605fe, bone 495) / R (0x9588b38e, 502); their sibling helpers 498 / 505
-    part(&[0xB9F6_05FE, 0x9588_B38E], &[0xD162_4A07, 0xEC1E_6328], BREAST, 1.0, 0.5, [GROW_UP_M, 0.006, 0.003], -1.5, None),
+    part(&[0xB9F6_05FE, 0x9588_B38E], &[0xD162_4A07, 0xEC1E_6328], BREAST, 1.0, 0.3, [GROW_UP_M, 0.006, 0.0005], -1.5, None),
     NONE,
     // MH_L_Butt (77) and its mirror 83; soft: RB_L_Hip 36 / 72 and outer hip helpers 78 / 84.
     // Local x points down, y forward, z sideways: the centre moves down and back.
-    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB], BUTT, 0.85, 0.55, [0.008, -0.014, 0.004], -0.8, None),
+    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB], BUTT, 0.85, 0.55, [0.004, -0.014, 0.004], -0.8, None),
     // thigh twist helpers at mid thigh: L 33, 35 / R 69, 71 (the roll bones at the hip barely skin)
     part(&[0x15D3_296B, 0x84AF_C49B, 0x953F_F967, 0xA716_77D5], &[], EVEN, 1.0, 0.6, [0.0; 3], 1.5, Some([0.03, 0.013, -0.417])),
     // calf muscle helpers behind the shin: L 25, 26 / R 61, 62 (22 / 58 carry the foot: stumps)
@@ -158,6 +161,8 @@ struct Bone {
     own: (Option<u64>, [f32; 4]),
     /// Rest position in skeleton root space.
     rest: [f32; 3],
+    /// +1 when the bone's local z points away from the midline, -1 when toward it.
+    zout: f32,
     /// Spring-damper soft-body motion (parts without game physics nodes).
     spring: bool,
     gain: f32,
@@ -791,6 +796,9 @@ fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, m: &[f32; 
             let ang = ((SAG_DEG * grow * (1.0 - 0.12 * lift).clamp(0.2, 1.2)).min(SAG_MAX_DEG) * n).to_radians() / 2.0;
             turn = [axis[0] / n * ang.sin(), 0.0, axis[2] / n * ang.sin(), ang.cos()];
         }
+        // yaw about local x (up): turns +y (out of the chest) toward -z * zout, i.e. inward
+        let yaw = -(YAW_DEG * grow).min(YAW_MAX_DEG).to_radians() / 2.0 * bone.zout;
+        turn = qmul([yaw.sin(), 0.0, 0.0, yaw.cos()], turn);
     }
     if bone.spring && size > 1.0 {
         let r = bone.rest;
@@ -823,17 +831,21 @@ fn natural(pool: u64, bone: &Bone, part: usize, size: f32, lift: f32, m: &[f32; 
 
 /// Rotation lanes and rest rotations from the root down to the bone's parent (data 0 bones only),
 /// the bone's own rotation lane, and its rest position in root space.
-/// `push[2]` is a sideways shift away from the body's midline: its sign per bone comes from
-/// where the bone's local z points in the rest pose, so each side moves outward (keeps the
-/// cleavage and the cleft instead of growing toward the middle).
-fn outward(push: [f32; 3], b: &Bone) -> [f32; 3] {
-    if push[2] == 0.0 || b.chain.is_empty() {
-        return [push[0], push[1], 0.0];
+fn zout_of(b: &Bone) -> f32 {
+    if b.chain.is_empty() {
+        return 1.0;
     }
     let q = qmul(b.chain.iter().fold(QI, |acc, c| qmul(acc, c.1)), b.own.1);
     let z = qrot(q, [0.0, 0.0, 1.0]);
     let side = if b.rest[0] < 0.0 { -1.0 } else { 1.0 };
-    [push[0], push[1], push[2] * (z[0] * side).signum()]
+    (z[0] * side).signum()
+}
+
+/// `push[2]` is a sideways shift away from the body's midline: its sign per bone comes from
+/// where the bone's local z points in the rest pose, so each side moves outward (keeps the
+/// cleavage and the cleft instead of growing toward the middle).
+fn outward(push: [f32; 3], b: &Bone) -> [f32; 3] {
+    [push[0], push[1], push[2] * zout_of(b)]
 }
 
 /// Thickness only for limbs: the local axis closest to the limb direction keeps its size.
@@ -1061,13 +1073,13 @@ fn build(ctx: u64) -> Option<Cache> {
         let lane_of = |i: u16| (i & 0x8000 == 0 && uses_any.get(&(i & 0x7fff)) == Some(&1)).then(|| 4 * u64::from(i & 0x7fff)).filter(|l| l % 16 == 0);
         let rot = lane_of(w[1]).filter(|_| q.iter().all(|x| x.is_finite()) && (q.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 0.01).map(|l| (l, q));
         let pos = lane_of(w[0]).filter(|_| t[..3].iter().all(|x| x.is_finite() && x.abs() < 2.0)).map(|l| (l, [t[0], t[1], t[2]]));
-        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { soft: false, chain, own, rest, spring: false, gain: 1.0, share: 0.6, push: [0.0; 3], rot, pos, shape: EVEN, slot: lane, def })
+        (slot % 16 == 0 && def.iter().all(|&x| sane(x)) && read::<[u32; 3]>(slot).is_some()).then_some(Bone { soft: false, zout: 1.0, chain, own, rest, spring: false, gain: 1.0, share: 0.6, push: [0.0; 3], rot, pos, shape: EVEN, slot: lane, def })
     };
     let parts = BONES
         .iter()
         .enumerate()
         .map(|(pi, part)| {
-            let mut v: Vec<Bone> = part.main.iter().filter_map(|&h| resolve(h)).map(|b| Bone { shape: limb_shape(part, &b), gain: part.gain, push: outward(part.push, &b), spring: SPRING_PARTS.contains(&pi), ..b }).collect();
+            let mut v: Vec<Bone> = part.main.iter().filter_map(|&h| resolve(h)).map(|b| Bone { zout: zout_of(&b), shape: limb_shape(part, &b), gain: part.gain, push: outward(part.push, &b), spring: SPRING_PARTS.contains(&pi), ..b }).collect();
             v.extend(part.soft.iter().filter_map(|&h| resolve(h)).map(|b| Bone { soft: true, shape: part.shape, share: part.share, ..b }));
             v
         })
