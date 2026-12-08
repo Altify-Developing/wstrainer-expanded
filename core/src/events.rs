@@ -782,6 +782,43 @@ pub fn devcmd_file(g: &Game) {
 }
 
 /// One command line, as the file channel and the chat box run it.
+fn parse_entry(s: &str) -> Option<u64> {
+    s.strip_prefix("0x").map_or_else(|| s.parse().ok(), |h| u64::from_str_radix(h, 16).ok())
+}
+
+/// Read-only: the entry table of program `h` if it is resident, from the game's script store.
+/// Offsets were read from the 2026-12-08 build (EVENTS.md); the store's name string is checked
+/// first, so another build answers "store not found" instead of reading garbage.
+pub(crate) fn entries(g: &Game, h: u64) -> String {
+    use crate::mem::{read, read_bytes};
+    const STORE: u64 = 0x09DD_7BC8;
+    let b = g.base;
+    if read_bytes(b + STORE + 0x18, 11).as_deref() != Some(b"ScriptStore".as_slice()) {
+        return "script store not found in this game build".into();
+    }
+    let (Some(ents), Some(cap)) = (read::<u64>(b + 0x09DD_7C48), read::<u32>(b + 0x09DD_7C50)) else { return "store unreadable".into() };
+    let Some(slot) = (0..u64::from(cap.min(4096))).find_map(|i| {
+        let r = read_bytes(ents + i * 12, 12)?;
+        (u64::from(u32::from_le_bytes(r[0..4].try_into().ok()?)) == h).then(|| u32::from_le_bytes(r[4..8].try_into().unwrap()) & 0x3f_ffff)
+    }) else {
+        return format!("{h:#x}: not in the script store");
+    };
+    let (Some(bm), Some(stride), Some(items)) = (read::<u64>(b + STORE + 0x60), read::<u32>(b + STORE + 0x40), read::<u64>(b + STORE + 0x38)) else { return "store unreadable".into() };
+    let used = read::<u8>(bm + u64::from(slot >> 3)).is_some_and(|x| x >> (slot & 7) & 1 != 0);
+    let prog = if used { read::<u64>(items + u64::from(slot) * u64::from(stride)).unwrap_or(0) } else { 0 };
+    if prog == 0 {
+        return format!("{h:#x}: slot {slot}, not resident (request it first, e.g. `event <name>`)");
+    }
+    let (n, tab) = (read::<u32>(prog + 0xC8).unwrap_or(0), read::<u64>(prog + 0x100).unwrap_or(0));
+    let rows: Vec<String> = (0..u64::from(n.min(32)))
+        .filter_map(|j| read_bytes(tab + j * 12, 12))
+        .map(|r| format!("{:#x}{}", u32::from_le_bytes(r[0..4].try_into().unwrap()), if r[8] != 0 { " (takes args)" } else { "" }))
+        .collect();
+    let out = format!("{h:#x}: resident, {n} entries: {}", rows.join(", "));
+    log!("events: {out}");
+    out
+}
+
 pub(crate) fn run_line(g: &Game, line: &str) -> String {
     let w: Vec<&str> = line.split_whitespace().collect();
     match w.as_slice() {
@@ -795,6 +832,10 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
         },
         ["event", "info", name] => match index(name) {
             Some(i) => format!("{} ({}): {}; spots {:?}", EVENTS[i].0, EVENTS[i].1, info(i), spots(EVENTS[i].1)),
+            None => format!("no event {name}"),
+        },
+        ["event", "entries", name] => match index(name) {
+            Some(i) => entries(g, hash(i)),
             None => format!("no event {name}"),
         },
         ["event", "tp", name] => match index(name) {
@@ -812,10 +853,10 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             None => format!("no event {name}"),
         },
         ["event", name, rest @ ..] => match index(name) {
-            Some(i) => start(g, i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
+            Some(i) => start(g, i, rest.first().and_then(|s| parse_entry(s)).unwrap_or(DEFAULT_STACK)),
             None => format!("no event {name}"),
         },
-        _ => "usage: event list|stop|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|<name> [stack]".into(),
+        _ => "usage: event list|stop|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|entries <name>|<name> [entry, decimal or 0x hex]".into(),
     }
 }
 
