@@ -270,6 +270,17 @@ pub fn dress_back(g: &Game, ped: [u64; 2]) -> usize {
     n
 }
 
+/// The person is gone (deleted or despawned): drop everything tracked for it without calling
+/// a native on its handle (dress_back would put clothes on a dead handle).
+pub fn forget(ped: [u64; 2]) {
+    OFF.lock().unwrap().retain(|x| x.0 != ped);
+    JOBS.lock().unwrap().retain(|j| j.0 != ped);
+    ADDED.lock().unwrap().retain(|x| x.0 != ped);
+    if ADDED.lock().unwrap().is_empty() {
+        release_kits();
+    }
+}
+
 pub fn dress_default(g: &Game, ped: [u64; 2], model: u64) {
     let now = crate::scriptthread::call(move || native(GET_EQUIPPED_OUTFIT_FOR_PED, &ped).map_or(0, |r| r[0] as u32)).unwrap_or(0);
     if let Some(&o) = outfits(g, model).first().filter(|_| now == 0) {

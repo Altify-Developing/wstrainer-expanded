@@ -773,8 +773,27 @@ pub fn fight(peds: Vec<[u64; 2]>, target: Option<[u64; 2]>) -> usize {
     .map_or(0, |r| r.0)
 }
 
+/// A script handle that can name a live entity: not 0 and not -1 (the "no entity" value a
+/// failed lookup or a deleted handle leaves behind; natives given it read through 0xffff...).
+pub fn handle_ok(h: [u64; 2]) -> bool {
+    let v = h[0] as u32;
+    v != 0 && v != u32::MAX && h[0] != u64::MAX
+}
+
+/// Whether `ped` still names a live entity (script thread; false when it did not answer).
+pub fn exists(ped: [u64; 2]) -> bool {
+    handle_ok(ped) && crate::scriptthread::call(move || native(DOES_ENTITY_EXIST, &ped).is_some_and(|r| r[0] & 0xff != 0)).unwrap_or(false)
+}
+
 pub fn delete(ped: [u64; 2]) -> String {
+    if !handle_ok(ped) {
+        return format!("{:?}", Some("deleted (no handle)"));
+    }
     let r = crate::scriptthread::call_in(0, has_ped_task, std::time::Duration::from_secs(5), move || {
+        // already gone (despawned or deleted elsewhere): no native on a dead handle
+        if native(DOES_ENTITY_EXIST, &ped).is_none_or(|r| r[0] & 0xff == 0) {
+            return false;
+        }
         let mut e = ped;
         native(SET_ENTITY_AS_MISSION_ENTITY, &[e[0], e[1], 1, 1]);
         native(DELETE_PED, &[e.as_mut_ptr() as u64]);
