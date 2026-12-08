@@ -460,8 +460,12 @@ pub fn start(g: &Game, i: usize, stack: u64) -> String {
         if crate::stopping() {
             return None;
         }
-        let args = [0u64; 8];
-        let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, args.as_ptr() as u64, stack, 0]).map(|r| r[0] as u32 as u64);
+        // Exactly the game's call (0x08D17348 func_4B6DD1 / Method_12): args = the descriptor's
+        // f_58, which the no-data launchers (Method_4 / Method_5) leave null, and flags = f_68 (a
+        // byte never set: 0). The args cell is a script object reference, not a raw buffer: the
+        // old pointer to a Rust stack array was taken as one by the new thread and the game died
+        // seconds after the start. The event programs' main() takes no launch data.
+        let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, 0, stack, 0]).map(|r| r[0] as u32 as u64);
         native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
         if let Some(t) = t.filter(|&t| t != 0) {
             started().push((i, t));

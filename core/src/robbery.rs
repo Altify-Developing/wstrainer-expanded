@@ -30,6 +30,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const START_NEW_SCRIPT_WITH_NAME_HASH: u64 = 0x5ACC_C56D_14E3_983C;
+const SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED: u64 = 0x9837_C9E1_AF8D_C5EA;
 const DOES_SCRIPT_WITH_NAME_HASH_EXIST: u64 = 0x609D_7D7B_5CB1_768B;
 const HAS_SCRIPT_WITH_NAME_HASH_LOADED: u64 = 0xBB37_C9E0_E033_A2A5;
 const GET_CLOCK_HOURS: u64 = 0x3D4E_6E66_37D3_0DF7;
@@ -460,8 +461,11 @@ pub fn start(g: Option<&Game>, i: usize, stack: u64) -> String {
         if crate::stopping() {
             return Err(tr("unloading"));
         }
-        let args = [0u64; 4];
-        let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, args.as_ptr() as u64, stack, 0]).map(|r| r[0] as u32 as u64).ok_or_else(|| tr("start command not bound"))?;
+        // The game's sequence (0x08D17348 func_4B6DD1): START with null args (no launch data) and
+        // flags 0, then SET_..._AS_NO_LONGER_NEEDED at once. A pointer to a stack array here
+        // crashed the game seconds after the start (see events::start).
+        let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, 0, stack, 0]).map(|r| r[0] as u32 as u64).ok_or_else(|| tr("start command not bound"))?;
+        native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
         if t != 0 {
             started().push((i, t));
         }
