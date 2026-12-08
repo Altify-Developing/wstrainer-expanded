@@ -1241,7 +1241,8 @@ fn teleport_xy(g: &Game, ped: u64, x: f32, y: f32, what: &str) -> String {
 }
 
 pub(crate) fn carried(g: &Game, ped: u64) -> (u64, bool) {
-    match crate::toggles::in_vehicle().then(|| crate::spawn::nearest_vehicle(g, 3.0)).flatten() {
+    // the car you are in (not the nearest: in traffic that can be the car beside you); on foot, you
+    match crate::vehx::my_vehicle(g) {
         Some(v) => (v, true),
         None => (ped, false),
     }

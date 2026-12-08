@@ -523,7 +523,8 @@ fn refresh(s: &mut State, force: bool) {
     }
     s.at = Some(Instant::now());
     let Some(g) = s.game else { return };
-    let Some(v) = crate::toggles::in_vehicle().then(|| crate::spawn::nearest_vehicle(&g, 3.0)).flatten() else {
+    // the car you are in, not the nearest one (that can be the car beside you in traffic)
+    let Some(v) = crate::vehx::my_vehicle(&g) else {
         s.found = None;
         s.status = Status::NoCar;
         return;

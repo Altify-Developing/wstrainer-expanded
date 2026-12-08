@@ -389,8 +389,10 @@ pub fn tick(g: &Game) {
 
 /// The car the player is in (GET_VEHICLE_PED_IS_USING), as a vehicle pointer: the script handle
 /// is matched against the cars within 6 m, nearest first. None on foot, or if the script thread
-/// does not answer in time (the next tick asks again).
-fn my_vehicle(g: &Game) -> Option<u64> {
+/// does not answer in time (the next tick asks again). Also used by handling.rs (the car the
+/// editor reads) and menu.rs `carried` (teleport takes your car along), which must not pick the
+/// car beside you in traffic.
+pub(crate) fn my_vehicle(g: &Game) -> Option<u64> {
     let p = crate::game::world_position(crate::game::player_ped(g).ok()?)?;
     let dist = |v: u64| crate::game::world_position(v).map_or(f32::MAX, |q| (q[0] - p[0]).hypot(q[1] - p[1]));
     let mut near: Vec<(u64, f32)> = crate::spawn::vehicles_near(g, [p[0], p[1]], 6.0).into_iter().filter(|&v| v != 0).map(|v| (v, dist(v))).collect();
