@@ -286,6 +286,11 @@ const LIST: &[(&str, &str, usize, Kind)] = &[
     ("scene_wallbeer", "Scene: wall lean with a beer", 0, Scene(56)),
     ("scene_roadcrawl", "Scene: crawling on the road", 5, Scene(57)),
     ("scene_misstcrawl", "Scene: crawling (strand)", 5, Scene(58)),
+    ("scene_carcrawl", "Scene: crawling on a car", 5, Scene(59)),
+    ("scene_ventcrawl", "Scene: crawling in a vent 1", 5, Scene(60)),
+    ("scene_ventcrawl2", "Scene: crawling in a vent 2", 5, Scene(61)),
+    ("scene_carlean", "Scene: leaning on a car together", 0, Scene(62)),
+    ("scene_planekneel", "Scene: kneeling (plane)", 5, Scene(63)),
 ];
 
 /// Menu item ids: STOP and TARGET, then one per action.
@@ -559,5 +564,26 @@ fn stop(_g: &Game) -> String {
     match r {
         Some(n) => format!("actions stopped ({n})"),
         None => "the script thread did not answer".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each scene row plays the scene its devcmd name and label say, and every scene has a row.
+    #[test]
+    fn scene_rows_match_the_scene_table() {
+        let mut seen = vec![false; crate::scene::LIST.len()];
+        for &(name, label, cat, kind) in LIST {
+            assert!(cat < CATEGORIES.len(), "{name}");
+            if let Scene(k) = kind {
+                let d = &crate::scene::LIST[k];
+                assert_eq!(name, format!("scene_{}", d.name));
+                assert_eq!(label, d.label);
+                seen[k] = true;
+            }
+        }
+        assert!(seen.iter().all(|&s| s), "a scene without a menu row");
     }
 }
