@@ -57,10 +57,13 @@ pub const GEARS: usize = 11;
 /// "off" for SET_VEHICLE_MAX_SPEED (the handling file's own fSpeedLimiter uses -1 for off).
 const NO_LIMIT: f32 = -1.0;
 
-/// Slider positions of POWER, TOP, LIMIT, GRAVITY (0 on, 1 off), GEAR, LIVERY.
+/// Slider positions shown for the car in SHOWN: POWER, TOP, LIMIT, GRAVITY (0 on, 1 off), GEAR,
+/// LIVERY. Each car's own positions live in its TOUCHED entry (review12: per car, not global).
 static AT: [AtomicUsize; 6] = [const { AtomicUsize::new(0) }; 6];
-/// Gear count of the last car a gear change was made on (for the label; 0 = not asked yet).
+/// Gear count of the shown car, for the label (0 = not asked yet).
 static GEAR_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// The car (script handle) AT and GEAR_COUNT describe; None on foot or not seen yet.
+static SHOWN: Mutex<Option<[u64; 2]>> = Mutex::new(None);
 
 /// What was changed on which car, so reset can put it back.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -70,6 +73,8 @@ struct Touched {
     bits: u32,
     /// gear count when the top gear was first limited
     gears: u64,
+    /// slider position of each row on this car
+    at: [usize; 6],
 }
 static TOUCHED: Mutex<Vec<Touched>> = Mutex::new(Vec::new());
 /// Reset everything asked for the touched cars to be put back (done by `tick`).
@@ -140,6 +145,7 @@ fn note(list: &mut Vec<Touched>, car: [u64; 2], i: usize, k: usize, gears: u64) 
     if k == 0 {
         if let Some(p) = at {
             list[p].bits &= !bit;
+            list[p].at[i - BASE] = 0;
             if list[p].bits == 0 {
                 list.remove(p);
             }
@@ -151,9 +157,52 @@ fn note(list: &mut Vec<Touched>, car: [u64; 2], i: usize, k: usize, gears: u64) 
         list.len() - 1
     });
     list[p].bits |= bit;
+    list[p].at[i - BASE] = k;
     if i == GEAR && list[p].gears == 0 {
         list[p].gears = gears;
     }
+}
+
+/// The slider positions and noted gear count of `car`: all stock (0) for a car not touched.
+fn positions(list: &[Touched], car: [u64; 2]) -> ([usize; 6], u64) {
+    list.iter().find(|t| t.car == car).map_or(([0; 6], 0), |t| (t.at, t.gears))
+}
+
+/// Drop the entries of cars that are gone, so a script handle the game hands to a new car does
+/// not inherit the old car's positions (or its gear count at undo).
+fn prune(list: &mut Vec<Touched>, exists: impl Fn([u64; 2]) -> bool) {
+    list.retain(|t| exists(t.car));
+}
+
+fn touched() -> std::sync::MutexGuard<'static, Vec<Touched>> {
+    TOUCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Show `car`'s own positions on the sliders.
+fn show(car: Option<[u64; 2]>, at: [usize; 6], gears: u64) {
+    for (a, k) in AT.iter().zip(at) {
+        a.store(k, Ordering::Relaxed);
+    }
+    GEAR_COUNT.store(gears as usize, Ordering::Relaxed);
+    *SHOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = car;
+}
+
+fn exists(car: [u64; 2]) -> bool {
+    native(DOES_ENTITY_EXIST, &car).is_some_and(|r| r[0] & 0xff != 0)
+}
+
+/// Script thread (menu.rs `sense`, every 1-2 s): the car you are in (None on foot). When it is
+/// not the car the sliders show, they switch to that car's own positions (stock for a car not
+/// changed here), so a step never starts from the last car's position.
+pub fn seen_car(car: Option<[u64; 2]>) {
+    if *SHOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == car {
+        return;
+    }
+    let mut list = touched();
+    prune(&mut list, exists);
+    let (at, gears) = car.map_or(([0; 6], 0), |c| positions(&list, c));
+    drop(list);
+    show(car, at, gears);
 }
 
 fn row_name(i: usize) -> &'static str {
@@ -231,31 +280,39 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
     if !(POWER..=LIVERY).contains(&i) {
         return String::new();
     }
-    let k = next(AT[i - BASE].load(Ordering::Relaxed), sliders(i), fwd);
     let done = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
         let car = my_car()?;
+        // the step starts from this car's own position (review12), not the last car's
+        let (at, mut noted) = positions(&touched(), car);
+        let k = next(at[i - BASE], sliders(i), fwd);
         let gears = if i == GEAR { run(GET_NUM_AVAILABLE_VEHICLE_GEARS, car, &[]).map_or(0, |r| r[0] & 0xffff_ffff) } else { 0 };
         if i == GEAR && !gears_known(gears) {
             // nothing sent, nothing noted: the slider stays where it was
-            return Some(Err(gears));
+            return Some((car, at, noted, Err(gears)));
         }
         if let Some((id, args)) = command(i, k, gears) {
             run(id, car, &args);
         }
-        note(&mut TOUCHED.lock().unwrap(), car, i, k, gears);
-        Some(Ok(gears))
+        let mut list = touched();
+        note(&mut list, car, i, k, gears);
+        let at;
+        (at, noted) = positions(&list, car);
+        drop(list);
+        if i == GEAR {
+            // the label shows the count the car reports now
+            noted = gears;
+        }
+        Some((car, at, noted, Ok(())))
     });
     match done {
-        Some(Some(Err(gears))) => {
-            crate::log!("vehtune: top gear not changed, the car reports {gears} gears");
+        Some(Some((car, at, gears, Err(n)))) => {
+            show(Some(car), at, gears);
+            crate::log!("vehtune: top gear not changed, the car reports {n} gears");
             // an existing menu string: no new translation needed
             format!("{}: {}", row_name(GEAR), tr("this model has none"))
         }
-        Some(Some(Ok(gears))) => {
-            AT[i - BASE].store(k, Ordering::Relaxed);
-            if i == GEAR {
-                GEAR_COUNT.store(gears as usize, Ordering::Relaxed);
-            }
+        Some(Some((car, at, gears, Ok(())))) => {
+            show(Some(car), at, gears);
             label(i)
         }
         Some(None) => tr("get in a car first").into(),
@@ -296,7 +353,7 @@ pub fn reset() {
 /// the next tick tries again (undo_all takes it only when it runs).
 pub fn tick() {
     if UNDO.load(Ordering::Relaxed) {
-        if TOUCHED.lock().unwrap().is_empty() {
+        if touched().is_empty() {
             UNDO.store(false, Ordering::Relaxed);
         } else if crate::scriptthread::call_for(crate::scriptthread::POLL, undo_all).is_some() {
             UNDO.store(false, Ordering::Relaxed);
@@ -310,16 +367,16 @@ pub fn shutdown() {
     for a in &AT {
         a.store(0, Ordering::Relaxed);
     }
-    if !TOUCHED.lock().unwrap().is_empty() {
+    if !touched().is_empty() {
         crate::scriptthread::call(undo_all);
     }
 }
 
 /// Script thread: stock values back on every car still there.
 fn undo_all() {
-    let list = std::mem::take(&mut *TOUCHED.lock().unwrap());
+    let list = std::mem::take(&mut *touched());
     for t in list {
-        if native(DOES_ENTITY_EXIST, &t.car).is_some_and(|r| r[0] & 0xff != 0) {
+        if exists(t.car) {
             for (id, args) in undo_commands(&t) {
                 run(id, t.car, &args);
             }
@@ -379,7 +436,7 @@ mod tests {
         note(&mut l, a, GEAR, 4, 9); // the first count is kept
         note(&mut l, b, LIVERY, 2, 0);
         assert_eq!(l.len(), 2);
-        assert_eq!(l[0], Touched { car: a, bits: 1 | 1 << 4, gears: 6 });
+        assert_eq!(l[0], Touched { car: a, bits: 1 | 1 << 4, gears: 6, at: [3, 0, 0, 0, 4, 0] });
         let undo = undo_commands(&l[0]);
         assert_eq!(undo, vec![(SET_VEHICLE_CHEAT_POWER_INCREASE, vec![f(1.0)]), (SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR, vec![6, 1])]);
         // livery has nothing to put back
@@ -387,7 +444,30 @@ mod tests {
         // back to stock by hand: the bit goes, then the car
         note(&mut l, a, POWER, 0, 0);
         note(&mut l, a, GEAR, 0, 0);
-        assert_eq!(l, vec![Touched { car: b, bits: 1 << 5, gears: 0 }]);
+        assert_eq!(l, vec![Touched { car: b, bits: 1 << 5, gears: 0, at: [0, 0, 0, 0, 0, 2] }]);
+    }
+
+    #[test]
+    fn sliders_are_per_car() {
+        // review12 (Review 11 open #4): each car keeps its own positions; a car not changed here
+        // starts from stock, not from the last car's position
+        let (a, b) = ([1, 0], [2, 0]);
+        let mut l = Vec::new();
+        note(&mut l, a, POWER, 4, 0);
+        note(&mut l, a, GEAR, 3, 6);
+        assert_eq!(positions(&l, a), ([4, 0, 0, 0, 3, 0], 6));
+        assert_eq!(positions(&l, b), ([0; 6], 0), "another car: stock");
+        assert_eq!(next(positions(&l, b).0[0], sliders(POWER), true), 1, "first step on b");
+        note(&mut l, b, POWER, 1, 0);
+        assert_eq!(positions(&l, a).0[0], 4, "a keeps its own");
+        assert_eq!(positions(&l, b).0[0], 1);
+        // back to stock clears the position too
+        note(&mut l, a, GEAR, 0, 0);
+        assert_eq!(positions(&l, a), ([4, 0, 0, 0, 0, 0], 6));
+        // a car that is gone is dropped, so a reused handle starts from stock
+        prune(&mut l, |c| c != a);
+        assert_eq!(positions(&l, a), ([0; 6], 0));
+        assert_eq!(l.len(), 1);
     }
 
     #[test]
