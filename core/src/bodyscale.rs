@@ -17,6 +17,7 @@ use crate::locate::Game;
 use crate::log;
 use crate::mem::{ptr_ok, read, read_bytes};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -324,6 +325,10 @@ struct Hook {
     cache: HashMap<u64, Cache>,
     wrote: HashMap<u64, ([u32; 3], [u32; 3])>,
     springs: HashMap<(usize, u64), Spring>,
+    /// Last (original, written) scale and shift per (ped, bone hash, lane kind), whatever the pool
+    /// address: a lane that holds exactly what was last written for that bone was copied from a
+    /// scaled pose (a new or rebuilt pose pool, as after a clothes change) and is not natural.
+    last: HashMap<(usize, u32, u8), ([u32; 3], [u32; 3])>,
 }
 
 struct Spring {
@@ -1119,9 +1124,24 @@ fn before(ctx: u64, args: [u64; 3]) {
     });
     let Ok(mut h) = HOOK.try_lock() else { return };
     let h = h.get_or_insert_with(Hook::default);
+    if outfit_due() {
+        // clothes changed: the kit set (and with it the pose pool and the natural sizes read from
+        // it) may be new. Undo every write, forget the bone maps and measured sizes, start over.
+        restore_all(&mut h.wrote);
+        h.cache.clear();
+        h.springs.clear();
+        h.last.clear();
+        for w in &NATURAL {
+            for n in w {
+                n.store(f32::NAN.to_bits(), Ordering::Relaxed);
+            }
+        }
+        later("body sizes: clothes changed, bone cache and natural sizes reset".into());
+    }
     if f.iter().all(|&x| x == 1.0) {
         // back to the game's sizes (Reset): undo shifts and turns too, which lift() skips at 1x
         restore_all(&mut h.wrote);
+        h.last.clear();
         return;
     }
     let Some(key) = read::<[u64; 4]>(ctx + 0xc0) else { return };
@@ -1155,7 +1175,7 @@ fn before(ctx: u64, args: [u64; 3]) {
         }
     }
     let mat = read::<[f32; 16]>(read::<u64>(ctx + 0xd0).unwrap_or(0)).filter(|m| m.iter().all(|x| x.is_finite()));
-    let Hook { cache, wrote, springs } = h;
+    let Hook { cache, wrote, springs, last } = h;
     if springs.len() > 64 {
         springs.clear();
     }
@@ -1164,12 +1184,13 @@ fn before(ctx: u64, args: [u64; 3]) {
     for p in [0usize, 2] {
         // chest: the main breast bones; butt: the outer hip helpers (the cheek lanes stay at the
         // default on every body, the hip helpers carry the body's heaviness)
-        let v: Vec<f32> = c.parts[p].iter().filter(|b| if p == 0 { !b.soft } else { BUTT_GAUGE.contains(&b.hash) }).filter_map(|b| natural_scale(pool + b.slot, b.def, wrote)).collect();
+        let v: Vec<f32> = c.parts[p].iter().filter(|b| if p == 0 { !b.soft } else { BUTT_GAUGE.contains(&b.hash) }).filter_map(|b| natural_scale(pool + b.slot, b.def, wrote, last.get(&(who, b.hash, 0)).copied())).collect();
         if !v.is_empty() {
             let m = v.iter().sum::<f32>() / v.len() as f32;
             let old = f32::from_bits(NATURAL[who][p].load(Ordering::Relaxed));
-            // smoothed (the pose breathes); a new body settles within about a second
-            let n = if (old - m).abs() > 0.3 { m } else { old + (m - old) * 0.05 };
+            // smoothed (the pose breathes); a new body settles within about a second; NaN after a
+            // clothes change takes the first reading as is
+            let n = if !old.is_finite() || (old - m).abs() > 0.3 { m } else { old + (m - old) * 0.05 };
             NATURAL[who][p].store(n.to_bits(), Ordering::Relaxed);
         }
     }
@@ -1205,14 +1226,14 @@ fn before(ctx: u64, args: [u64; 3]) {
                     a = a.map(|x| x * l);
                 }
                 if probing {
-                    later(format!("body sizes: probe part {p} bone {:08x} lane {:#x} want {a:?} natural {:?} rest {:?} soft {}", bone.hash, bone.slot, natural_scale(slot, bone.def, wrote), bone.rest, bone.soft));
+                    later(format!("body sizes: probe part {p} bone {:08x} lane {:#x} want {a:?} natural {:?} rest {:?} soft {}", bone.hash, bone.slot, natural_scale(slot, bone.def, wrote, last.get(&(who, bone.hash, 0)).copied()), bone.rest, bone.soft));
                 }
-                apply(slot, bone.def, a, wrote);
+                apply(slot, bone.def, a, wrote, last.entry((who, bone.hash, 0)));
             }
             if OFFSETS && (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
                 let steps = if p == 0 && !bone.soft { f[LIFT] - 1.0 } else { 0.0 };
                 let (d, r) = if bone.soft { ([0.0; 3], QI) } else { mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, f[CSHAPE], chest_damp(who), heavy_motion(MODEL[who].load(Ordering::Relaxed)), &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() }))) };
-                lift(pool, bone, p, f[p], steps, d, r, wrote);
+                lift(pool, bone, p, f[p], steps, d, r, wrote, last.entry((who, bone.hash, 1)));
             }
         }
     }
@@ -1285,7 +1306,7 @@ fn probe_ped(ctx: u64) {
                 p.bones = c.parts.iter().map(|v| (v.iter().filter(|b| !b.soft).count(), v.iter().filter(|b| b.soft).count())).collect();
                 let none = HashMap::new();
                 for (i, part) in [0usize, 2].into_iter().enumerate() {
-                    let v: Vec<f32> = c.parts[part].iter().filter(|b| if part == 0 { !b.soft } else { BUTT_GAUGE.contains(&b.hash) }).filter_map(|b| natural_scale(pool + b.slot, b.def, &none)).collect();
+                    let v: Vec<f32> = c.parts[part].iter().filter(|b| if part == 0 { !b.soft } else { BUTT_GAUGE.contains(&b.hash) }).filter_map(|b| natural_scale(pool + b.slot, b.def, &none, None)).collect();
                     if !v.is_empty() {
                         p.natural[i] = v.iter().sum::<f32>() / v.len() as f32;
                     }
@@ -1330,7 +1351,7 @@ fn probe_after(ctx: u64) {
 
 /// Bone shift for directional growth (part `push`), and for the chest the lift: pitch the breast bone up about its local z
 /// (local +y points out of the chest, +x up) and shift it slightly up and forward.
-fn lift(pool: u64, bone: &Bone, part: usize, size: f32, steps: f32, extra: [f32; 3], turn: [f32; 4], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
+fn lift(pool: u64, bone: &Bone, part: usize, size: f32, steps: f32, extra: [f32; 3], turn: [f32; 4], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>, mut seen: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>) {
     let grow = (size.clamp(STEPS[0], STEPS[STEPS.len() - 1]) - 1.0).max(0.0);
     let side = if part == 0 && !bone.soft {
         // inward (sign of push z) capped near the midline, minus the medial flattening's move out
@@ -1344,10 +1365,7 @@ fn lift(pool: u64, bone: &Bone, part: usize, size: f32, steps: f32, extra: [f32;
     if let Some((lane, def)) = bone.pos {
         let slot = pool + lane;
         if let Some(cur) = read::<[u32; 3]>(slot) {
-            let orig = match wrote.get(&slot) {
-                Some(&(o, w)) if w == cur => o,
-                _ => cur,
-            };
+            let orig = orig_of(cur, wrote.get(&slot).copied(), seen_now(&mut seen));
             let base: [f32; 3] = std::array::from_fn(|i| if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) });
             if d == [0.0; 3] {
                 if wrote.get(&slot).is_some_and(|&(_, w)| w == cur) {
@@ -1359,6 +1377,7 @@ fn lift(pool: u64, bone: &Bone, part: usize, size: f32, steps: f32, extra: [f32;
                 if put(slot, cur, new) {
                     note(slot, new, 1);
                     wrote.insert(slot, (orig, new));
+                    remember(seen, orig, new);
                 }
             }
         }
@@ -1753,12 +1772,9 @@ const UP_SIDE_MAX_M: f32 = 0.022;
 
 /// The natural (game-posed) scale of a bone before this file's write, as a volume mean: the
 /// recorded original while the lane still holds what was written, else the lane itself.
-fn natural_scale(slot: u64, def: [f32; 3], wrote: &HashMap<u64, ([u32; 3], [u32; 3])>) -> Option<f32> {
+fn natural_scale(slot: u64, def: [f32; 3], wrote: &HashMap<u64, ([u32; 3], [u32; 3])>, seen: Option<([u32; 3], [u32; 3])>) -> Option<f32> {
     let cur = read::<[u32; 3]>(slot)?;
-    let o = match wrote.get(&slot) {
-        Some(&(o, w)) if w == cur => o,
-        _ => cur,
-    };
+    let o = orig_of(cur, wrote.get(&slot).copied(), seen);
     let v: [f32; 3] = std::array::from_fn(|i| if o[i] == MARK { def[i] } else { f32::from_bits(o[i]) });
     v.iter().all(|&x| sane(x)).then(|| (v[0] * v[1] * v[2]).cbrt())
 }
@@ -1860,13 +1876,58 @@ fn axes(f: f32, b: &Bone) -> [f32; 3] {
     b.shape.map(|e| g.powf(e))
 }
 
-fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
+/// The lane's natural value: the recorded original while the lane still holds what was written
+/// there, or what was last written for the same bone anywhere (a pose copied from a scaled one),
+/// else the lane itself.
+fn orig_of(cur: [u32; 3], at_slot: Option<([u32; 3], [u32; 3])>, seen: Option<([u32; 3], [u32; 3])>) -> [u32; 3] {
+    match (at_slot, seen) {
+        (Some((o, w)), _) if w == cur => o,
+        (_, Some((o, w))) if w == cur && o != w => o,
+        _ => cur,
+    }
+}
+
+fn seen_now(e: &mut Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>) -> Option<([u32; 3], [u32; 3])> {
+    match e {
+        Entry::Occupied(o) => Some(*o.get()),
+        Entry::Vacant(_) => None,
+    }
+}
+
+fn remember(e: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>, orig: [u32; 3], new: [u32; 3]) {
+    match e {
+        Entry::Occupied(mut o) => {
+            o.insert((orig, new));
+        }
+        Entry::Vacant(v) => {
+            v.insert((orig, new));
+        }
+    }
+}
+
+/// Clothes changed on someone (outfit.rs): the next pose update resets the bone maps and the
+/// measured natural sizes, once soon and once after the new kits have streamed in.
+pub fn outfit_changed() {
+    let now = std::time::Instant::now();
+    if let Ok(mut p) = OUTFIT_AT.lock() {
+        p.extend([now + std::time::Duration::from_millis(300), now + std::time::Duration::from_millis(1500)]);
+    }
+}
+
+static OUTFIT_AT: Mutex<Vec<std::time::Instant>> = Mutex::new(Vec::new());
+
+fn outfit_due() -> bool {
+    let Ok(mut p) = OUTFIT_AT.try_lock() else { return false };
+    let now = std::time::Instant::now();
+    let n = p.len();
+    p.retain(|&t| t > now);
+    p.len() != n
+}
+
+fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>, mut seen: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>) {
     let Some(cur) = read::<[u32; 3]>(slot) else { return };
     let prev = wrote.get(&slot).copied();
-    let orig = match prev {
-        Some((o, w)) if w == cur => o,
-        _ => cur,
-    };
+    let orig = orig_of(cur, prev, seen_now(&mut seen));
     if f == [1.0; 3] {
         if let Some((o, w)) = prev {
             if w == cur {
@@ -1883,6 +1944,7 @@ fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 
         APPLIED.fetch_add(1, Ordering::Relaxed);
         SAMPLE.store(u64::from(orig[0]) | (u64::from(new[0]) << 32), Ordering::Relaxed);
         wrote.insert(slot, (orig, new));
+        remember(seen, orig, new);
     } else {
         wrote.remove(&slot);
     }
@@ -2132,6 +2194,34 @@ mod tests {
         assert_eq!(joaat("MH_L_Butt"), 0x3082_960E);
         assert_eq!(joaat("jason"), crate::garage::joaat("jason"));
         assert_eq!(joaat("SKEL_L_Thigh"), crate::garage::joaat("skel_l_thigh"));
+    }
+
+    #[test]
+    fn copied_scaled_lane_is_not_natural() {
+        let n = [1.0f32, 1.1, 0.9].map(f32::to_bits);
+        let w = [1.5f32, 1.65, 1.35].map(f32::to_bits);
+        let other = [1.2f32, 1.0, 1.0].map(f32::to_bits);
+        // same slot still holding our write: the recorded original (unchanged behaviour)
+        assert_eq!(orig_of(w, Some((n, w)), None), n);
+        // a fresh natural value: itself, whatever was written before
+        assert_eq!(orig_of(other, Some((n, w)), Some((n, w))), other);
+        assert_eq!(orig_of(other, None, None), other);
+        // a new pool holding exactly the last value written for this bone: the original, not a second 1.5x
+        assert_eq!(orig_of(w, None, Some((n, w))), n);
+        // nothing written (orig == written) is no evidence of a copy
+        assert_eq!(orig_of(n, None, Some((n, n))), n);
+    }
+
+    #[test]
+    fn outfit_change_is_due_twice() {
+        outfit_changed();
+        assert!(!outfit_due());
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        assert!(outfit_due());
+        assert!(!outfit_due());
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        assert!(outfit_due());
+        assert!(!outfit_due());
     }
 
     #[test]
