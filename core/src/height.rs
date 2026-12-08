@@ -161,7 +161,7 @@ pub fn slider(id: usize) -> Option<(Option<usize>, usize)> {
 }
 
 fn who_step(w: usize) -> Option<usize> {
-    let m = WHO.lock().unwrap()[w].1;
+    let m = who_model(w);
     (m != 0).then(|| MODELS.lock().unwrap().as_ref().and_then(|s| s.get(&m).copied()).unwrap_or(ONE))
 }
 
@@ -178,7 +178,7 @@ pub fn step(g: &Game, id: usize, up: bool) -> String {
     tick_now(g);
     match id {
         YOU | PARTNER => {
-            let m = WHO.lock().unwrap()[id - YOU].1;
+            let m = who_model(id - YOU);
             if m == 0 {
                 return if id == YOU { "no player".into() } else { "no partner nearby".into() };
             }
@@ -248,11 +248,12 @@ pub fn reset_all() {
 /// Worker tick (menu thread): who is played and the partner, vehicle and moves.rs state.
 pub fn tick(g: &Game) {
     // a moves.rs pose takes the pelvis lane: check every tick, it is cheap
-    let peds: Vec<u64> = {
-        let s = SNAP.read().unwrap();
-        let w = WHO.lock().unwrap();
-        s.iter().flat_map(|s| s.peds.keys().copied()).chain(w.iter().map(|p| p.0)).chain(RUN.lock().unwrap().iter().flat_map(|r| r.peds.keys().copied()).collect::<Vec<_>>()).filter(|&p| p != 0).collect()
-    };
+    // one lock at a time: never hold SNAP/WHO while waiting for RUN (the pose hook holds RUN)
+    let mut peds: Vec<u64> = SNAP.read().unwrap().iter().flat_map(|s| s.peds.keys().copied()).collect();
+    peds.extend(WHO.lock().unwrap().iter().map(|p| p.0));
+    let run: Vec<u64> = RUN.lock().unwrap().iter().flat_map(|r| r.peds.keys().copied()).collect();
+    peds.extend(run);
+    peds.retain(|&p| p != 0);
     let paused: HashSet<u64> = peds.into_iter().filter(|&p| crate::moves::pose_of(p).is_some()).collect();
     if let Some(s) = SNAP.write().unwrap().as_mut() {
         s.paused = paused;
@@ -321,6 +322,22 @@ fn partner(g: &Game, me: u64) -> Option<(u64, u32)> {
 // ---- devcmd ------------------------------------------------------------------------------
 /// `height <k>` (you), `height partner <k>`, `height near <k>` (nearest person within 10 m),
 /// `height selected <k>`, `height probe`, `height off`.
+/// Model of WHO slot `w`. Copies the value out so the guard is dropped here: a `WHO.lock()` in a
+/// `match` scrutinee lives to the end of the match, and `label` -> `who_step` locks WHO again on
+/// the same thread (std Mutex is not re-entrant): that self-deadlock was the `height 1.3` hang.
+fn who_model(w: usize) -> u32 {
+    let m = WHO.lock().unwrap()[w].1;
+    m
+}
+
+/// `height <k>` / `height partner <k>`: None if the factor is bad or nobody is in slot `w`.
+fn set_who(w: usize, k: Option<f32>) -> Option<String> {
+    let m = who_model(w);
+    let k = k.filter(|_| m != 0)?;
+    set_model(m, nearest_step(k));
+    Some(label(if w == 0 { YOU } else { PARTNER }))
+}
+
 pub fn devcmd(g: &Game, w: &[&str]) -> String {
     tick_now(g);
     let num = |s: &str| s.parse::<f32>().ok().filter(|k| k.is_finite()).map(|k| k.clamp(STEPS[0], STEPS[STEPS.len() - 1]));
@@ -330,20 +347,8 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
             reset_all();
             return "height: all back to 1.00x".into();
         }
-        [k] => match (num(k), WHO.lock().unwrap()[0].1) {
-            (Some(k), m) if m != 0 => {
-                set_model(m, nearest_step(k));
-                label(YOU)
-            }
-            _ => "bad factor or no player".into(),
-        },
-        ["partner", k] => match (num(k), WHO.lock().unwrap()[1].1) {
-            (Some(k), m) if m != 0 => {
-                set_model(m, nearest_step(k));
-                label(PARTNER)
-            }
-            _ => "bad factor or no partner".into(),
-        },
+        [k] => set_who(0, num(k)).unwrap_or_else(|| "bad factor or no player".into()),
+        ["partner", k] => set_who(1, num(k)).unwrap_or_else(|| "bad factor or no partner".into()),
         ["selected", k] => match (num(k), crate::director::selected_ped()) {
             (Some(k), Some(p)) => {
                 set_ped(p, k);
@@ -410,15 +415,28 @@ pub fn on_pose(ctx: u64, mat: u64) {
     if !ACTIVE.load(Ordering::Relaxed) || !ptr_ok(mat) {
         return;
     }
+    // Guard: never re-enter on one thread, and never block the game's skeleton update on a lock
+    // (try_* only; a busy lock skips this ped for one frame, as bodyscale and moves.rs do).
+    thread_local!(static IN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if IN.with(|f| f.replace(true)) {
+        return;
+    }
+    struct Out;
+    impl Drop for Out {
+        fn drop(&mut self) {
+            IN.with(|f| f.set(false));
+        }
+    }
+    let _out = Out;
     let ped = mat - 0x40;
     let (k, still) = {
-        let Ok(s) = SNAP.read() else { return };
+        let Ok(s) = SNAP.try_read() else { return };
         let Some(s) = s.as_ref() else { return };
         let k = s.peds.get(&ped).copied().or_else(|| model_of(ped).and_then(|m| s.models.get(&m).copied())).unwrap_or(1.0);
         let k = if s.paused.contains(&ped) { 1.0 } else { k };
         (k, s.still.contains(&ped))
     };
-    let Ok(mut run) = RUN.lock() else { return };
+    let Ok(mut run) = RUN.try_lock() else { return };
     let run = run.get_or_insert_with(Run::default);
     if k == 1.0 || !k.is_finite() {
         if let Some(mut p) = run.peds.remove(&ped) {
@@ -437,7 +455,9 @@ pub fn on_pose(ctx: u64, mat: u64) {
         }
         let l = build(tracks, skel);
         if let Some(l) = &l {
-            *REPORT.lock().unwrap() = l.report.clone();
+            if let Ok(mut r) = REPORT.try_lock() {
+                *r = l.report.clone();
+            }
             crate::log::line(&format!("height: layout {key:#x}: {}", l.report));
         }
         run.lays.insert(key, l);
@@ -686,6 +706,22 @@ fn unit(q: [f32; 4]) -> Option<[f32; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devcmd_set_who_does_not_self_deadlock() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            WHO.lock().unwrap()[0] = (0x1000, 0xdead_beef);
+            let r = set_who(0, Some(1.3));
+            let none = set_who(1, Some(1.3));
+            reset_all();
+            WHO.lock().unwrap()[0] = (0, 0);
+            let _ = tx.send((r, none));
+        });
+        let (r, none) = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("height <k> deadlocked");
+        assert_eq!(r.as_deref(), Some("Height (you): 1.30x"));
+        assert!(none.is_none());
+    }
 
     #[test]
     fn steps() {
