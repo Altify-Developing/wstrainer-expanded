@@ -248,6 +248,11 @@ pub struct Placement {
     pub rot: [f32; 3],
     pub frozen: bool,
     pub attach: Option<PAttach>,
+    /// worldsmith extensions Menyoo ignores: `<WorldsmithVariant>` (outfit), `<WorldsmithTask>`
+    /// (act:x / pose:x / scene:x) and `<WorldsmithGround>` (scene presets: put it on the ground).
+    pub variant: usize,
+    pub task: String,
+    pub ground: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -271,6 +276,9 @@ pub struct Import {
     pub over: usize,
     /// `<ClearDatabase>true</ClearDatabase>`: clear the scene first.
     pub clear: bool,
+    /// `<WorldsmithPreset>true</WorldsmithPreset>`: positions are relative to the player (X right,
+    /// Y ahead, Z above the ground, Yaw from the player's heading).
+    pub preset: bool,
 }
 
 /// `0x2E28CA22`, `2E28CA22` (8+ hex digits), `774027810` or `-1234` (Menyoo writes signed ints sometimes).
@@ -338,7 +346,14 @@ fn placement(p: &Node) -> Option<Placement> {
             PAttach { to: to.to_string(), bone_index: a.text_of("BoneIndex").and_then(|t| t.parse().ok()).unwrap_or(0), bone: a.text_of("BoneName").unwrap_or("").to_string(), off, rot }
         })
     });
-    Some(Placement { kind, model, hash_name, handle: p.text_of("InitialHandle").unwrap_or("").to_string(), pos, rot, frozen: truthy(p.text_of("FrozenPos")), attach })
+    Some(Placement { kind, model, hash_name, handle: p.text_of("InitialHandle").unwrap_or("").to_string(), pos,
+        rot,
+        frozen: truthy(p.text_of("FrozenPos")),
+        attach,
+        variant: p.text_of("WorldsmithVariant").and_then(|t| t.trim().parse().ok()).unwrap_or(0),
+        task: p.text_of("WorldsmithTask").unwrap_or("").trim().to_string(),
+        ground: truthy(p.text_of("WorldsmithGround")),
+    })
 }
 
 /// Reads a SpoonerPlacements document.
@@ -347,7 +362,7 @@ pub fn read_placements(xml: &str) -> Result<Import, String> {
     if !root.name.eq_ignore_ascii_case("SpoonerPlacements") {
         return Err(format!("not a Menyoo SpoonerPlacements file (root <{}>)", root.name));
     }
-    let mut im = Import { clear: truthy(root.text_of("ClearDatabase")), ..Import::default() };
+    let mut im = Import { clear: truthy(root.text_of("ClearDatabase")), preset: truthy(root.text_of("WorldsmithPreset")), ..Import::default() };
     for p in root.kids.iter().filter(|k| k.name.eq_ignore_ascii_case("Placement")) {
         if im.placements.len() >= MAX_PLACEMENTS {
             im.over += 1;
@@ -370,8 +385,16 @@ fn six_xml(out: &mut String, ind: &str, p: [f32; 3], r: [f32; 3]) {
 /// A SpoonerPlacements document Menyoo can open (it ignores the `<BoneName>` extension).
 /// ModelHash carries the model hash as the Director has it (GTA VI's 64-bit hashes); HashName the name.
 pub fn write_placements(ps: &[Placement]) -> String {
+    write_doc(ps, false)
+}
+
+/// `preset`: a scene preset, positions relative to the player (`<WorldsmithPreset>`).
+pub fn write_doc(ps: &[Placement], preset: bool) -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<SpoonerPlacements>\n");
     out += "\t<Note>worldsmith Director export</Note>\n\t<ClearDatabase>false</ClearDatabase>\n";
+    if preset {
+        out += "\t<WorldsmithPreset>true</WorldsmithPreset>\n";
+    }
     let n = ps.len().max(1) as f32;
     let c = ps.iter().fold([0.0f32; 3], |a, p| [a[0] + p.pos[0] / n, a[1] + p.pos[1] / n, a[2] + p.pos[2] / n]);
     out += "\t<ReferenceCoords>\n";
@@ -387,6 +410,15 @@ pub fn write_placements(ps: &[Placement]) -> String {
         out += &format!("\t\t<Type>{}</Type>\n", type_of(p.kind));
         out += &format!("\t\t<Dynamic>{}</Dynamic>\n\t\t<FrozenPos>{}</FrozenPos>\n", !p.frozen, p.frozen);
         out += &format!("\t\t<HashName>{}</HashName>\n\t\t<InitialHandle>{}</InitialHandle>\n", escape(&p.hash_name), escape(&p.handle));
+        if p.variant != 0 {
+            out += &format!("\t\t<WorldsmithVariant>{}</WorldsmithVariant>\n", p.variant);
+        }
+        if !p.task.is_empty() {
+            out += &format!("\t\t<WorldsmithTask>{}</WorldsmithTask>\n", escape(&p.task));
+        }
+        if p.ground {
+            out += "\t\t<WorldsmithGround>true</WorldsmithGround>\n";
+        }
         out += "\t\t<OpacityLevel>255</OpacityLevel>\n\t\t<IsVisible>true</IsVisible>\n\t\t<HasGravity>true</HasGravity>\n";
         out += "\t\t<PositionRotation>\n";
         six_xml(&mut out, "\t\t\t", p.pos, p.rot);
@@ -589,7 +621,7 @@ mod tests {
     #[test]
     fn write_then_read_round_trip() {
         let ps = vec![
-            Placement { kind: Kind::Ped, model: Some(0x1234_5678_9abc_def0), hash_name: "a_m_y_beach_01".into(), handle: "1".into(), pos: [100.25, -2000.5, 30.125], rot: [0.0, 0.0, -45.5], frozen: false, attach: None },
+            Placement { kind: Kind::Ped, model: Some(0x1234_5678_9abc_def0), hash_name: "a_m_y_beach_01".into(), handle: "1".into(), pos: [100.25, -2000.5, 30.125], rot: [0.0, 0.0, -45.5], frozen: false, attach: None, variant: 3, task: "pose:Sit".into(), ground: false },
             Placement {
                 kind: Kind::Prop,
                 model: Some(0xdead_beef),
@@ -598,9 +630,12 @@ mod tests {
                 pos: [1.0, 2.0, 3.0],
                 rot: [10.0, -20.0, 90.0],
                 frozen: true,
+                variant: 0,
+                task: String::new(),
+                ground: false,
                 attach: Some(PAttach { to: "1".into(), bone_index: 0, bone: "SKEL_R_Hand".into(), off: [0.1, -0.025, 0.3], rot: [0.0, 90.0, -15.5] }),
             },
-            Placement { kind: Kind::Vehicle, model: Some(0x0bad_f00d), hash_name: "caf\u{e9}".into(), handle: "3".into(), pos: [-5.5, 6.5, 7.0], rot: [0.0, 0.0, 179.9], frozen: true, attach: Some(PAttach { to: "PLAYER".into(), bone_index: 4, bone: String::new(), off: [0.0, 1.0, 0.0], rot: [0.0; 3] }) },
+            Placement { kind: Kind::Vehicle, model: Some(0x0bad_f00d), hash_name: "caf\u{e9}".into(), handle: "3".into(), pos: [-5.5, 6.5, 7.0], rot: [0.0, 0.0, 179.9], frozen: true, attach: Some(PAttach { to: "PLAYER".into(), bone_index: 4, bone: String::new(), off: [0.0, 1.0, 0.0], rot: [0.0; 3] }), variant: 0, task: String::new(), ground: true },
         ];
         let xml = write_placements(&ps);
         assert!(xml.is_ascii(), "ISO-8859-1 header: non-ASCII goes out as character references");

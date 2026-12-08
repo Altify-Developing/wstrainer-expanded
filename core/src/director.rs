@@ -74,12 +74,20 @@ pub const UNDO: usize = BASE + 31;
 // director5
 pub const SELECT_TYPE: usize = BASE + 32;
 pub const MARK_TYPE: usize = BASE + 33;
-pub const END: usize = BASE + 34;
+// director6: prop catalog by category, placing in front of you, turning in steps, scene presets.
+pub const CAT_GROUP: usize = BASE + 34;
+pub const CAT_PROP: usize = BASE + 35;
+pub const PLACE_DIST: usize = BASE + 36;
+pub const BRING: usize = BASE + 37;
+pub const TURN: usize = BASE + 38;
+pub const PRESET: usize = BASE + 39;
+pub const PRESET_SAVE: usize = BASE + 40;
+pub const END: usize = BASE + 41;
 /// Menu order: Undo after Step, Duplicate after Delete, the attach and group rows (then Arrange
 /// and Face) after that, the XML rows after Load; director5: Select by type after Select nearest,
 /// Mark by type after Mark selected.
-pub const ITEMS: [usize; 34] = [
-    SPAWN_PERSON, SPAWN_PROP, SPAWN_VEHICLE, CAPTURE, SELECT, NEAREST, SELECT_TYPE, MOVE, STEP, UNDO, GROUND, FREEZE, COLLISION, DELETE, DUPLICATE,
+pub const ITEMS: [usize; 41] = [
+    CAT_GROUP, CAT_PROP, PLACE_DIST, BRING, TURN, PRESET, PRESET_SAVE, SPAWN_PERSON, SPAWN_PROP, SPAWN_VEHICLE, CAPTURE, SELECT, NEAREST, SELECT_TYPE, MOVE, STEP, UNDO, GROUND, FREEZE, COLLISION, DELETE, DUPLICATE,
     ATTACH, BONE, DETACH, MARK, MARK_TYPE, GROUP, UNMARK, ARRANGE, FACE, ACT, SCENE, POSE, STOP, CAMERA, SAVE, LOAD, EXPORT, IMPORT, CLEAR,
 ];
 /// What "Attach to" attaches the selected item to.
@@ -1670,6 +1678,16 @@ fn bone_index(g: &Game, parent: Parent, bone: &str) -> i32 {
 /// devcmd `dir export <name>`: the scene as Menyoo SpoonerPlacements.
 fn export_xml(g: &Game, name: &str) -> String {
     let Some(path) = xml_file(name) else { return "bad name".into() };
+    let ps = placements(g);
+    let atts = ps.iter().filter(|p| p.attach.is_some()).count();
+    match std::fs::write(&path, director_xml::write_placements(&ps)) {
+        Ok(()) => format!("exported {} items, {atts} attachments to {}", ps.len(), path.display()),
+        Err(e) => format!("could not export: {e}"),
+    }
+}
+
+/// Every placed item as a Menyoo placement (world positions; InitialHandle = item number).
+fn placements(g: &Game) -> Vec<director_xml::Placement> {
     let kept: Vec<(Item, [f32; 3])> = {
         let s = STATE.lock().unwrap();
         s.items.iter().filter(|i| ent_ok(i.ent)).filter_map(|i| world_position(i.ent).map(|p| (i.clone(), p))).collect()
@@ -1684,13 +1702,9 @@ fn export_xml(g: &Game, name: &str) -> String {
             let bone = if matches!(parse_bone(&a.bone), Some(BoneRef::Root) | None) { String::new() } else { a.bone.clone() };
             Some(director_xml::PAttach { to, bone_index: bone_index(g, a.parent, &a.bone), bone, off: a.off, rot: a.rot })
         });
-        ps.push(director_xml::Placement { kind: it.kind, model: Some(it.hash), hash_name: it.name.clone(), handle: (k + 1).to_string(), pos: *p, rot: it.rot, frozen: it.frozen, attach });
+        ps.push(director_xml::Placement { kind: it.kind, model: Some(it.hash), hash_name: it.name.clone(), handle: (k + 1).to_string(), pos: *p, rot: it.rot, frozen: it.frozen, attach, variant: it.variant, task: it.task.clone(), ground: false });
     }
-    let atts = ps.iter().filter(|p| p.attach.is_some()).count();
-    match std::fs::write(&path, director_xml::write_placements(&ps)) {
-        Ok(()) => format!("exported {} items, {atts} attachments to {}", ps.len(), path.display()),
-        Err(e) => format!("could not export: {e}"),
-    }
+    ps
 }
 
 /// Models of one kind with their game hashes, for resolving Menyoo names / hashes.
@@ -1730,7 +1744,7 @@ fn import_recs(im: &director_xml::Import, resolve: &mut Resolver) -> (Vec<Rec>, 
     for (k, p) in im.placements.iter().enumerate() {
         match resolve(p.kind, &p.hash_name, p.model) {
             Some((name, hash)) => {
-                recs.push(Rec { kind: p.kind, hash, variant: 0, pos: p.pos, rot: p.rot, frozen: p.frozen, collision: true, task: String::new(), name });
+                recs.push(Rec { kind: p.kind, hash, variant: p.variant, pos: p.pos, rot: p.rot, frozen: p.frozen, collision: true, task: p.task.clone(), name });
                 num.push(Some(recs.len()));
             }
             None => {
@@ -1782,15 +1796,27 @@ fn import_xml(g: &Game, name: &str) -> String {
         return format!("{}: missing or larger than {} MB", path.display(), director_xml::MAX_BYTES >> 20);
     }
     let Ok(bytes) = std::fs::read(&path) else { return format!("could not read {}", path.display()) };
-    let im = match director_xml::read_placements(&director_xml::decode(&bytes)) {
+    import_text(g, &director_xml::decode(&bytes), &path.display().to_string(), "imported")
+}
+
+/// Places a SpoonerPlacements document (`what` names it in the log). A scene preset
+/// (`<WorldsmithPreset>`) is placed relative to you first.
+fn import_text(g: &Game, xml: &str, what: &str, verb: &str) -> String {
+    let mut im = match director_xml::read_placements(xml) {
         Ok(im) => im,
-        Err(e) => return format!("{}: {e}", path.display()),
+        Err(e) => return format!("{what}: {e}"),
     };
     if im.over > 0 {
-        log!("director: import {}: only the first {} placements read, {} left out", path.display(), director_xml::MAX_PLACEMENTS, im.over);
+        log!("director: import {what}: only the first {} placements read, {} left out", director_xml::MAX_PLACEMENTS, im.over);
     }
     if im.clear {
         clear(g);
+    }
+    if im.preset {
+        let Some((me, heading)) = my_frame(g) else { return "no player".into() };
+        for p in &mut im.placements {
+            preset_to_world(g, p, me, heading);
+        }
     }
     let mut cats: Vec<(Kind, director_xml::Catalog)> = Vec::new();
     let mut resolve = |kind: Kind, n: &str, h: Option<u64>| {
@@ -1801,13 +1827,272 @@ fn import_xml(g: &Game, name: &str) -> String {
     };
     let (recs, atts, skipped) = import_recs(&im, &mut resolve);
     let (ok, hung, bad) = place_all(g, recs, atts, im.bad, "import");
-    log!("director: import {}: {ok} placed, {hung} attached, {skipped} skipped, {bad} failed, {} over the limit", path.display(), im.over);
+    log!("director: import {what}: {ok} placed, {hung} attached, {skipped} skipped, {bad} failed, {} over the limit", im.over);
     format!(
-        "imported {ok} items{}{}{}",
+        "{verb} {ok} items{}{}{}",
         if hung > 0 { format!(", {hung} attachments") } else { String::new() },
         if skipped + bad > 0 { format!(", {} skipped or failed (see log)", skipped + bad) } else { String::new() },
         if im.over > 0 { format!(", {} over the {} limit", im.over, director_xml::MAX_PLACEMENTS) } else { String::new() }
     )
+}
+
+// ---------------------------------------------------------------- prop catalog, placing, presets
+
+/// One prop of director-catalog.tsv (a data file built outside the repository, like names.txt):
+/// `category<TAB>hash<TAB>name<TAB>label[<TAB>uses]`.
+#[derive(Clone, Debug, PartialEq)]
+struct CatProp {
+    cat: String,
+    hash: u64,
+    name: String,
+    label: String,
+}
+
+static CATALOG: Mutex<Option<Vec<CatProp>>> = Mutex::new(None);
+/// (category, prop within it)
+static CAT_AT: Mutex<(usize, usize)> = Mutex::new((0, 0));
+/// Placing distances in front of you, metres.
+const DISTS: [f32; 6] = [1.0, 2.0, 3.0, 5.0, 8.0, 12.0];
+static DIST_AT: AtomicUsize = AtomicUsize::new(1);
+/// Degrees per press of "Turn selected".
+const TURNS: [f32; 4] = [5.0, 15.0, 45.0, 90.0];
+static TURN_AT: AtomicUsize = AtomicUsize::new(1);
+/// Presets that ship with the data (director-preset-<name>.xml).
+const STARTER_PRESETS: [&str; 3] = ["beach-party", "outdoor-gym", "picnic"];
+static PRESETS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static PRESET_AT: AtomicUsize = AtomicUsize::new(0);
+
+fn parse_catalog(text: &str) -> Vec<CatProp> {
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split('\t').map(str::trim).collect();
+            let (cat, hash, name) = (*w.first()?, *w.get(1)?, *w.get(2)?);
+            let hash = u64::from_str_radix(hash.trim_start_matches("0x"), 16).ok()?;
+            if cat.is_empty() || name.is_empty() {
+                return None;
+            }
+            let label = w.get(3).filter(|s| !s.is_empty()).unwrap_or(&name).to_string();
+            Some(CatProp { cat: cat.to_string(), hash, name: name.to_string(), label })
+        })
+        .collect()
+}
+
+fn cat_list() -> Vec<CatProp> {
+    let mut c = CATALOG.lock().unwrap();
+    if c.is_none() {
+        let v = parse_catalog(&crate::props::data_text("director-catalog.tsv").unwrap_or_default());
+        log!("director: catalog {} props", v.len());
+        *c = Some(v);
+    }
+    c.clone().unwrap_or_default()
+}
+
+/// Category names in file order.
+fn categories(list: &[CatProp]) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for p in list {
+        if !v.contains(&p.cat) {
+            v.push(p.cat.clone());
+        }
+    }
+    v
+}
+
+fn in_category<'a>(list: &'a [CatProp], cat: &str) -> Vec<&'a CatProp> {
+    list.iter().filter(|p| p.cat == cat).collect()
+}
+
+/// The picked category and prop (None: no catalog file).
+fn cat_pick() -> Option<(String, usize, Option<CatProp>)> {
+    let list = cat_list();
+    let cats = categories(&list);
+    let (c, k) = *CAT_AT.lock().unwrap();
+    let cat = cats.get(c % cats.len().max(1))?.clone();
+    let props = in_category(&list, &cat);
+    let n = props.len();
+    Some((cat, n, props.get(k % n.max(1)).map(|p| (*p).clone())))
+}
+
+/// A catalog prop by name, label or hash text.
+fn cat_find(name: &str) -> Option<CatProp> {
+    let h = u64::from_str_radix(name.trim_start_matches("0x"), 16).ok().filter(|_| name.len() >= 8);
+    let want = name.replace('_', " ");
+    cat_list().into_iter().find(|p| Some(p.hash) == h || p.name.eq_ignore_ascii_case(name) || p.label.eq_ignore_ascii_case(&want))
+}
+
+fn dist() -> f32 {
+    DISTS[DIST_AT.load(Ordering::Relaxed) % DISTS.len()]
+}
+
+/// Your position and heading (degrees; the yaw an item facing the way you face has).
+fn my_frame(g: &Game) -> Option<([f32; 3], f32)> {
+    let me = player_ped(g).ok()?;
+    let (p, m) = (world_position(me)?, read::<[[f32; 4]; 3]>(me + 0x40)?);
+    Some((p, heading_of([m[1][0], m[1][1]])))
+}
+
+/// Heading of a forward vector: forward = (-sin h, cos h), as place_model turns models.
+fn heading_of(fwd: [f32; 2]) -> f32 {
+    (-fwd[0]).atan2(fwd[1]).to_degrees()
+}
+
+/// (x right, y ahead) of someone at `origin` facing `heading` -> world x, y.
+fn local_to_world(origin: [f32; 3], heading: f32, x: f32, y: f32) -> [f32; 2] {
+    let (s, c) = heading.to_radians().sin_cos();
+    // right = (cos, sin), forward = (-sin, cos)
+    [origin[0] + c * x - s * y, origin[1] + s * x + c * y]
+}
+
+/// World x, y -> (x right, y ahead) of someone at `origin` facing `heading`.
+fn world_to_local(origin: [f32; 3], heading: f32, p: [f32; 2]) -> [f32; 2] {
+    let (s, c) = heading.to_radians().sin_cos();
+    let d = [p[0] - origin[0], p[1] - origin[1]];
+    [c * d[0] + s * d[1], -s * d[0] + c * d[1]]
+}
+
+/// Origin height of `kind` / `hash` standing on ground at `gz` (people stand, models sit on their bottom).
+fn standing_z(g: &Game, kind: Kind, hash: u64, gz: f32) -> f32 {
+    match kind {
+        Kind::Ped => gz + 1.0,
+        _ => {
+            let bottom = crate::spawn::model_by_hash(g, hash).and_then(|m| crate::spawn::model_info(g, m)).and_then(|mi| read::<f32>(mi + 0x38)).unwrap_or(0.0);
+            gz - bottom
+        }
+    }
+}
+
+/// A preset placement (relative to you) -> world: X right, Y ahead, Z above the ground (or on it
+/// with `<WorldsmithGround>`), Yaw from your heading. Attachment offsets stay as they are.
+fn preset_to_world(g: &Game, p: &mut director_xml::Placement, me: [f32; 3], heading: f32) {
+    let [x, y] = local_to_world(me, heading, p.pos[0], p.pos[1]);
+    let gz = crate::spawn::ground_z(g, x, y, me[2] + 5.0);
+    let z = match (gz, p.ground) {
+        (Some(gz), true) => standing_z(g, p.kind, p.model.unwrap_or(0), gz),
+        (Some(gz), false) => gz + p.pos[2],
+        (None, true) => me[2] - 1.0,
+        (None, false) => me[2] - 1.0 + p.pos[2],
+    };
+    p.pos = [x, y, z];
+    p.rot[2] = wrap_deg(p.rot[2] + heading);
+}
+
+/// Places a catalog prop `dist()` metres in front of you, on the ground, facing you.
+fn place_prop(g: &Game, p: &CatProp) -> String {
+    if full() {
+        return format!("the scene holds {MAX_ITEMS} items already");
+    }
+    let Some((at, yaw)) = ahead(g, dist()) else { return "no player".into() };
+    match place_model(g, Kind::Prop, &p.name, p.hash, at, yaw, true) {
+        Ok(it) => add(it),
+        Err(e) => e,
+    }
+}
+
+fn place_picked(g: &Game) -> String {
+    match cat_pick() {
+        Some((_, _, Some(p))) => place_prop(g, &p),
+        _ => "no director-catalog.tsv (the catalog data file is missing)".into(),
+    }
+}
+
+/// Moves the selected free item `dist()` metres in front of you, onto the ground, facing you.
+fn bring(g: &Game) -> String {
+    let it = match selected() {
+        Ok(i) => i,
+        Err(e) => return e,
+    };
+    if it.att.is_some() {
+        return "attached: detach first".into();
+    }
+    let Some((at, yaw)) = ahead(g, dist()) else { return "no player".into() };
+    remember("bring", &[it.ent]);
+    let rot = [it.rot[0], it.rot[1], yaw];
+    if !crate::spawn::teleport(g, it.ent, at) || !set_rot(g, &it, rot) {
+        return "move failed".into();
+    }
+    update(it.ent, |i| i.rot = rot);
+    let it = Item { rot, ..it };
+    match ground_item(g, &it) {
+        Ok(_) => {
+            let s = STATE.lock().unwrap();
+            describe(&s.items, s.sel)
+        }
+        Err(e) => e,
+    }
+}
+
+fn preset_dir() -> Option<std::path::PathBuf> {
+    crate::log::beside("x").and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+}
+
+/// Starter presets, then director-preset-*.xml beside the log (saved ones), without repeats.
+fn scan_presets() -> Vec<String> {
+    let mut v: Vec<String> = STARTER_PRESETS.iter().map(|s| s.to_string()).collect();
+    if let Some(Ok(rd)) = preset_dir().map(std::fs::read_dir) {
+        let mut mine: Vec<String> = rd
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.strip_prefix("director-preset-")?.strip_suffix(".xml").map(str::to_string))
+            .filter(|n| !v.contains(n))
+            .collect();
+        mine.sort();
+        v.extend(mine);
+    }
+    *PRESETS.lock().unwrap() = v.clone();
+    v
+}
+
+fn presets() -> Vec<String> {
+    let v = PRESETS.lock().unwrap().clone();
+    if v.is_empty() { scan_presets() } else { v }
+}
+
+fn preset_pick() -> String {
+    let v = presets();
+    v[PRESET_AT.load(Ordering::Relaxed) % v.len()].clone()
+}
+
+/// director-preset-<name>.xml (name cleaned as for scenes).
+fn preset_file(name: &str) -> Option<std::path::PathBuf> {
+    file(name).and_then(|p| Some(p.with_file_name(format!("director-preset-{}.xml", p.file_stem()?.to_str()?.strip_prefix("director-")?))))
+}
+
+/// The scene as a preset: every placed item relative to you (X right, Y ahead, Z above the ground
+/// below it, Yaw from your heading), with outfit and action; attachments as in the XML export.
+fn save_preset(g: &Game, name: &str) -> String {
+    let Some(path) = preset_file(name) else { return "bad name".into() };
+    let Some((me, heading)) = my_frame(g) else { return "no player".into() };
+    let mut ps = placements(g);
+    if ps.is_empty() {
+        return "nothing placed".into();
+    }
+    for p in &mut ps {
+        let gz = crate::spawn::ground_z(g, p.pos[0], p.pos[1], p.pos[2] + 2.0).unwrap_or(me[2] - 1.0);
+        let [x, y] = world_to_local(me, heading, [p.pos[0], p.pos[1]]);
+        p.pos = [x, y, p.pos[2] - gz];
+        p.rot[2] = wrap_deg(p.rot[2] - heading);
+    }
+    match std::fs::write(&path, director_xml::write_doc(&ps, true)) {
+        Ok(()) => {
+            scan_presets();
+            format!("saved preset {} ({} items) to {}", path.file_stem().and_then(|s| s.to_str()).unwrap_or(name), ps.len(), path.display())
+        }
+        Err(e) => format!("could not save: {e}"),
+    }
+}
+
+/// Places a preset around you (adds to the scene; Clear first for a fresh one). A file beside the
+/// log wins over the shipped starter of the same name.
+fn load_preset(g: &Game, name: &str) -> String {
+    let Some(path) = preset_file(name) else { return "bad name".into() };
+    let file_name = path.file_name().and_then(|f| f.to_str()).unwrap_or_default().to_string();
+    let text = match std::fs::metadata(&path) {
+        Ok(m) if m.len() > director_xml::MAX_BYTES => return format!("{}: larger than {} MB", path.display(), director_xml::MAX_BYTES >> 20),
+        Ok(_) => std::fs::read(&path).ok().map(|b| director_xml::decode(&b)),
+        Err(_) => crate::props::data_text(&file_name),
+    };
+    let Some(text) = text else { return format!("no {file_name}") };
+    import_text(g, &text, &file_name, "preset: placed")
 }
 
 // ---------------------------------------------------------------- move mode (keys / pad)
@@ -1934,7 +2219,36 @@ pub fn label(i: usize) -> String {
             let (n, m) = s.items.iter().filter(|i| i.kind == k).fold((0, 0), |(n, m), i| (n + 1, m + usize::from(i.marked)));
             format!("{}: {} ({m}/{n} {})", tr("Mark every item of type"), kind_label(k), tr("marked"))
         }
+        CAT_GROUP => match cat_pick() {
+            Some((c, n, _)) => format!("{}: {} ({n})", tr("Prop category"), tr_cat(&c)),
+            None => format!("{}: -", tr("Prop category")),
+        },
+        CAT_PROP => match cat_pick() {
+            Some((_, n, Some(p))) => format!("{} ({}/{n}): {}", tr("Place prop"), CAT_AT.lock().unwrap().1 % n.max(1) + 1, p.label),
+            _ => format!("{}: -", tr("Place prop")),
+        },
+        PLACE_DIST => format!("{}: {} m", tr("Place distance in front of you"), dist()),
+        BRING => tr("Bring selected in front of you (on the ground)").into(),
+        TURN => format!("{}: {}\u{b0}", tr("Turn selected by"), TURNS[TURN_AT.load(Ordering::Relaxed) % TURNS.len()]),
+        PRESET => format!("{}: {}", tr("Place scene preset"), preset_pick()),
+        PRESET_SAVE => tr("Save the scene as a preset (director-preset-mine.xml)").into(),
         _ => String::new(),
+    }
+}
+
+/// Catalog category names (the data file's) through tr when known.
+fn tr_cat(c: &str) -> &str {
+    match c {
+        "Beach" => tr("Beach"),
+        "Party" => tr("Party"),
+        "Gym" => tr("Gym"),
+        "Furniture" => tr("Furniture"),
+        "Vehicles and garage" => tr("Vehicles and garage"),
+        "Signs and barriers" => tr("Signs and barriers"),
+        "Food and drink" => tr("Food and drink"),
+        "Boxes and clutter" => tr("Boxes and clutter"),
+        "Sport and games" => tr("Sport and games"),
+        _ => c,
     }
 }
 
@@ -1977,6 +2291,13 @@ pub fn help(i: usize) -> &'static str {
         SELECT_TYPE => tr("Left / Right: people, props or vehicles; Enter selects the next placed item of that type"),
         MARK_TYPE => tr("Left / Right: people, props or vehicles; Enter marks every placed item of that type, or unmarks them when all are marked"),
         UNDO => tr("Puts back the items of the last move, turn, snap to ground, arrange or face (32 steps; one held move mode key is one step)"),
+        CAT_GROUP => tr("Left / Right: which group of props (beach, party, gym, furniture, ...)"),
+        CAT_PROP => tr("Left / Right: which prop; Enter places it in front of you on the ground, facing you"),
+        PLACE_DIST => tr("Left / Right: how far in front of you props are placed and items are brought"),
+        BRING => tr("Moves the selected item to the place distance in front of you, onto the ground, facing you"),
+        TURN => tr("Left / Right: step size; Enter turns the selected item by it (undo puts it back)"),
+        PRESET => tr("Left / Right: which preset; Enter places it around you, added to the scene (Clear first for a fresh one)"),
+        PRESET_SAVE => tr("Saves every placed item relative to you, with outfits and actions; devcmd dir preset save <name> for other names"),
         _ => "Director: build and frame a scene",
     }
 }
@@ -1999,6 +2320,20 @@ pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         ARRANGE => Some((Some(SHAPE_AT.load(Ordering::Relaxed) % SHAPES.len()), SHAPES.len())),
         FACE => Some((Some(FACE_AT.load(Ordering::Relaxed) % FACE_TARGETS.len()), FACE_TARGETS.len())),
         SELECT_TYPE | MARK_TYPE => Some((Some(KIND_AT.load(Ordering::Relaxed) % KINDS.len()), KINDS.len())),
+        CAT_GROUP => {
+            let n = categories(&cat_list()).len().max(1);
+            Some((Some(CAT_AT.lock().unwrap().0 % n), n))
+        }
+        CAT_PROP => {
+            let n = cat_pick().map_or(1, |c| c.1.max(1));
+            Some((Some(CAT_AT.lock().unwrap().1 % n), n))
+        }
+        PLACE_DIST => Some((Some(DIST_AT.load(Ordering::Relaxed) % DISTS.len()), DISTS.len())),
+        TURN => Some((Some(TURN_AT.load(Ordering::Relaxed) % TURNS.len()), TURNS.len())),
+        PRESET => {
+            let n = presets().len();
+            Some((Some(PRESET_AT.load(Ordering::Relaxed) % n), n))
+        }
         _ => None,
     }
 }
@@ -2019,6 +2354,22 @@ pub fn slide(i: usize, fwd: bool) -> Option<String> {
         ARRANGE => SHAPE_AT.store(bump(SHAPE_AT.load(Ordering::Relaxed), SHAPES.len()), Ordering::Relaxed),
         FACE => FACE_AT.store(bump(FACE_AT.load(Ordering::Relaxed), FACE_TARGETS.len()), Ordering::Relaxed),
         SELECT_TYPE | MARK_TYPE => KIND_AT.store(bump(KIND_AT.load(Ordering::Relaxed), KINDS.len()), Ordering::Relaxed),
+        CAT_GROUP => {
+            let n = categories(&cat_list()).len();
+            let mut c = CAT_AT.lock().unwrap();
+            *c = (bump(c.0, n), 0);
+        }
+        CAT_PROP => {
+            let n = cat_pick().map_or(1, |c| c.1);
+            let mut c = CAT_AT.lock().unwrap();
+            c.1 = bump(c.1, n);
+        }
+        PLACE_DIST => DIST_AT.store(bump(DIST_AT.load(Ordering::Relaxed), DISTS.len()), Ordering::Relaxed),
+        TURN => TURN_AT.store(bump(TURN_AT.load(Ordering::Relaxed), TURNS.len()), Ordering::Relaxed),
+        PRESET => {
+            let n = scan_presets().len();
+            PRESET_AT.store(bump(PRESET_AT.load(Ordering::Relaxed), n), Ordering::Relaxed);
+        }
         SELECT => {
             drop(p);
             return Some(select_by(d));
@@ -2085,6 +2436,12 @@ pub fn activate(g: &Game, i: usize) -> String {
         UNDO => undo(g),
         SELECT_TYPE => select_kind(kind_pick(), 1),
         MARK_TYPE => mark_kind(kind_pick(), None),
+        CAT_GROUP | CAT_PROP => place_picked(g),
+        PLACE_DIST => slide(PLACE_DIST, true).unwrap_or_default(),
+        BRING => bring(g),
+        TURN => rotate(g, 2, TURNS[TURN_AT.load(Ordering::Relaxed) % TURNS.len()]),
+        PRESET => load_preset(g, &preset_pick()),
+        PRESET_SAVE => save_preset(g, "mine"),
         _ => String::new(),
     }
 }
@@ -2227,13 +2584,45 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
             let size = rest.iter().find_map(|s| num(s));
             arrange(g, shape, size, ground)
         }
+        ["cat"] => {
+            let list = cat_list();
+            let v: Vec<String> = categories(&list).iter().enumerate().map(|(k, c)| format!("{} {c} ({})", k + 1, in_category(&list, c).len())).collect();
+            if v.is_empty() { "no director-catalog.tsv".into() } else { v.join(" | ") }
+        }
+        ["cat", c @ ..] => {
+            let list = cat_list();
+            let cats = categories(&list);
+            let want = c.join(" ");
+            let cat = want.parse::<usize>().ok().and_then(|n| cats.get(n.wrapping_sub(1))).or_else(|| cats.iter().find(|x| x.eq_ignore_ascii_case(&want)));
+            match cat {
+                Some(cat) => in_category(&list, cat).iter().map(|p| format!("{} = {}", p.label, p.name)).collect::<Vec<_>>().join(" | "),
+                None => format!("no category {want}"),
+            }
+        }
+        ["place", name] => match cat_find(name).or_else(|| lookup(Kind::Prop, name).map(|(n, h)| CatProp { cat: String::new(), hash: h, label: n.clone(), name: n })) {
+            Some(p) => place_prop(g, &p),
+            None => format!("no prop {name}"),
+        },
+        ["dist", m] => match num(m) {
+            Some(m) => {
+                let k = DISTS.iter().enumerate().min_by(|a, b| (a.1 - m).abs().total_cmp(&(b.1 - m).abs())).map_or(1, |x| x.0);
+                DIST_AT.store(k, Ordering::Relaxed);
+                label(PLACE_DIST)
+            }
+            None => "dir dist <metres>".into(),
+        },
+        ["bring"] => bring(g),
+        ["turn", d] => num(d).map_or("bad degrees".into(), |d| rotate(g, 2, d)),
+        ["preset"] | ["preset", "list"] => scan_presets().join(" | "),
+        ["preset", "save", n] => save_preset(g, n),
+        ["preset", "load", n] | ["preset", n] => load_preset(g, n),
         ["face", t] => face(g, t, false),
         ["group", "face", t] => face(g, t, true),
         ["group", o @ ("on" | "off")] => {
             GROUP_MOVE.store(*o == "on", Ordering::Relaxed);
             label(GROUP)
         }
-        _ => "dir: spawn ped|prop|veh, list, select, move, to, rot, step, ground, freeze, collision, delete, act, scene, pose, stop, cam, moving, save, load, export, import, clear, attach, detach, offset, mark, group, undo, dup, arrange, face".into(),
+        _ => "dir: spawn ped|prop|veh, list, select, move, to, rot, step, ground, freeze, collision, delete, act, scene, pose, stop, cam, moving, save, load, export, import, clear, attach, detach, offset, mark, group, undo, dup, arrange, face, cat, place, dist, bring, turn, preset".into(),
     }
 }
 
@@ -2276,6 +2665,65 @@ mod tests {
 
     fn close(a: [f32; 3], b: [f32; 3]) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3)
+    }
+
+    #[test]
+    fn catalog_parses_and_groups() {
+        let text = "# header
+Beach	00000000000000aa	p_chair	deck chair	3
+Gym	0xbb	p_bench	
+Beach	zz	bad	x
+Beach	00000000000000cc	p_cool	cooler
+	ff	nocat
+";
+        let v = parse_catalog(text);
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[0], CatProp { cat: "Beach".into(), hash: 0xaa, name: "p_chair".into(), label: "deck chair".into() });
+        assert_eq!(v[1].label, "p_bench", "no label: the name");
+        assert_eq!(categories(&v), vec!["Beach".to_string(), "Gym".to_string()]);
+        assert_eq!(in_category(&v, "Beach").iter().map(|p| p.hash).collect::<Vec<_>>(), vec![0xaa, 0xcc]);
+    }
+
+    #[test]
+    fn preset_frame_round_trip() {
+        // facing north (heading 0): right is +x, ahead is +y
+        assert_eq!(heading_of([0.0, 1.0]), 0.0);
+        let o = [10.0, 20.0, 5.0];
+        let w = local_to_world(o, 0.0, 2.0, 3.0);
+        assert!((w[0] - 12.0).abs() < 1e-4 && (w[1] - 23.0).abs() < 1e-4);
+        // heading 90: forward = (-1, 0), so 3 m ahead is -x and right is +y
+        assert!((heading_of([-1.0, 0.0]) - 90.0).abs() < 1e-3);
+        let w = local_to_world(o, 90.0, 2.0, 3.0);
+        assert!((w[0] - 7.0).abs() < 1e-4 && (w[1] - 22.0).abs() < 1e-4, "{w:?}");
+        for h in [-170.0, -45.0, 0.0, 33.0, 135.0] {
+            let w = local_to_world(o, h, -1.5, 4.25);
+            let l = world_to_local(o, h, w);
+            assert!((l[0] + 1.5).abs() < 1e-3 && (l[1] - 4.25).abs() < 1e-3, "{h}: {l:?}");
+        }
+    }
+
+    #[test]
+    fn preset_xml_keeps_extensions() {
+        let ps = vec![director_xml::Placement {
+            kind: Kind::Ped,
+            model: Some(0x1234),
+            hash_name: "someone".into(),
+            handle: "1".into(),
+            pos: [1.0, 2.0, 1.0],
+            rot: [0.0, 0.0, 90.0],
+            frozen: false,
+            attach: None,
+            variant: 2,
+            task: "act:dance".into(),
+            ground: true,
+        }];
+        let im = director_xml::read_placements(&director_xml::write_doc(&ps, true)).unwrap();
+        assert!(im.preset);
+        assert_eq!(im.placements, ps);
+        assert!(!director_xml::read_placements(&director_xml::write_placements(&ps)).unwrap().preset);
+        let mut resolve = |_: Kind, n: &str, h: Option<u64>| Some((n.to_string(), h.unwrap_or(0)));
+        let (recs, _, skipped) = import_recs(&im, &mut resolve);
+        assert_eq!((recs[0].variant, recs[0].task.as_str(), skipped), (2, "act:dance", 0));
     }
 
     #[test]
