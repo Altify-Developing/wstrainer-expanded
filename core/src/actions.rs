@@ -280,6 +280,12 @@ const LIST: &[(&str, &str, usize, Kind)] = &[
     ("scene_crawl3", "Scene: crawling ped", 5, Scene(50)),
     ("scene_bedped", "Scene: lying in bed", 5, Scene(51)),
     ("scene_bedroom", "Scene: bedroom (two)", 5, Scene(52)),
+    ("scene_kiss", "Scene: breakfast kiss", 8, Scene(53)),
+    ("scene_standhug", "Scene: standing hug", 8, Scene(54)),
+    ("scene_liedown", "Scene: lying down together", 5, Scene(55)),
+    ("scene_wallbeer", "Scene: wall lean with a beer", 0, Scene(56)),
+    ("scene_roadcrawl", "Scene: crawling on the road", 5, Scene(57)),
+    ("scene_misstcrawl", "Scene: crawling (strand)", 5, Scene(58)),
 ];
 
 /// Menu item ids: STOP and TARGET, then one per action.
