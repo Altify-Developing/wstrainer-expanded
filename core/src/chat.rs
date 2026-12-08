@@ -49,9 +49,9 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 80] = [
+const COMMANDS: [&str; 81] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
-    "size", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
+    "size", "face", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
     // dev verbs (bodyscale::run_line, director, moves, ...)
     "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace",
 ];
@@ -61,7 +61,7 @@ const HELP: [&str; 9] = [
     "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /dv, /fix, /clean, /flip",
     "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
-    "/size <part> <k>, /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
+    "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
     "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
     "/flip auto, /loadout save|load <n>, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
     "/sky, /skyv (300 m up; in vehicle), /tpv [x y z] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /map (Altify M.A.P)",
@@ -450,6 +450,9 @@ fn spawn_ped(g: &Game, query: &str) -> String {
 
 fn body_size(g: &Game, args: &[&str]) -> String {
     let [part, k] = args else { return format!("usage: /size <part> <k>; parts: {}", crate::bodyscale::PARTS.join(", ")) };
+    if part.starts_with("face_") {
+        return crate::bodyscale::run_line(g, &format!("size {part} {k}"));
+    }
     let p = part.parse::<usize>().ok().filter(|&p| p < crate::bodyscale::PARTS.len()).or_else(|| best_match(&crate::bodyscale::PARTS, part));
     match p {
         Some(p) => crate::bodyscale::run_line(g, &format!("size {p} {k}")),
@@ -579,6 +582,7 @@ fn run(g: &Game, line: &str) -> String {
         },
         ("time", []) => "usage: /time <0-23>".into(),
         ("size", _) => body_size(g, &args),
+        ("face", _) => crate::bodyscale::run_line(g, &format!("face {rest}")),
         ("height", _) => crate::height::devcmd(g, &args),
         ("undress", _) if crate::outfit::active() => "already undressed (/dress)".into(),
         ("undress", _) => crate::outfit::toggle(g),

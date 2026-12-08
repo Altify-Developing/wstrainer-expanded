@@ -263,7 +263,7 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 51] = [
+const SECTIONS: [(&str, &str, &[usize]); 52] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, crate::trainerx::FORCE_FIELD, crate::trainerx::KILL_ME, crate::trainerfx::RAGDOLL, SUB + 46, SUB + 47]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, crate::trainerx::LOADOUT_SLOT, crate::trainerx::LOADOUT_SAVE, crate::trainerx::LOADOUT_LOAD, crate::trainerx::AIRSTRIKE, SUB + ATTACHMENTS]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD]),
@@ -323,7 +323,20 @@ const SECTIONS: [(&str, &str, &[usize]); 51] = [
     ("Attachments", "Scopes, suppressors, grips, extended mags, flashlights: the mods the weapon in your hand can take, on or off (experimental)", &crate::weaponmods::ATTACH_IDS),
     // dances.rs: section 50, listed in Actions
     ("Twerk styles", "Every twerk variant the game has: standing, booth, railing, stage, pole; base, idles, step in / out (/e twerk:<n>)", &crate::dances::IDS),
+    // bodyscale.rs face parts: section 51, listed in Body sizes
+    ("Face", "Lips, cheekbones, jaw, chin, nose, eyes and brows for you and your partner, saved per character", &FACE_ROWS),
 ];
+
+/// Body sizes > Face (bodyscale.rs): FACE_BASE.. for you, then the partner, then reset.
+const FACE_ROWS: [usize; crate::bodyscale::FACE_END - crate::bodyscale::FACE_BASE] = {
+    let mut a = [0; crate::bodyscale::FACE_END - crate::bodyscale::FACE_BASE];
+    let mut i = 0;
+    while i < a.len() {
+        a[i] = crate::bodyscale::FACE_BASE + i;
+        i += 1;
+    }
+    a
+};
 
 /// Weapons > Attachments (weaponmods.rs): its rows follow the weapon in hand.
 const ATTACHMENTS: usize = 49;
@@ -379,8 +392,8 @@ const BODY_SIZES: [usize; crate::bodyscale::RESET - crate::bodyscale::ACTIONS + 
 };
 
 // height.rs rows after the body-size rows
-const BODY_SIZES_H: [usize; BODY_SIZES.len() + 2] = {
-    let mut a = [0; BODY_SIZES.len() + 2];
+const BODY_SIZES_H: [usize; BODY_SIZES.len() + 3] = {
+    let mut a = [0; BODY_SIZES.len() + 3];
     let mut i = 0;
     while i < BODY_SIZES.len() {
         a[i] = BODY_SIZES[i];
@@ -388,6 +401,7 @@ const BODY_SIZES_H: [usize; BODY_SIZES.len() + 2] = {
     }
     a[i] = crate::height::BODY_IDS[0];
     a[i + 1] = crate::height::BODY_IDS[1];
+    a[i + 2] = SUB + 51;
     a
 };
 
@@ -405,7 +419,7 @@ fn chain(k: usize) -> Vec<usize> {
 
 fn item_row(i: usize) -> Row {
     // Only SUB..SUB + SECTIONS.len() are sections; the module ids above (actions 2000, moves 2700,
-    // height 2900, robbery 3200, events 3400, combat 3600, extras 4000..4400 incl. playerx 4240, vehx 4260, guardx 4280, phone 4290) are actions.
+    // height 2900, robbery 3200, combat 3600, extras 4000..4400 incl. playerx 4240, vehx 4260, guardx 4280, phone 4290, dances 5000, events 6000) are actions.
     if (SUB..SUB + SECTIONS.len()).contains(&i) { Row::Section(i - SUB) } else { Row::Action(i) }
 }
 
@@ -750,6 +764,8 @@ fn row_label(m: &Menu, r: &Row) -> String {
             t @ crate::events::BASE..crate::events::END => crate::events::label(t),
             t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::label(t),
             crate::bodyscale::RESET => tr("Reset body sizes").into(),
+            t @ crate::bodyscale::FACE_BASE..crate::bodyscale::FACE_RESET => crate::bodyscale::face_label(t),
+            crate::bodyscale::FACE_RESET => tr("Reset face").into(),
             t if t == crate::bodyscale::CLIP[2] => "Restore all worn pieces".into(),
             t if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_label(t),
             t if crate::bodyscale::SKIN.contains(&t) => crate::bodyscale::skin_label(t),
@@ -907,6 +923,8 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         t @ crate::events::BASE..crate::events::END => crate::events::activate(g, t),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, true),
         crate::bodyscale::RESET => crate::bodyscale::reset(g),
+        t @ crate::bodyscale::FACE_BASE..crate::bodyscale::FACE_RESET => crate::bodyscale::face_step(g, t, true),
+        crate::bodyscale::FACE_RESET => crate::bodyscale::face_reset(g),
         t if t == crate::bodyscale::CLIP[2] => crate::outfit::restore_all(g),
         t if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_step(t, true),
         t if crate::bodyscale::SKIN.contains(&t) => crate::bodyscale::skin_run(g, t),
@@ -1237,6 +1255,7 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         143 => at(toggles::VIGNETTE.load(Ordering::Relaxed) as usize, toggles::VIGNETTES.len()),
         t @ crate::director::BASE..crate::director::END => crate::director::slider(t),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => Some(crate::bodyscale::slider(t)),
+        t @ crate::bodyscale::FACE_BASE..crate::bodyscale::FACE_RESET => Some(crate::bodyscale::face_slider(t)),
         t @ crate::moves::BASE..crate::moves::END => crate::moves::slider(t),
         t @ crate::height::BASE..crate::height::END => crate::height::slider(t),
         t @ crate::combat::BASE..crate::combat::END => crate::combat::slider(t),
@@ -1271,6 +1290,7 @@ fn slide_back(g: &Game, i: usize) -> String {
         143 => toggles::step_vignette(false),
         t @ crate::director::BASE..crate::director::END => crate::director::slide(t, false).unwrap_or_default(),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, false),
+        t @ crate::bodyscale::FACE_BASE..crate::bodyscale::FACE_RESET => crate::bodyscale::face_step(g, t, false),
         t @ (crate::moves::SPEED_ID | crate::moves::INTENSITY_ID) => crate::moves::step(g, t, false),
         t @ crate::height::BASE..crate::height::END => crate::height::step(g, t, false),
         t @ crate::combat::BASE..crate::combat::END => crate::combat::step(t, false),
@@ -1883,6 +1903,8 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             t @ crate::events::BASE..crate::events::END => crate::events::help(t),
             crate::bodyscale::ACTIONS..crate::bodyscale::RESET => "Left / Right: size of this part, saved for this character",
             crate::bodyscale::RESET => "Sets every part back to the game's size",
+            crate::bodyscale::FACE_BASE..crate::bodyscale::FACE_RESET => "Left / Right: size of this face feature, saved for this character",
+            crate::bodyscale::FACE_RESET => "Sets every face feature back to the game's",
             t if t == crate::bodyscale::CLIP[2] => "Puts back every piece you wore before the hide test",
             t if crate::bodyscale::CLIP.contains(&t) => "Left / Right: shrinks one bone pair to 0.5 to find what clips (temporary)",
             t if crate::bodyscale::SKIN.contains(&t) => crate::bodyscale::skin_help(t),
@@ -3194,13 +3216,13 @@ mod tests {
         v.extend(crate::scene::tr_labels());
         v.extend(crate::handling::names());
         v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "D-pad down"]));
-        v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS).chain(&crate::bodyscale::PARTS).chain(&crate::bodyscale::WHO));
+        v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS).chain(&crate::bodyscale::PARTS).chain(&crate::bodyscale::FACE).chain(&crate::bodyscale::WHO));
         v.extend(["game"].into_iter().chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
         v.extend(PEOPLE_GROUPS.iter().map(|g| g.1).chain(["Unnamed"]));
         v.extend(toggles::WEATHERS.iter().map(|w| w.0).chain(toggles::VIGNETTES.iter().map(|w| w.0)).chain(toggles::FLY.iter().map(|w| w.0)).chain(esp::MODES.iter().map(|m| m.0)));
         {
             let m = MENU.lock().unwrap();
-            let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).chain(crate::bodyscale::ACTIONS..=crate::bodyscale::RESET).map(Row::Action));
+            let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).chain(crate::bodyscale::ACTIONS..=crate::bodyscale::RESET).chain(crate::bodyscale::FACE_BASE..=crate::bodyscale::FACE_RESET).map(Row::Action));
             for r in rows.chain([Row::Search, Row::Slot(0), Row::Saved(0), Row::Pick(0, 0), Row::Pick(0, 1)]) {
                 v.push(help_en(&m, &r));
             }

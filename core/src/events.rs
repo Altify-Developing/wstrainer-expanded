@@ -61,7 +61,9 @@ const fn joaat(s: &str) -> u32 {
 }
 
 /// (friendly name, program). Robberies live in robbery.rs (Story > Robberies) and are left out.
-pub const EVENTS: [(&str, &str); 60] = [
+/// Programs 0x60 on are from EVENTS-ALL.md: interactive events (ie_ dialogue), ambient characters, discoverables.
+/// Unnamed programs are given as "0x<hash>" (no name cracked).
+pub const EVENTS: [(&str, &str); 218] = [
     ("Street race challenger (green car, freeway)", "freewaychallenge"),
     ("Street racer meet", "streetracermeet"),
     ("Freeway chase", "freewaychase"),
@@ -122,10 +124,168 @@ pub const EVENTS: [(&str, &str); 60] = [
     ("Bulletproof demonstration", "bulletproofdemonstration"),
     ("UFO seeker", "ufoseeker"),
     ("Haunted freeway", "hauntedfreeway"),
+    ("ATV speeders stunt", "atvspeedersstunt4x4"),
+    ("Bangs on your window", "bangsonwindow"),
+    ("Bank robbery getaway", "bankrobberygetaway"),
+    ("Bank robbery getaway (amateur crew)", "bankrobberygetawayamateurcrew"),
+    ("Beach influencer", "beachinfluencer"),
+    ("Lifeguard livestreaming", "beachlifeguardlivestreaming"),
+    ("Lifeguard private rave", "beachlifeguardprivaterave"),
+    ("Lifeguard asleep on the job", "beachlifeguardsleepingonjob"),
+    ("Bikini robber (golf cart)", "bikinirobbergolfcart"),
+    ("Gang blocking the road", "blockingvehiclegang"),
+    ("Broken-down racer", "brokendowncarracer"),
+    ("Carjacking (advanced)", "carjackingadvancedai"),
+    ("Car thief fails", "carthieffail"),
+    ("Car thief in your trunk", "carthiefplayervehicletrunk"),
+    ("Cashier cooperates", "cashiercooperates"),
+    ("Store robbery (aggressive)", "conveniencestorerobbery_aggressive"),
+    ("Store robbery (banana)", "conveniencestorerobbery_banana"),
+    ("Store robbery (strung out)", "conveniencestorerobbery_strungout"),
+    ("Store robber fleeing", "conveniencestorerobberyfleeingrobber"),
+    ("Couch loader", "couchloader"),
+    ("Criminal fail", "criminalfail"),
+    ("Seaplane import", "criminalseaplaneimport"),
+    ("Crypto nut", "cryptonut"),
+    ("Crypto nut (authored)", "cryptonutauthored"),
+    ("Dirty cop shakedown (cash)", "dirtycopshakedownfoundcash"),
+    ("Dirty cop shakedown (drugs)", "dirtycopshakedownfounddrugs"),
+    ("Drunk thief beer grab", "drunkthiefbeergrab"),
+    ("DUI test (drag queen)", "duisobrietytestdragqueen"),
+    ("DUI test (rich girl)", "duisobrietytestrichgirl"),
+    ("DUI tractor", "duitractor"),
+    ("Emergency landing crash site", "emergencylandingcrashsite"),
+    ("Emergency landing crash site (Kolt)", "emergencylandingkoltcrashsite"),
+    ("Emergency vehicle drug lab", "emergencyvehicledruglab"),
+    ("Melee expert", "emergentmeleeexpert"),
+    ("Melee expert sparring", "emergentmeleeexpertsparring"),
+    ("Mobility scooter race", "emergentmobilityscooterrace"),
+    ("Slap-off", "emergentslapoff"),
+    ("Escape time", "escapetime"),
+    ("Farmhouse emergency", "farmhouseemergency"),
+    ("Farmhouse emergency (return)", "farmhouseemergencyreturn"),
+    ("Window toss", "finalchapterwindowtoss"),
+    ("Gas fill-up", "gasfillup"),
+    ("Gun nut", "gunnut"),
+    ("Haunted freeway (back seat)", "hauntedfreewaybackseathaunting"),
+    ("Haunted freeway (car fire)", "hauntedfreewaycarfire"),
+    ("Haunted freeway (trunk)", "hauntedfreewaytrunkhaunting"),
+    ("Haunted warehouse", "hauntedwarehouse"),
+    ("Haunted warehouse (return)", "hauntedwarehousereturn"),
+    ("High cashier", "highcashier"),
+    ("High-tech fishing", "hightechfishing"),
+    ("Hop-out ambush", "hopoutambush"),
+    ("Hop-out attack (Kingfishers)", "hopoutattack_kingfishers"),
+    ("Hop-out attack (San4San)", "hopoutattack_san4san"),
+    ("Hotel rager", "hotelrager"),
+    ("Car crash, trapped in fire", "iecarcrashtrappedinfire"),
+    ("Kingfishers stilt house", "kingfishersstilthouse"),
+    ("Lifeguard tower", "lifeguardtower"),
+    ("M7 torture warehouse", "m7torturewarehouse"),
+    ("Mistaken valet", "mistakenvalet"),
+    ("Mistaken valet (return)", "mistakenvaletreturnvisit"),
+    ("Drunk thief mugs you", "muggingplayerdrunkthief"),
+    ("Murder island", "murderisland"),
+    ("Murder island (tranquilizer)", "murderislandtranq"),
+    ("Non-interactive scenes (authored)", "nieauthored"),
+    ("Night-time unloading", "nighttimeunloading"),
+    ("No drunk passengers", "nodrunkpassengers"),
+    ("Overpass idiots", "overpassidiots"),
+    ("Panther chase workout", "pantherchaseworkout"),
+    ("Passed out hungover", "passedouthungover"),
+    ("Plane smuggling", "planesmuggling"),
+    ("Plane smuggling double-cross", "planesmugglingdoublecross"),
+    ("Police chopper hunt", "policechopperhunt"),
+    ("Prison acquaintance", "prisonacquaintance"),
+    ("Quick question: cigarette trick", "quickquestioncigarettetrick"),
+    ("Quick question: flirt (club)", "quickquestionflirtclub"),
+    ("Quick question: flirt (gym)", "quickquestionflirtgym"),
+    ("Quick question: flirt (Lucia)", "quickquestionflirtlucia"),
+    ("Quick question: gang warning", "quickquestiongangwarning"),
+    ("Quick question: money for advice", "quickquestionmoneyforadvice"),
+    ("Quick question: party girl", "quickquestionpartygirl"),
+    ("Quick question: street interview", "quickquestionstreetinterview"),
+    ("Sahara delivery", "saharadelivery"),
+    ("Sex robots", "sexrobots"),
+    ("Stalked hiker", "stalkedhiker"),
+    ("Stunt influencer", "stuntinfluencer"),
+    ("Swamp skunk road crossing", "swampskunkroadcrossings"),
+    ("SWAT raid (garage)", "swatraidgarage"),
+    ("Target practice (friendly fire)", "targetpracticefriendlyfire"),
+    ("Target practice (rednecks)", "targetpracticerednecks"),
+    ("Tied up in bed", "tiedupinbed"),
+    ("Python in the trunk", "trunkopenpython"),
+    ("UFO abduction (abandoned car)", "ufoabductionabandonedcar"),
+    ("UFO abduction (escape)", "ufoabductionescapeufo"),
+    ("UFO seeker (home)", "ufoseekerhome"),
+    ("Van load robbery (final chapter)", "vanloadrobberyfinalchapter"),
+    ("Van load robbery (mother and daughter)", "vanloadrobberymotherdaughter"),
+    ("Vehicle influencer", "vehicleinfluencer"),
+    ("VR sex session", "vrsexsession"),
+    ("Event 0x1E17F5A3", "0x1E17F5A3"),
+    ("Event 0x28497506", "0x28497506"),
+    ("Event 0x3460D0EC", "0x3460D0EC"),
+    ("Event 0x4558298E", "0x4558298E"),
+    ("Event 0x5A4D41DC", "0x5A4D41DC"),
+    ("Event 0x9433744A", "0x9433744A"),
+    ("Event 0x95A73DEB", "0x95A73DEB"),
+    ("Event 0x97B68A88", "0x97B68A88"),
+    ("Event 0xB90C3361", "0xB90C3361"),
+    ("Event 0xCB3C169B", "0xCB3C169B"),
+    ("Event 0xCEACCD56", "0xCEACCD56"),
+    ("Event 0xCF622C02", "0xCF622C02"),
+    ("Event 0xE236ABC5", "0xE236ABC5"),
+    ("Event 0xF6983B24", "0xF6983B24"),
+    ("Event 0xF826E688", "0xF826E688"),
+    ("Addict trailer", "addicttrailerinteractions"),
+    ("Busybody neighbour: rum", "busybodyneighbourcollectrum"),
+    ("Busybody neighbour: scooter", "busybodyneighbourcollectscooter"),
+    ("Busybody neighbour: shopping", "busybodyneighbourshoppingtask"),
+    ("Gangster holdout (coffee store)", "gangsterholdoutcoffeestore"),
+    ("Gangster holdout rant", "gangsterholdoutrant"),
+    ("Gangster holdout recruited", "gangsterholdoutrecruited"),
+    ("Hammer lady (balcony)", "hammerladybalconyconfront"),
+    ("Hammer lady (threat)", "hammerladyhammerthreat"),
+    ("Hammer lady (car attack)", "hammerladyvehicleattack"),
+    ("Hollow Earther sinkhole", "hollowearthersinkhole"),
+    ("Iguana lady drinking", "iguanaladydrinking"),
+    ("Motel creep", "motelcreepinteractions"),
+    ("Motel creep (animal)", "motelcreepinteractionsanimal"),
+    ("Motel creep (trash)", "motelcreepinteractionstrash"),
+    ("Pianist", "pianist"),
+    ("Spirit medium preacher", "spiritmediumpreacher"),
+    ("Swamp witch preacher", "swampwitchpreacher"),
+    ("Event 0x9C752A65", "0x9C752A65"),
+    ("Abandoned research outpost", "abandonedresearchoutpost"),
+    ("Backyard wrestling fight", "backyardwrestlingringfight"),
+    ("Big house storage unit", "bighousestorageunit"),
+    ("Black cat mystery", "blackcatmystery"),
+    ("Circles of Hell drug trip", "circlesofhelldrugtrip"),
+    ("Circles of Hell house", "circlesofhellhouse"),
+    ("Lobster shack mystery", "drugislandmysterylobstershack"),
+    ("Emerald Springs hut", "emeraldspringshut"),
+    ("Abandoned van", "foundabandonedvan"),
+    ("Hollow Earth convention", "hollowearthconvention"),
+    ("Logging site drug trip", "loggingsitedrugtrip"),
+    ("Merman on the beach", "mermanonthebeach"),
+    ("MK-Ultra drug trip", "mkultradrugtrip"),
+    ("Motel drug drop", "moteldrugsdrop"),
+    ("Motel Salton", "motelsalton"),
+    ("Non-interactive scenes (emergent)", "nieemergent"),
+    ("Old folks home beach lady", "oldfolkshomemysterybeachlady"),
+    ("Prison tunnel", "prisontunnel"),
+    ("Psychic", "psychic"),
+    ("Tower influencer", "towerinfluencer"),
+    ("Voice in the field", "voiceinfield"),
+    ("Voice in the storm drain", "voiceinstormdrain"),
+    ("Weed cannon", "weedcannon"),
+    ("Event 0x3696363D", "0x3696363D"),
+    ("Event 0xC4B4AF16", "0xC4B4AF16"),
+    ("Event 0xE15A8196", "0xE15A8196"),
 ];
 
 /// Where an event needs you, from its script (programs not listed start around you).
-pub const NEEDS: [(&str, &str); 9] = [
+pub const NEEDS: [(&str, &str); 17] = [
     ("freewaychallenge", "freeway"),
     ("freewaychase", "freeway"),
     ("freewayprotests", "freeway"),
@@ -135,13 +295,22 @@ pub const NEEDS: [(&str, &str); 9] = [
     ("stalledwatercraft", "water"),
     ("watercraftdog", "water"),
     ("playervehiclecarjacking", "in your car"),
+    ("carthiefplayervehicletrunk", "in your car"),
+    ("criminalseaplaneimport", "water"),
+    ("hauntedfreewaybackseathaunting", "freeway"),
+    ("hauntedfreewaycarfire", "freeway"),
+    ("hauntedfreewaytrunkhaunting", "freeway"),
+    ("hightechfishing", "water"),
+    ("overpassidiots", "freeway"),
+    ("0xF6983B24", "in your car"),
 ];
 
 pub fn need(i: usize) -> Option<&'static str> {
     NEEDS.iter().find(|n| n.0 == EVENTS[i].1).map(|n| n.1)
 }
 
-pub const BASE: usize = 3400;
+/// Moved from 3400 (room for 200 ids ended at combat) when the list grew past 195 events.
+pub const BASE: usize = 6000;
 pub const STOP: usize = BASE;
 pub const AUTO: usize = BASE + 1;
 pub const PRESS: usize = BASE + 2;
@@ -358,8 +527,13 @@ static STARTED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 /// Our own start threads (off the menu thread), joined on unload.
 static THREADS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
+/// Program hash: joaat of the name, or the hash itself for unnamed programs ("0x1E17F5A3").
+fn program_hash(p: &str) -> u32 {
+    p.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| joaat(p))
+}
+
 fn hash(i: usize) -> u64 {
-    u64::from(joaat(EVENTS[i].1))
+    u64::from(program_hash(EVENTS[i].1))
 }
 
 fn has_request_type() -> bool {
@@ -667,7 +841,7 @@ mod tests {
         for &i in &super::IDS {
             assert!(!super::label(i).is_empty(), "{i}");
         }
-        assert!(super::END <= crate::combat::BASE);
+        assert!(super::BASE >= crate::dances::END && super::END <= crate::resume::ACTION);
     }
 
     #[test]
@@ -675,6 +849,16 @@ mod tests {
         assert_eq!(super::joaat("freewaychallenge"), 0xE275_26D0);
         assert_eq!(super::joaat("streetracermeet"), 0xED91_2B03);
         assert_eq!(super::joaat("fightchallenge"), 0xD8EA_D8ED);
+        assert_eq!(super::program_hash("0x1E17F5A3"), 0x1E17_F5A3);
+        assert_eq!(super::program_hash("yardsale"), 0x6853_100B);
+    }
+
+    #[test]
+    fn programs_are_unique() {
+        let mut h: Vec<u32> = super::EVENTS.iter().map(|e| super::program_hash(e.1)).collect();
+        h.sort_unstable();
+        h.dedup();
+        assert_eq!(h.len(), super::EVENTS.len());
     }
 
     #[test]
