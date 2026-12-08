@@ -85,6 +85,7 @@ mod guardx;
 mod phone;
 mod posetune;
 mod trainerx;
+mod trainerfx;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
