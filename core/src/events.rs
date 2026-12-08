@@ -599,9 +599,8 @@ pub(crate) fn request_and_start(g: &Game, h: u64, stack: u64, tag: &'static str,
             return Some(Err(tr("unloading, not started")));
         }
         let open = gate.and_then(|id| native(id, &[])).map(|r| r[0] as u32);
-        if open == Some(0) {
-            return None;
-        }
+        // Logged only: the gate read 0 on every poll from our thread (1c645ca waited on it and
+        // timed out with the task done, status 5), so START is called at completion regardless.
         let ld = native(HAS_SCRIPT_WITH_NAME_HASH_LOADED, &[h]).map(|r| r[0] & 0xff);
         // f_58 args null, f_8 stack, f_68 flags 0 (see the crash notes in EVENTS.md)
         let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, 0, stack, 0]).map(|r| r[0] as u32 as u64);
