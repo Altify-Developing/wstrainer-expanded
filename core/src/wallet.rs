@@ -118,7 +118,25 @@ pub fn refresh(g: &Game) {
         }
     }
     let bank: i64 = bank_stacks(&all).iter().map(|x| x.1).sum();
+    dump_money(&all);
     *BALANCES.lock().unwrap() = format!("cash ${} / ${}, bank ${bank}", cash[0], cash[1]);
+}
+
+fn dump_money(all: &[crate::garage::Item]) {
+    let hash_of = |p: u64| all.iter().find(|i| i.ptr == p).map_or(0, |i| i.hash);
+    let mut out = format!("{} items
+", all.len());
+    for i in all {
+        let v = read::<i64>(i.ptr + 0x18).unwrap_or(0);
+        if i.hash == CASH || v >= 100_000 {
+            let pp = all.iter().find(|x| x.ptr == i.parent).map_or(0, |x| x.parent);
+            out += &format!("ptr {:#x} hash {:#010x} slot {:#010x} value {} parent {:#x} parent-hash {:#010x} grandparent-hash {:#010x}
+", i.ptr, i.hash, i.slot, v, i.parent, hash_of(i.parent), hash_of(pp));
+        }
+    }
+    if let Some(p) = crate::log::beside("money-dump.txt") {
+        let _ = std::fs::write(p, out);
+    }
 }
 
 pub fn empty_bank(g: &Game) -> String {

@@ -248,7 +248,7 @@ const SECTIONS: [(&str, &str, &[usize]); 25] = [
     ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions", &[9, 53, 74, 5, 6, 7]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip checkpoint, auto-skip on fail, skip cutscenes", &[62, TOGGLE + 28, TOGGLE + 27]),
-    ("Camera & GUI", "First person, free camera, hide HUD, see-through me, no black bars, vignette off or a colour", &[TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43]),
+    ("Camera & GUI", "First person, free camera, hide HUD, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43]),
     ("Menu", "Menu position, language, keys, reset everything, unload worldsmith", &[42, 98, SUB + 24, 80, 91]),
     ("Damage proofs", "Bullets, fire, blasts, staggers, falls", &[TOGGLE + 19, TOGGLE + 20, TOGGLE + 4, TOGGLE + 18, TOGGLE + 2]),
     ("Bullets", "Fire bullets, explosive bullets", &[TOGGLE + 37, TOGGLE + 10]),
@@ -296,7 +296,7 @@ fn var_group(v: &(String, u32, bool)) -> &'static str {
 }
 
 const ROOT: [&str; 100] = [
-    "Props", "Buildings", "Spawn a vehicle", "Bring nearest vehicle", "Remove last spawn", "50 m forward", "20 m up", "Saved positions", "(retired: Go to saved position)", "To map waypoint", "Get in last spawned vehicle", "Remove spawned vehicles", "Dirt colour", "Give cash (fill wallet)", "Paint (next colour)", "Paint finish (next)", "Respawn as next variant", "Respawn with next upgrade", "Unique look (next)", "Randomize looks", "Copy an owned car to a free garage", "Remove an owned car", "Make this vehicle mine", "Clear wanted level and heat", "Wanted level +1", "Never wanted",
+    "Props", "Buildings", "Spawn a vehicle", "Bring nearest vehicle", "Remove last spawn", "50 m forward", "20 m up", "Saved positions", "Mouse & keyboard", "To map waypoint", "Get in last spawned vehicle", "Remove spawned vehicles", "Dirt colour", "Give cash (fill wallet)", "Paint (next colour)", "Paint finish (next)", "Respawn as next variant", "Respawn with next upgrade", "Unique look (next)", "Randomize looks", "Copy an owned car to a free garage", "Remove an owned car", "Make this vehicle mine", "Clear wanted level and heat", "Wanted level +1", "Never wanted",
     "Invincible (god mode)", "Infinite ammo", "Infinite stamina", "Heal", "Fix vehicle", "Time of day",
     "Remove tracker", "Max out upgrades", "Call a vehicle from a garage", "Fill the bank",
     "Flip upright", "Boost forward", "Refuel", "Make vehicle filthy",
@@ -577,6 +577,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             31 => format!("{}: {}", tr(ROOT[31]), tr(TIMES.get(TIME.load(Ordering::Relaxed).wrapping_sub(1)).map_or("game", |t| t.1))),
             12 => format!("{}: {}", tr(ROOT[12]), tr(DIRTS.get(DIRT.load(Ordering::Relaxed).wrapping_sub(1)).map_or("game", |d| d.0))),
             90 => tr("Put your clothes back on").into(),
+            8 => crate::larp::mnk_label(),
             83 => crate::jiggle::label(0),
             84 => crate::jiggle::label(1),
             94..=96 => crate::body::label(*i - 94),
@@ -732,6 +733,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         },
         41 => crate::toggles::next_weather(),
         43 => crate::toggles::cycle_fly(),
+        8 => crate::larp::toggle_mnk(),
         83 => crate::jiggle::cycle(g, 0),
         84 => crate::jiggle::cycle(g, 1),
         94..=96 => crate::body::step(i - 94, true),
@@ -1226,6 +1228,12 @@ fn watch(g: &Game) {
     }
 }
 
+/// Shows an F6 prompt for `how_long` that runs `action` (crate::resume::ACTION is handled here too).
+pub(crate) fn offer_prompt(text: &'static str, action: usize, how_long: std::time::Duration) {
+    let shown = std::time::Instant::now() + how_long.saturating_sub(PROMPT_FOR);
+    *PROMPT.lock().unwrap() = Some((text, None, action, shown));
+}
+
 fn closed_banner() -> Option<(String, bool)> {
     if let Some((t, ..)) = prompt() {
         return Some((t.to_string(), true));
@@ -1265,7 +1273,7 @@ pub fn tick(g: &Game) {
         if down && !HELD.swap(true, Ordering::Relaxed) {
             if let Some((_, _, action)) = prompt() {
                 *PROMPT.lock().unwrap() = None;
-                let s = run_action(g, action);
+                let s = if action == crate::resume::ACTION { crate::resume::go(g) } else if action == crate::larp::SWITCH_ACTION { crate::larp::switch_layout() } else { run_action(g, action) };
                 log!("menu: prompt: {s}");
                 MENU.lock().unwrap().status = s.clone();
                 *TOAST_CLOSED.lock().unwrap() = Some((s, std::time::Instant::now()));
