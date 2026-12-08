@@ -676,6 +676,7 @@ pub fn run_by_name(g: &Game, name: &str, all: bool) -> String {
         "stop" => stop(g),
         "list" => LIST.iter().map(|e| e.0).collect::<Vec<_>>().join(" "),
         "clear_near" => clear_near(g),
+        n if let Some(r) = crate::dances::run_name(g, n, all) => r,
         n => match LIST.iter().position(|e| e.0 == n) {
             Some(i) => match LIST[i].3 {
                 Scene(k) => crate::scene::play(g, k, *crate::scene::CAST.lock().unwrap()),
@@ -784,6 +785,20 @@ pub fn stop_on(g: &Game, ped: u64) -> String {
 
 fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool, owner: Owner) -> String {
     let (_, name, _, kind) = LIST[i];
+    play_kind(g, name, kind, others, all, owner)
+}
+
+/// dances.rs: plays one numbered variant (a scenario, or a looped clip whose dict is loaded first)
+/// on you, or on the nearby people when `all`.
+pub(crate) fn play_variant(g: &Game, name: &str, v: crate::dances::V, all: bool) -> String {
+    let kind = match v {
+        crate::dances::V::S(n) => Scenario(joaat(n)),
+        crate::dances::V::C(d, c) => Anim(joaat(d), joaat(c), LOOP),
+    };
+    play_kind(g, name, kind, targets(g, all), all, Owner::Last)
+}
+
+fn play_kind(g: &Game, name: &str, kind: Kind, others: Vec<u64>, all: bool, owner: Owner) -> String {
     let dicts: Vec<u32> = if let Anim(d, _, _) = kind { vec![d] } else { Vec::new() };
     hold(owner, &dicts);
     if let Anim(dict, _, _) = kind

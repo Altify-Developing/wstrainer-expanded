@@ -22,6 +22,7 @@ mod build;
 mod car;
 mod character;
 mod chat;
+mod dances;
 mod combat;
 mod director;
 mod director_xml;

@@ -708,6 +708,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             PROBE_ONCE.store(true, Ordering::Relaxed);
             "next update logs every bone".into()
         }
+        ["act", f, rest @ ..] if crate::dances::is_family(f) => crate::dances::cmd(g, f, rest, rest.last() == Some(&"all")).unwrap_or_default(),
         ["act", n] => crate::actions::run_by_name(g, n, false),
         ["act", n, "all"] => crate::actions::run_by_name(g, n, true),
         ["scene", rest @ ..] => crate::scene::run_by_name(g, rest),

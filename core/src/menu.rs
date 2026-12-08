@@ -263,7 +263,7 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 50] = [
+const SECTIONS: [(&str, &str, &[usize]); 51] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, crate::trainerx::FORCE_FIELD, crate::trainerx::KILL_ME, crate::trainerfx::RAGDOLL, SUB + 46, SUB + 47]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, crate::trainerx::LOADOUT_SLOT, crate::trainerx::LOADOUT_SAVE, crate::trainerx::LOADOUT_LOAD, crate::trainerx::AIRSTRIKE, SUB + ATTACHMENTS]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD]),
@@ -321,6 +321,8 @@ const SECTIONS: [(&str, &str, &[usize]); 50] = [
     (crate::actions::CATEGORIES[9], "You and 1 to 3 nearest people with game animations: beach, picnic, photo, dancing, cheering, toasts, workouts", &ACT_9),
     // weaponmods.rs: section 49, listed in Weapons
     ("Attachments", "Scopes, suppressors, grips, extended mags, flashlights: the mods the weapon in your hand can take, on or off (experimental)", &crate::weaponmods::ATTACH_IDS),
+    // dances.rs: section 50, listed in Actions
+    ("Twerk styles", "Every twerk variant the game has: standing, booth, railing, stage, pole; base, idles, step in / out (/e twerk:<n>)", &crate::dances::IDS),
 ];
 
 /// Weapons > Attachments (weaponmods.rs): its rows follow the weapon in hand.
@@ -342,7 +344,7 @@ const DIRECTOR: [usize; 5 + crate::director::ITEMS.len()] = {
 };
 
 // Actions (actions.rs): People > Actions, its categories are sections 28..=36.
-const ACT_ROOT: [usize; 15] = [crate::actions::TARGET, crate::actions::STOP, SUB + 48, SUB + 39, SUB + 40, SUB + 41, SUB + 28, SUB + 29, SUB + 30, SUB + 31, SUB + 32, SUB + 33, SUB + 34, SUB + 35, SUB + 36];
+const ACT_ROOT: [usize; 16] = [crate::actions::TARGET, crate::actions::STOP, SUB + 50, SUB + 48, SUB + 39, SUB + 40, SUB + 41, SUB + 28, SUB + 29, SUB + 30, SUB + 31, SUB + 32, SUB + 33, SUB + 34, SUB + 35, SUB + 36];
 const ACT_0: [usize; crate::actions::count(0)] = crate::actions::ids(0);
 const ACT_1: [usize; crate::actions::count(1)] = crate::actions::ids(1);
 const ACT_2: [usize; crate::actions::count(2)] = crate::actions::ids(2);
@@ -728,6 +730,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             PARTNER_CLEAR => crate::swap::PARTNER_CLEAR_LABEL.into(),
             t @ crate::director::BASE..crate::director::END => crate::director::label(t),
             t @ crate::actions::BASE..crate::actions::END => crate::actions::label(t),
+            t @ crate::dances::BASE..crate::dances::END => crate::dances::label(t),
             t @ crate::moves::BASE..crate::moves::END => crate::moves::label(t),
             t @ crate::height::BASE..crate::height::END => crate::height::label(t),
             t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::label(t),
@@ -883,6 +886,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         144 => format!("{} {}", tr("Add lower detail"), if crate::toggles::toggle(crate::toggles::NO_LOWER) { tr("off") } else { tr("on") }),
         t @ crate::director::BASE..crate::director::END => crate::director::activate(g, t),
         t @ crate::actions::BASE..crate::actions::END => crate::actions::activate(g, t),
+        t @ crate::dances::BASE..crate::dances::END => crate::dances::activate(g, t),
         t @ crate::moves::BASE..crate::moves::END => crate::moves::activate(g, t),
         t @ crate::height::BASE..crate::height::END => crate::height::step(g, t, true),
         t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::activate(g, t),
@@ -1855,6 +1859,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             PARTNER_CLEAR => "Switching to Lucia plays Lucia again",
             t @ crate::director::BASE..crate::director::END => crate::director::help(t),
             t @ crate::actions::BASE..crate::actions::END => crate::actions::help(t),
+            t @ crate::dances::BASE..crate::dances::END => crate::dances::help(t),
             t @ crate::moves::BASE..crate::moves::END => crate::moves::help(t),
             t @ crate::height::BASE..crate::height::END => crate::height::help(t),
             t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::help(t),

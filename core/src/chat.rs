@@ -58,7 +58,7 @@ const COMMANDS: [&str; 78] = [
 
 const HELP: [&str; 9] = [
     "/passmission, /skipobj, /unlock map|skills, /maxskills, /nosave (game saves blocked during story actions)",
-    "/e <emote> (/e list [filter], /e stop), /dance, /pose, /scene, /walk <style>, /mood <x>",
+    "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /dv, /fix, /clean, /flip",
     "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
     "/size <part> <k>, /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
@@ -529,6 +529,8 @@ fn run(g: &Game, line: &str) -> String {
         ("e" | "emote", ["list", f, ..]) | ("emotes", [f, ..]) => list(&emotes(g).iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), f, "emotes"),
         ("stop", _) if crate::toggles::in_vehicle() => crate::trainerx::stop_car(),
         ("e" | "emote", ["stop" | "c" | "cancel"]) | ("stop", _) => crate::actions::run_by_name(g, "stop", false),
+        ("e" | "emote", [f, more @ ..]) if crate::dances::is_family(f) => crate::dances::cmd(g, f, more, false).unwrap_or_default(),
+        ("e" | "emote", [n]) if let Some(r) = crate::dances::run_name(g, n, false) => r,
         ("e" | "emote", _) => emote(g, rest, None),
         ("dance", _) => emote(g, rest, Some("dance")),
         ("pose", _) => pick_and_run(g, &crate::moves::pose_cmd(g, &["list"]), &args, "pose", crate::moves::pose_cmd),
