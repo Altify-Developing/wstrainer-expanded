@@ -442,6 +442,9 @@ pub fn tick(g: &Game) {
 
 fn tick_now(g: &Game) {
     flush_pending();
+    if crate::log::dev() {
+        crate::guard("devcmd", || devcmd(g));
+    }
     let has_store = STORE.lock().unwrap().as_ref().is_some_and(|s| !s.is_empty());
     let Ok(me) = crate::game::player_ped(g) else {
         clear_targets();
@@ -529,6 +532,52 @@ fn tick_now(g: &Game) {
     }
     *PEDS.lock().unwrap() = peds;
     SEEN.lock().unwrap().clear();
+}
+
+/// Dev command channel (dev builds only): each line of devcmd.txt beside the log runs once, then
+/// the file is cleared. size <part> <k> | undress | restore | heading <deg> | playas <key hex> <name> | mark <text>
+fn devcmd(g: &Game) {
+    let Some(path) = crate::log::beside("devcmd.txt") else { return };
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    if text.trim().is_empty() {
+        return;
+    }
+    let _ = std::fs::write(&path, "");
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let out = match w.as_slice() {
+            ["size", p, k] => match (p.parse::<usize>(), k.parse::<u8>()) {
+                (Ok(p), Ok(k)) if p < N => {
+                    let m = MODEL[0].load(Ordering::Relaxed);
+                    let mut st = STORE.lock().unwrap();
+                    let e = st.get_or_insert_with(HashMap::new).entry(m).or_insert(DEF);
+                    let (lo, hi, _) = range(p);
+                    e[p] = k.clamp(lo as u8, hi as u8);
+                    drop(st);
+                    publish();
+                    ensure_hook(g);
+                    format!("{m:08x} part {p} = {}", value(p, usize::from(k)))
+                }
+                _ => "bad size".into(),
+            },
+            ["undress"] => crate::outfit::toggle(g),
+            ["restore"] => crate::outfit::restore_all(g),
+            ["heading", d] => {
+                let d: f32 = d.parse().unwrap_or(0.0);
+                match crate::game::player_ped(g) {
+                    Ok(me) => format!("{:?}", crate::scriptthread::entity_cmd(g.base, me, 0xBA3B_9AE4_30D4_63F9, &[u64::from(d.to_bits())])),
+                    Err(e) => e,
+                }
+            }
+            ["playas", k, name] => match u64::from_str_radix(k, 16) {
+                Ok(k) => crate::swap::play_as(g, k, name),
+                Err(_) => "bad key".into(),
+            },
+            ["mark", ..] => String::new(),
+            _ => "unknown".into(),
+        };
+        log!("devcmd: {line} -> {out}");
+    }
 }
 
 fn clear_targets() {
