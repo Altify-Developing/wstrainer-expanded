@@ -705,6 +705,7 @@ pub fn devcmd(g: &Game) {
             ["height", rest @ ..] => crate::height::devcmd(g, rest),
             ["handling", rest @ ..] => crate::handling_vi::devcmd(g, rest),
             ["vehicle", "mods", rest @ ..] => crate::vehmods::devcmd(g, rest),
+            ["weapon", rest @ ..] => crate::weaponmods::devcmd(rest),
             ["pedtest", rest @ ..] => crate::pedtest::devcmd(g, rest),
             ["stress", rest @ ..] => crate::stress::devcmd(g, rest),
             ["menu", rest @ ..] => crate::menu::devcmd(rest),
