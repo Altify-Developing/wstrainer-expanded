@@ -1013,6 +1013,28 @@ const ISO_BUTT: [(&str, [u32; 2]); 6] = [
     ("B5: bones 78 / 84, outer hip helpers", [0xDC0A_C9BD, 0xFDC3_79BB]),
 ];
 
+/// Menu rows for the clip test (temporary, at the end of Body sizes): chest list, butt list.
+pub const CLIP: [usize; 2] = [RESET + 1, RESET + 2];
+
+pub fn clip_label(i: usize) -> String {
+    let (name, at, list) = clip_list(i);
+    let k = at.load(Ordering::Relaxed);
+    format!("Clip test {name}: {}", if k == 0 { "off".into() } else { list[k].0.to_string() })
+}
+
+pub fn clip_step(i: usize, up: bool) -> String {
+    let (_, at, list) = clip_list(i);
+    let n = list.len();
+    let k = (at.load(Ordering::Relaxed) + if up { 1 } else { n - 1 }) % n;
+    at.store(k, Ordering::Relaxed);
+    log!("body sizes: isolation test {}", list[k].0);
+    clip_label(i)
+}
+
+fn clip_list(i: usize) -> (&'static str, &'static AtomicUsize, &'static [(&'static str, [u32; 2])]) {
+    if i == CLIP[0] { ("chest", &ISO, &ISO_BONES[..]) } else { ("butt", &ISO2, &ISO_BUTT[..]) }
+}
+
 /// Numpad + / - (dev builds): next / previous isolation candidate.
 pub fn iso_keys() {
     static HELD: AtomicU32 = AtomicU32::new(0);
