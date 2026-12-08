@@ -16,7 +16,7 @@ use crate::locate::Game;
 use crate::mem::{ptr_ok, read};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 
 pub const STEPS: [f32; 13] = [0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.0, 1.05, 1.10, 1.15, 1.20, 1.25, 1.30];
 const ONE: usize = 6;
@@ -251,7 +251,7 @@ pub fn tick(g: &Game) {
     let peds: Vec<u64> = {
         let s = SNAP.read().unwrap();
         let w = WHO.lock().unwrap();
-        s.iter().flat_map(|s| s.peds.keys().copied()).chain(w.iter().map(|p| p.0)).chain(RUN.lock().unwrap().iter().flat_map(|r| r.peds.keys().copied()).collect::<Vec<_>>()).filter(|&p| p != 0).collect()
+        s.iter().flat_map(|s| s.peds.keys().copied()).chain(w.iter().map(|p| p.0)).chain(run_lock().iter().flat_map(|r| r.peds.keys().copied()).collect::<Vec<_>>()).filter(|&p| p != 0).collect()
     };
     let paused: HashSet<u64> = peds.into_iter().filter(|&p| crate::moves::pose_of(p).is_some()).collect();
     if let Some(s) = SNAP.write().unwrap().as_mut() {
@@ -299,7 +299,7 @@ fn tick_now(g: &Game) {
     if any {
         crate::bodyscale::ensure_pose_hook(g);
     }
-    let pending = RUN.lock().unwrap().as_ref().is_some_and(|r| !r.peds.is_empty());
+    let pending = run_lock().as_ref().is_some_and(|r| !r.peds.is_empty());
     ACTIVE.store(any || pending, Ordering::SeqCst);
 }
 
@@ -309,7 +309,9 @@ fn partner(g: &Game, me: u64) -> Option<(u64, u32)> {
     let p = crate::game::world_position(me)?;
     let near = crate::people::peds_near(g, me, p, 60.0);
     let base = g.base;
-    let e = crate::scriptthread::call(move || {
+    // Bounded: never stall the worker when the script thread is not ticking (pause menu,
+    // loading); a job that times out is dropped, not run later on stale ped pointers.
+    let e = crate::scriptthread::call_for(std::time::Duration::from_millis(250), move || {
         near.into_iter().find(|&e| {
             e != me && crate::scriptthread::native(GET_ENTITY_MODEL, &crate::scriptthread::handle_of(base, e)).is_some_and(|r| crate::character::LEADS.contains(&(r[0] as u32)))
         })
@@ -404,6 +406,11 @@ struct Run {
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
 static REPORT: Mutex<String> = Mutex::new(String::new());
 
+/// Worker side: RUN even if a panic poisoned it (the game-thread hook never blocks on it).
+fn run_lock() -> MutexGuard<'static, Option<Run>> {
+    RUN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Called by bodyscale's skeleton hook for every posed skeleton, after moves.rs, before the
 /// update composes the pose. `mat` is the entity matrix pointer (ped + 0x40).
 pub fn on_pose(ctx: u64, mat: u64) {
@@ -412,13 +419,22 @@ pub fn on_pose(ctx: u64, mat: u64) {
     }
     let ped = mat - 0x40;
     let (k, still) = {
-        let Ok(s) = SNAP.read() else { return };
+        // game thread: never block; on contention skip this frame
+        let s = match SNAP.try_read() {
+            Ok(s) => s,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
         let Some(s) = s.as_ref() else { return };
         let k = s.peds.get(&ped).copied().or_else(|| model_of(ped).and_then(|m| s.models.get(&m).copied())).unwrap_or(1.0);
         let k = if s.paused.contains(&ped) { 1.0 } else { k };
         (k, s.still.contains(&ped))
     };
-    let Ok(mut run) = RUN.lock() else { return };
+    let mut run = match RUN.try_lock() {
+        Ok(r) => r,
+        Err(TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(TryLockError::WouldBlock) => return,
+    };
     let run = run.get_or_insert_with(Run::default);
     if k == 1.0 || !k.is_finite() {
         if let Some(mut p) = run.peds.remove(&ped) {
@@ -437,7 +453,9 @@ pub fn on_pose(ctx: u64, mat: u64) {
         }
         let l = build(tracks, skel);
         if let Some(l) = &l {
-            *REPORT.lock().unwrap() = l.report.clone();
+            if let Ok(mut r) = REPORT.try_lock() {
+                *r = l.report.clone();
+            }
             crate::log::line(&format!("height: layout {key:#x}: {}", l.report));
         }
         run.lays.insert(key, l);
@@ -530,8 +548,7 @@ fn restore(wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
 /// On unload, after bodyscale::remove has taken the hook out: put every original back.
 pub fn remove() {
     ACTIVE.store(false, Ordering::SeqCst);
-    if let Ok(mut r) = RUN.lock()
-        && let Some(r) = r.as_mut()
+    if let Some(r) = run_lock().as_mut()
     {
         for p in r.peds.values_mut() {
             restore(&mut p.wrote);
