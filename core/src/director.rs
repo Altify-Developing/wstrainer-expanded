@@ -1472,12 +1472,13 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
     }
 }
 
-/// Runs before bodyscale::devcmd: takes devcmd.txt, runs `dir ...` lines here and hands every
-/// other line, in order, to bodyscale::devcmd (appended to a fresh devcmd.txt one at a time).
+/// Runs before bodyscale::devcmd: takes devcmd.txt, runs `dir ...` lines (and `tp x y z`, gaps4:
+/// teleports::to_coords, with your car) here and hands every other line, in order, to
+/// bodyscale::devcmd (appended to a fresh devcmd.txt one at a time).
 pub fn devcmd_file(g: &Game) {
     let Some(path) = crate::log::beside("devcmd.txt") else { return };
     let Ok(text) = std::fs::read_to_string(&path) else { return };
-    if !text.lines().any(|l| l.trim_start().starts_with("dir ")) {
+    if !text.lines().any(|l| l.trim_start().starts_with("dir ") || l.trim_start().starts_with("tp ")) {
         return;
     }
     let work = path.with_extension("director");
@@ -1490,6 +1491,9 @@ pub fn devcmd_file(g: &Game) {
         if let Some(rest) = line.strip_prefix("dir ") {
             let w: Vec<&str> = rest.split_whitespace().collect();
             let out = devcmd(g, &w);
+            log!("devcmd: {line} -> {out}");
+        } else if line.starts_with("tp ") {
+            let out = crate::teleports::to_coords(g, line);
             log!("devcmd: {line} -> {out}");
         } else {
             use std::io::Write;
