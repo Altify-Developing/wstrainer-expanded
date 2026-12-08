@@ -158,15 +158,213 @@ pub fn chain(m: &impl Mem, base: u64, vehicle: u64) -> Result<Chain, String> {
     Ok(Chain { model_info, index, model_entry, instance, name, parent, parts, drivetrain })
 }
 
-/// devcmd `handling chain`: log the chain for the car you are in (or nearest within 3 m). Read-only.
+/// Field value kinds in a handling part (HANDLING.md section 12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    F32,
+    /// vec3V: x, y, z floats (w ignored)
+    Vec3,
+    /// bitset32 / u32, shown in hex
+    Hex32,
+    /// atArray64<f32>: pointer at +0, u16 count at +8
+    ArrF32,
+}
+
+/// Confidence in the field's meaning (offset and type always come from the PSO class table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Conf {
+    Low,
+    Medium,
+    High,
+}
+
+/// One mapped handling field. `part` is a class from `PARTS`, or "SuspensionInfo" for the per-axle
+/// elements of Suspension +0x08 (atArray64, element size 0xf0, u16 count at Suspension +0x10).
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    pub name: &'static str,
+    /// GTA V handling.meta equivalent ("" if none)
+    pub v5: &'static str,
+    pub part: &'static str,
+    pub off: u64,
+    pub kind: Kind,
+    pub conf: Conf,
+}
+
+const fn fld(name: &'static str, v5: &'static str, part: &'static str, off: u64, kind: Kind, conf: Conf) -> Field {
+    Field { name, v5, part, off, kind, conf }
+}
+
+use Conf::{High, Low, Medium};
+use Kind::{ArrF32, F32, Hex32, Vec3};
+
+/// Size of each part class (PSO LSCH), used to bound offsets.
+pub const PART_SIZE: &[(&str, u64)] = &[
+    ("Chassis", 0xd0),
+    ("Wheels", 0x210),
+    ("Drivetrain", 0xf8),
+    ("Engine", 0x160),
+    ("Suspension", 0x48),
+    ("SuspensionInfo", 0xf0),
+    ("Fuel", 0x30),
+    ("VehicleDamage", 0x28),
+];
+pub const AXLE_ARRAY: u64 = 0x08;
+pub const AXLE_COUNT: u64 = 0x10;
+pub const AXLE_STRIDE: u64 = 0xf0;
+
+/// Static field map, READ-ONLY use. Evidence per row is in HANDLING.md section 12.
+pub const FIELDS: &[Field] = &[
+    fld("fMass", "fMass", "Chassis", 0x08, F32, High),
+    fld("fInitialDragCoeff", "fInitialDragCoeff", "Chassis", 0x0c, F32, High),
+    fld("CentreOfMassOffset", "vecCentreOfMassOffset", "Chassis", 0x20, Vec3, High),
+    fld("InertiaMultiplier", "vecInertiaMultiplier", "Chassis", 0x30, Vec3, High),
+    fld("Flags", "strHandlingFlags (part)", "Chassis", 0xa0, Hex32, High),
+    fld("derived drag speed (runtime)", "", "Chassis", 0xa8, F32, Medium),
+    fld("fSteeringLock (rad)", "fSteeringLock", "Wheels", 0x08, F32, High),
+    fld("fSteeringLockInv (runtime 1/lock)", "", "Wheels", 0x0c, F32, High),
+    fld("fDriveBias (file, front share)", "fDriveBiasFront", "Wheels", 0x60, F32, High),
+    fld("drive bias front (runtime)", "fDriveBiasFront x2", "Wheels", 0x64, F32, High),
+    fld("drive bias rear (runtime)", "fDriveBiasRear x2", "Wheels", 0x68, F32, High),
+    fld("fBrakeForce", "fBrakeForce", "Wheels", 0xb4, F32, High),
+    fld("fBrakeBias (front)", "fBrakeBiasFront", "Wheels", 0xb8, F32, Medium),
+    fld("brake bias speed threshold", "", "Wheels", 0xc8, F32, Low),
+    fld("fHandBrakeForce", "fHandBrakeForce", "Wheels", 0xcc, F32, High),
+    fld("fTractionBias (front)", "fTractionBiasFront", "Wheels", 0x100, F32, Medium),
+    fld("fLowSpeedTractionLossMult", "fLowSpeedTractionLossMult", "Wheels", 0x108, F32, High),
+    fld("traction loss term 10C", "", "Wheels", 0x10c, F32, Low),
+    fld("low-speed traction loss (alt mode)", "", "Wheels", 0x110, F32, Low),
+    fld("traction loss speed term 114", "", "Wheels", 0x114, F32, Low),
+    fld("traction loss term 118", "", "Wheels", 0x118, F32, Low),
+    fld("traction loss term 11C", "", "Wheels", 0x11c, F32, Low),
+    fld("fWheelMass", "", "Wheels", 0x188, F32, Medium),
+    fld("Flags", "strHandlingFlags (part)", "Wheels", 0x208, Hex32, High),
+    fld("clutch rate scale (engaged)", "fClutchChangeRateScaleUpShift?", "Drivetrain", 0x14, F32, Low),
+    fld("clutch rate scale (slip)", "fClutchChangeRateScaleDownShift?", "Drivetrain", 0x18, F32, Low),
+    fld("fClutchDelay", "", "Drivetrain", 0x2c, F32, Medium),
+    fld("gearbox fraction 50", "", "Drivetrain", 0x50, F32, Low),
+    fld("gearbox fraction 5C", "", "Drivetrain", 0x5c, F32, Low),
+    fld("fShiftDelay", "", "Drivetrain", 0x80, F32, Medium),
+    fld("fUpShiftDelay", "", "Drivetrain", 0x84, F32, Low),
+    fld("fDownShiftDelay", "", "Drivetrain", 0x88, F32, Low),
+    fld("base top speed (m/s)", "fInitialDriveMaxFlatVel", "Drivetrain", 0x9c, F32, High),
+    fld("fReverseThrottleMult", "", "Drivetrain", 0xa0, F32, Medium),
+    fld("fSpeedLimiter", "", "Drivetrain", 0xa4, F32, Medium),
+    fld("fGearRatios ([0] reverse)", "nInitialDriveGears = n-1", "Drivetrain", 0xb8, ArrF32, Medium),
+    fld("fFinalDriveRatio", "", "Drivetrain", 0xd8, F32, High),
+    fld("Flags", "strHandlingFlags (part)", "Drivetrain", 0xf0, Hex32, High),
+    fld("fEngineInertia", "fDriveInertia", "Engine", 0x18, F32, Medium),
+    fld("torque scale N*m (peak = x * max curve)", "fInitialDriveForce", "Engine", 0x20, F32, High),
+    fld("fOilVolume", "fOilVolume", "Engine", 0x48, F32, High),
+    fld("spring force candidate", "fSuspensionForce?", "SuspensionInfo", 0x04, F32, Low),
+    fld("fSuspensionCompDamp", "fSuspensionCompDamp", "SuspensionInfo", 0x08, F32, High),
+    fld("fSuspensionReboundDamp", "fSuspensionReboundDamp", "SuspensionInfo", 0x0c, F32, High),
+    fld("fSuspensionUpperLimit", "fSuspensionUpperLimit", "SuspensionInfo", 0x8c, F32, High),
+    fld("fSuspensionLowerLimit", "fSuspensionLowerLimit", "SuspensionInfo", 0x90, F32, High),
+    fld("fSuspensionRaise", "fSuspensionRaise", "SuspensionInfo", 0x9c, F32, High),
+    fld("fAntiRollBarForce", "fAntiRollBarForce (per axle)", "SuspensionInfo", 0xac, F32, High),
+    fld("fRollCentreHeight", "fRollCentreHeightFront/Rear", "SuspensionInfo", 0xb0, F32, Low),
+    fld("Axles (wheel mask)", "", "SuspensionInfo", 0xd8, Hex32, High),
+    fld("fPetrolTankVolume", "fPetrolTankVolume", "Fuel", 0x08, F32, High),
+    fld("fPetrolConsumptionRate", "", "Fuel", 0x0c, F32, High),
+    fld("fCollisionDamageMult", "fCollisionDamageMult", "VehicleDamage", 0x08, F32, High),
+    fld("fWeaponDamageMult", "fWeaponDamageMult", "VehicleDamage", 0x0c, F32, High),
+    fld("fDeformationDamageMult", "fDeformationDamageMult", "VehicleDamage", 0x10, F32, High),
+    fld("fEngineDamageMult", "fEngineDamageMult", "VehicleDamage", 0x14, F32, High),
+    fld("fWeaponDamageScaledToVehHealthMult", "", "VehicleDamage", 0x1c, F32, High),
+];
+
+/// Bytes a field occupies inside its part.
+pub fn field_len(k: Kind) -> u64 {
+    match k {
+        F32 | Hex32 => 4,
+        Vec3 => 12,
+        ArrF32 => 10,
+    }
+}
+
+fn f32_at(m: &impl Mem, at: u64) -> Option<f32> {
+    m.u32(at).map(f32::from_bits)
+}
+
+/// Format one field of a part (or axle element) at `base`. Read-only.
+pub fn read_field(m: &impl Mem, base: u64, f: &Field) -> String {
+    let at = base + f.off;
+    let bad = || "unreadable".to_string();
+    match f.kind {
+        F32 => f32_at(m, at).map_or_else(bad, |v| format!("{v}")),
+        Hex32 => m.u32(at).map_or_else(bad, |v| format!("{v:#x}")),
+        Vec3 => match (f32_at(m, at), f32_at(m, at + 4), f32_at(m, at + 8)) {
+            (Some(x), Some(y), Some(z)) => format!("({x}, {y}, {z})"),
+            _ => bad(),
+        },
+        ArrF32 => {
+            let (Some(p), Some(n)) = (m.ptr(at), m.u16(at + 8)) else { return bad() };
+            let n = u64::from(n.min(24));
+            let v: Vec<String> = (0..n).map(|i| f32_at(m, p + i * 4).map_or("?".into(), |v| format!("{v}"))).collect();
+            format!("n={n} [{}]", v.join(", "))
+        }
+    }
+}
+
+/// Every mapped field for the parts in `parts` (class, pointer), one line each:
+/// `Part[axle].name +off = value (conf; V: name)`. Missing parts give one "absent" line.
+pub fn dump(m: &impl Mem, parts: &[(&'static str, u64)]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut absent: Vec<&str> = Vec::new();
+    let part = |c: &str| parts.iter().find(|p| p.0 == c).map(|p| p.1);
+    for f in FIELDS {
+        let owner = if f.part == "SuspensionInfo" { "Suspension" } else { f.part };
+        let Some(p) = part(owner) else {
+            if !absent.contains(&owner) {
+                absent.push(owner);
+            }
+            continue;
+        };
+        let tail = |v: String| {
+            let v5 = if f.v5.is_empty() { String::new() } else { format!("; V: {}", f.v5) };
+            format!("{} +{:#x} = {v} ({:?}{v5})", f.name, f.off, f.conf)
+        };
+        if f.part == "SuspensionInfo" {
+            let (Some(arr), Some(n)) = (m.ptr(p + AXLE_ARRAY), m.u16(p + AXLE_COUNT)) else {
+                out.push(format!("SuspensionInfo.{}", tail("axle array unreadable".into())));
+                continue;
+            };
+            for i in 0..u64::from(n.min(6)) {
+                out.push(format!("SuspensionInfo[{i}].{}", tail(read_field(m, arr + i * AXLE_STRIDE, f))));
+            }
+        } else {
+            out.push(format!("{}.{}", f.part, tail(read_field(m, p, f))));
+        }
+    }
+    for a in absent {
+        out.push(format!("{a}: part absent (not in entry map)"));
+    }
+    out
+}
+
+/// devcmd `handling chain` | `handling dump`: log the chain, or every mapped field, for the car you
+/// are in (or nearest within 3 m). Read-only.
 pub fn devcmd(g: &Game, args: &[&str]) -> String {
-    let ["chain"] = args else { return "usage: handling chain".into() };
+    let dump_all = match args {
+        ["chain"] => false,
+        ["dump"] => true,
+        _ => return "usage: handling chain | handling dump".into(),
+    };
     let Some(v) = crate::spawn::nearest_vehicle(g, 3.0) else { return "no vehicle within 3 m".into() };
     let m = Live;
     let c = match chain(&m, g.base, v) {
         Ok(c) => c,
         Err(e) => return format!("vehicle {v:#x}: {e}"),
     };
+    if dump_all {
+        let parts: Vec<(&'static str, u64)> = c.parts.iter().map(|p| (p.0, p.1)).collect();
+        let lines = dump(&m, &parts);
+        for l in &lines {
+            crate::log!("handling dump {:08x}: {l}", c.name);
+        }
+        return format!("vehicle {v:#x} entry {:08x} parent {:08x}: {} field lines logged", c.name, c.parent, lines.len());
+    }
     let f = |p: u64, o: u64| m.u32(p + o).map_or(f32::NAN, f32::from_bits);
     let mut s = format!(
         "vehicle {v:#x} mi {:#x} idx {} model_entry {:#x} instance {:x?} name {:08x} parent {:08x} drivetrain_comp {:x?}",
@@ -287,5 +485,92 @@ mod tests {
         m.put(0x10_0000, &v);
         assert_eq!(component(&m, 0x1_4000_0000, 0x10_0000, COL_HANDLING), None);
         assert!(chain(&m, 0x1_4000_0000, 0x10_0000).is_err());
+    }
+
+    #[test]
+    fn field_table_is_consistent() {
+        for f in FIELDS {
+            let size = PART_SIZE.iter().find(|p| p.0 == f.part).map(|p| p.1);
+            let size = size.unwrap_or_else(|| panic!("{} has unknown part {}", f.name, f.part));
+            assert!(f.off >= 8 || f.part == "SuspensionInfo", "{}: offset inside vtable", f.name);
+            assert!(f.off + field_len(f.kind) <= size, "{} +{:#x} past {} size {size:#x}", f.name, f.off, f.part);
+            assert_eq!(f.off % 4, 0, "{} misaligned", f.name);
+            if f.part != "SuspensionInfo" {
+                assert!(PARTS.iter().any(|p| p.0 == f.part), "{} not resolvable by chain()", f.part);
+            }
+        }
+        // no two fields overlap inside the same part
+        for (i, a) in FIELDS.iter().enumerate() {
+            for b in &FIELDS[i + 1..] {
+                if a.part == b.part {
+                    let overlap = a.off < b.off + field_len(b.kind) && b.off < a.off + field_len(a.kind);
+                    assert!(!overlap, "{} and {} overlap in {}", a.name, b.name, a.part);
+                }
+            }
+        }
+        // axle array sits inside Suspension, element size matches SuspensionInfo
+        assert!(AXLE_COUNT + 2 <= 0x48 && AXLE_ARRAY + 8 <= AXLE_COUNT);
+        assert_eq!(PART_SIZE.iter().find(|p| p.0 == "SuspensionInfo").unwrap().1, AXLE_STRIDE);
+        let n = |c: Conf| FIELDS.iter().filter(|f| f.conf == c).count();
+        assert_eq!(n(High) + n(Medium) + n(Low), FIELDS.len());
+    }
+
+    #[test]
+    fn dump_reads_banshee_like_parts() {
+        let mut m = Fake(BTreeMap::new());
+        let (chassis, wheels, susp, axles, dt, gears) = (0x10_0000u64, 0x20_0000u64, 0x30_0000u64, 0x40_0000u64, 0x50_0000u64, 0x60_0000u64);
+        let mut c = vec![0u8; 0xd0];
+        c[8..12].copy_from_slice(&1565.0f32.to_le_bytes());
+        c[0x20..0x24].copy_from_slice(&0.0f32.to_le_bytes());
+        c[0x24..0x28].copy_from_slice(&(-0.085f32).to_le_bytes());
+        c[0x28..0x2c].copy_from_slice(&0.075f32.to_le_bytes());
+        m.put(chassis, &c);
+        let mut w = vec![0u8; 0x210];
+        w[8..12].copy_from_slice(&0.735f32.to_le_bytes());
+        w[0x64..0x68].copy_from_slice(&0.0f32.to_le_bytes());
+        w[0x68..0x6c].copy_from_slice(&1.0f32.to_le_bytes());
+        w[0xb4..0xb8].copy_from_slice(&0.45f32.to_le_bytes());
+        w[0x208..0x20c].copy_from_slice(&0x10u32.to_le_bytes());
+        m.put(wheels, &w);
+        let mut s = vec![0u8; 0x48];
+        s[8..16].copy_from_slice(&le64(axles));
+        s[0x10..0x12].copy_from_slice(&2u16.to_le_bytes());
+        m.put(susp, &s);
+        let mut a = vec![0u8; 0x1e0];
+        a[0x8c..0x90].copy_from_slice(&0.12f32.to_le_bytes());
+        a[0xf0 + 0x8c..0xf0 + 0x90].copy_from_slice(&0.14f32.to_le_bytes());
+        m.put(axles, &a);
+        let mut d = vec![0u8; 0xf8];
+        d[0x9c..0xa0].copy_from_slice(&74.35f32.to_le_bytes());
+        d[0xb8..0xc0].copy_from_slice(&le64(gears));
+        d[0xc0..0xc2].copy_from_slice(&3u16.to_le_bytes());
+        m.put(dt, &d);
+        let g: Vec<u8> = [-3.06f32, 2.36, 1.44].iter().flat_map(|v| v.to_le_bytes()).collect();
+        m.put(gears, &g);
+
+        let out = dump(&m, &[("Chassis", chassis), ("Wheels", wheels), ("Suspension", susp), ("Drivetrain", dt)]);
+        let has = |s: &str| out.iter().any(|l| l.contains(s));
+        assert!(has("Chassis.fMass +0x8 = 1565 (High; V: fMass)"), "{out:#?}");
+        assert!(has("Chassis.CentreOfMassOffset +0x20 = (0, -0.085, 0.075)"));
+        assert!(has("Wheels.fSteeringLock (rad) +0x8 = 0.735"));
+        assert!(has("Wheels.drive bias rear (runtime) +0x68 = 1"));
+        assert!(has("Wheels.Flags +0x208 = 0x10"));
+        assert!(has("SuspensionInfo[0].fSuspensionUpperLimit +0x8c = 0.12"));
+        assert!(has("SuspensionInfo[1].fSuspensionUpperLimit +0x8c = 0.14"));
+        assert!(!has("SuspensionInfo[2]"));
+        assert!(has("Drivetrain.base top speed (m/s) +0x9c = 74.35"));
+        assert!(has("fGearRatios ([0] reverse) +0xb8 = n=3 [-3.06, 2.36, 1.44]"));
+        assert!(has("Engine: part absent"));
+        assert!(has("Fuel: part absent"));
+        assert_eq!(out.iter().filter(|l| l.contains("part absent")).count(), 3);
+    }
+
+    #[test]
+    fn dump_reports_unreadable_fields() {
+        let mut m = Fake(BTreeMap::new());
+        m.put(0x10_0000, &[0u8; 0x10]); // Chassis part truncated after +0x10
+        let out = dump(&m, &[("Chassis", 0x10_0000)]);
+        assert!(out.iter().any(|l| l.starts_with("Chassis.fMass +0x8 = 0 ")));
+        assert!(out.iter().any(|l| l.starts_with("Chassis.InertiaMultiplier +0x30 = unreadable")));
     }
 }
