@@ -660,15 +660,19 @@ enum BoneRef {
     Id(u32),
 }
 
-/// "" / "-" / "root" = the root; "=12" = bone index 12; "0x..." = a bone id hash; digits = a
-/// bone id (e.g. a V-style tag to try); anything else = joaat of the name (SKEL_R_Hand).
+/// Highest raw bone index `=N` accepts. Skeletons have a few hundred bones at most; a larger
+/// index (a typo, or a file from another game) is refused instead of handed to the game.
+const MAX_BONE_INDEX: i32 = 1023;
+
+/// "" / "-" / "root" = the root; "=12" = bone index 12 (0..=MAX_BONE_INDEX); "0x..." = a bone id
+/// hash; digits = a bone id (e.g. a V-style tag to try); anything else = joaat of the name (SKEL_R_Hand).
 fn parse_bone(s: &str) -> Option<BoneRef> {
     let s = s.trim();
     if s.is_empty() || s == "-" || s.eq_ignore_ascii_case("root") {
         return Some(BoneRef::Root);
     }
     if let Some(n) = s.strip_prefix('=') {
-        return n.parse().ok().filter(|&i: &i32| i >= 0).map(BoneRef::Index);
+        return n.parse().ok().filter(|i: &i32| (0..=MAX_BONE_INDEX).contains(i)).map(BoneRef::Index);
     }
     if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         return u32::from_str_radix(h, 16).ok().map(BoneRef::Id);
@@ -1795,6 +1799,9 @@ mod tests {
         assert_eq!(parse_bone("-"), Some(BoneRef::Root));
         assert_eq!(parse_bone("=12"), Some(BoneRef::Index(12)));
         assert_eq!(parse_bone("=-1"), None);
+        assert_eq!(parse_bone(&format!("={MAX_BONE_INDEX}")), Some(BoneRef::Index(MAX_BONE_INDEX)));
+        assert_eq!(parse_bone(&format!("={}", MAX_BONE_INDEX + 1)), None, "out of range: refused");
+        assert_eq!(parse_bone("=99999"), None);
         assert_eq!(parse_bone("0x3082960E"), Some(BoneRef::Id(0x3082_960E)));
         assert_eq!(parse_bone("57005"), Some(BoneRef::Id(57005)));
         assert_eq!(parse_bone("MH_L_Butt"), Some(BoneRef::Id(0x3082_960E)));
