@@ -119,7 +119,7 @@ fn play_as_dressed(g: &Game, key: u64, name: &str, outfit: u32) -> String {
     if let Some(why) = why {
         return why.into();
     }
-    let p = match crate::people::spawn_story(g, key) {
+    let p = match crate::people::spawn_story_uncapped(g, key) {
         Ok(p) => p,
         Err(e) => return format!("{name}: {e}"),
     };
@@ -243,7 +243,11 @@ fn transitioning() -> bool {
 pub fn tick(g: &Game) {
     let Some((model, outfit)) = *PARTNER.lock().unwrap() else { return };
     let [jason, lucia] = crate::character::LEADS;
-    let Some(id) = crate::scriptthread::cmd(GET_CURRENT_PLAYER_ID, &[]).map(|r| r[0] as u32) else { return };
+    let id_now = crate::scriptthread::cmd(GET_CURRENT_PLAYER_ID, &[]).map(|r| r[0] as u32);
+    let dbg = |m: &str| if let Some(p) = crate::log::beside("partner-debug.txt") { let _ = std::fs::OpenOptions::new().create(true).append(true).open(p).and_then(|mut f| std::io::Write::write_all(&mut f, format!("id {id_now:x?} jason {jason:x} lucia {lucia:x} done {} tried {} borrowed {} | {m}
+", PARTNER_DONE.load(Ordering::Relaxed), PARTNER_TRIED.load(Ordering::Relaxed), is_borrowed()).as_bytes())); };
+    dbg("tick");
+    let Some(id) = id_now else { return };
     if id == jason {
         PARTNER_DONE.store(false, Ordering::Relaxed);
         PARTNER_TRIED.store(0, Ordering::Relaxed);
@@ -257,6 +261,7 @@ pub fn tick(g: &Game) {
     }
     let wait = crate::scriptthread::call(|| transitioning() || native(PLAYER_PED_ID, &[]).is_none_or(|r| busy([r[0], r[1]]).is_some()));
     if wait != Some(false) {
+        dbg(&format!("waiting {wait:?}"));
         return;
     }
     PARTNER_TRIED.fetch_add(1, Ordering::Relaxed);
@@ -265,6 +270,7 @@ pub fn tick(g: &Game) {
         PARTNER_DONE.store(true, Ordering::Relaxed);
         PARTNER_ON.store(true, Ordering::Relaxed);
     }
+    dbg(&format!("tried: {msg}"));
     log!("swap: switched to Lucia, partner replacement: {msg}");
 }
 

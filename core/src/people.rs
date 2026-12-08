@@ -184,11 +184,20 @@ fn valid_ped(key: u64) -> bool {
 }
 
 pub fn spawn_story(g: &Game, key: u64) -> Result<[u64; 2], String> {
+    spawn_story_capped(g, key, true)
+}
+
+/// The partner replacement replaces a lead, so the story-character cap does not apply to it.
+pub fn spawn_story_uncapped(g: &Game, key: u64) -> Result<[u64; 2], String> {
+    spawn_story_capped(g, key, false)
+}
+
+fn spawn_story_capped(g: &Game, key: u64, cap: bool) -> Result<[u64; 2], String> {
     let Ok(me) = crate::game::player_ped(g) else { return Err("no player".into()) };
     let Some(p) = crate::game::world_position(me) else { return Err("no player".into()) };
     let ptr = |a: u64| read::<u64>(a).filter(|&v| crate::mem::ptr_ok(v)).unwrap_or(0);
     let story = peds_near(g, me, p, 300.0).into_iter().filter(|&e| read::<u64>(ptr(e + 0x20) + 0x60).is_some_and(|k| is_story(g, k))).count();
-    if story >= STORY_MAX {
+    if cap && story >= STORY_MAX {
         return Err(format!("{story} story characters around already ({STORY_MAX} at a time, they are heavy)"));
     }
     if !valid_ped(key) {
