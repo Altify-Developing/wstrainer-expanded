@@ -1,8 +1,8 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
 //! Teleport > Landmarks: a fixed list of places. Right / Enter goes there, Left saves where you
-//! stand as that place. No verified GTA VI coordinates exist yet, so the list ships empty and the
-//! positions live in landmarks.txt beside the mod (`Name=x,y,z` per line; share it, edit it).
+//! stand as that place. Defaults come from DEFAULTS (read from the game scripts, not visited in
+//! game); landmarks.txt beside the mod (`Name=x,y,z` per line; share it, edit it) overrides them.
 
 use crate::lang::tr;
 use crate::locate::Game;
@@ -41,11 +41,20 @@ pub const IDS: [usize; PLACES.len()] = {
     a
 };
 
+/// Built-in positions, by PLACES index. Strip club: a floor spot inside the club, from the club
+/// program 0x074C5C69 (interior box centred -6373.5, 3575.5, 8.5; stage -6368.2, 3558.8, 7.1;
+/// cage -6371.4, 3589.7, 7.1). The others are unknown.
+pub const DEFAULTS: [Option<[f32; 3]>; PLACES.len()] = {
+    let mut a = [None; PLACES.len()];
+    a[12] = Some([-6382.16, 3563.26, 6.69]);
+    a
+};
+
 static AT: Mutex<Option<Vec<Option<[f32; 3]>>>> = Mutex::new(None);
 const FILE: &str = "landmarks.txt";
 
 fn parse(text: &str) -> Vec<Option<[f32; 3]>> {
-    let mut v = vec![None; PLACES.len()];
+    let mut v = DEFAULTS.to_vec();
     for l in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
         let Some((name, xyz)) = l.split_once('=') else { continue };
         let n: Vec<f32> = xyz.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -121,6 +130,8 @@ mod tests {
         let v = super::parse("# c\nvice beach=1,2,3\nGellhorn Raceway = 4.5, -6, 7\nnowhere=1,2,3\nAmbrosia=1,2\n");
         assert_eq!(v[2], Some([1.0, 2.0, 3.0]));
         assert_eq!(v[6], Some([4.5, -6.0, 7.0]));
-        assert_eq!(v.iter().flatten().count(), 2);
+        assert_eq!(v.iter().flatten().count(), 2 + super::DEFAULTS.iter().flatten().count());
+        assert_eq!(v[12], super::DEFAULTS[12]);
+        assert_eq!(super::parse("Strip club=1,2,3")[12], Some([1.0, 2.0, 3.0]));
     }
 }
