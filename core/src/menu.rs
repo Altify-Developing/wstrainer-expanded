@@ -1304,7 +1304,7 @@ pub fn tick(g: &Game) {
         if down && !HELD.swap(true, Ordering::Relaxed) {
             if let Some((_, _, action)) = prompt() {
                 *PROMPT.lock().unwrap() = None;
-                let s = if action == crate::resume::ACTION { crate::resume::go(g) } else if action == crate::larp::SWITCH_ACTION { crate::larp::switch_layout() } else { run_action(g, action) };
+                let s = if action == crate::resume::ACTION { crate::resume::go(g) } else if action == crate::larp::SWITCH_ACTION { crate::larp::switch_layout() } else if action == crate::swap::PARTNER_ACTION { crate::swap::partner_go(g) } else { run_action(g, action) };
                 log!("menu: prompt: {s}");
                 MENU.lock().unwrap().status = s.clone();
                 *TOAST_CLOSED.lock().unwrap() = Some((s, std::time::Instant::now()));

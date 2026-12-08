@@ -3,7 +3,7 @@ use crate::locate::Game;
 use crate::log;
 use crate::scriptthread::{PLAYER_PED_ID, native};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 const GET_PLAYER_INDEX: u64 = 0x26A8_372B_B81C_7A4F;
 const CHANGE_PLAYER_TO_PED: u64 = 0x0AB7_68C9_0340_657C;
@@ -204,6 +204,17 @@ pub fn back_to_me() -> String {
 }
 
 // Partner replacement: when the game's own character switch lands on Lucia, play a saved person instead.
+/// F6 prompt action: swap Lucia for the partner now.
+pub const PARTNER_ACTION: usize = 9003;
+static PARTNER_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn partner_go(g: &Game) -> String {
+    PARTNER_GO.store(true, Ordering::Relaxed);
+    PARTNER_TRIED.store(0, Ordering::Relaxed);
+    tick_now(g);
+    "becoming your partner".into()
+}
+
 pub const PARTNER_SET_LABEL: &str = "Set nearest person as my partner";
 pub const PARTNER_CLEAR_LABEL: &str = "Clear partner replacement";
 const GET_CURRENT_PLAYER_ID: u64 = 0x726F_FB79_50D1_EB82;
@@ -260,6 +271,10 @@ fn transitioning() -> bool {
 
 /// Called every ~2 s: watches the game's current lead and swaps Lucia for the saved partner.
 pub fn tick(g: &Game) {
+    tick_now(g);
+}
+
+fn tick_now(g: &Game) {
     let Some((model, outfit)) = *PARTNER.lock().unwrap() else { return };
     let [jason, lucia] = crate::character::LEADS;
     let id_now = crate::scriptthread::cmd(GET_CURRENT_PLAYER_ID, &[]).map(|r| r[0] as u32);
@@ -293,6 +308,18 @@ pub fn tick(g: &Game) {
     let wait = crate::scriptthread::call(|| transitioning() || native(PLAYER_PED_ID, &[]).is_none_or(|r| busy([r[0], r[1]]).is_some()));
     if wait != Some(false) {
         dbg(&format!("waiting {wait:?}"));
+        return;
+    }
+    // the game's switch may still be scripting Lucia (walking her to a car for minutes): ask instead
+    // of taking over, and swap only when the player presses F6
+    if !PARTNER_GO.swap(false, Ordering::Relaxed) {
+        static OFFERED: AtomicU64 = AtomicU64::new(0);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if now >= OFFERED.load(Ordering::Relaxed) + 30 {
+            OFFERED.store(now, Ordering::Relaxed);
+            crate::menu::offer_prompt("F6: become your partner (replaces Lucia)", PARTNER_ACTION, std::time::Duration::from_secs(30));
+        }
+        dbg("offered");
         return;
     }
     PARTNER_TRIED.fetch_add(1, Ordering::Relaxed);
