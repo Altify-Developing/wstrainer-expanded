@@ -32,7 +32,7 @@ fn call(g: &Game, rva: u64, a: u64, b: u64) -> u64 {
 }
 
 fn model_of(e: u64) -> u64 {
-    read::<u64>(e + 0x20).filter(|&m| crate::mem::ptr_ok(m)).and_then(|m| read::<u64>(m + 0x60)).unwrap_or(0)
+    read::<u64>(e + 0x20).filter(|&m| crate::mem::ptr_ok(m)).and_then(|m| read::<u64>(m + 0x60).map(|k| crate::swap::true_key(m, k))).unwrap_or(0)
 }
 
 fn outfits(g: &Game, model: u64) -> Vec<u32> {
@@ -541,6 +541,7 @@ fn add_detail(g: &Game, e: u64, ped: [u64; 2]) {
         return;
     }
     let (mesh, worn) = parts(g, e);
+    crate::log!("outfit: detail for {:016x}: upper mesh {mesh:016x}, slots {:08x?}", model_of(e), worn.iter().map(|x| x.2).collect::<Vec<_>>());
     let has = |s: u32| worn.iter().any(|x| x.2 == s);
     if mesh == FEMALE_UPPER && hold_kits(g, DETAIL_MODEL) {
         for (kit, slot) in DETAIL {

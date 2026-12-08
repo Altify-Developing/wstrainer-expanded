@@ -432,3 +432,11 @@ mod tests {
         assert_eq!(super::parse_partner("x"), None);
     }
 }
+
+/// The real model key of the model info `mi`: the partner's own key when the swap made it report Lucia's.
+pub(crate) fn true_key(mi: u64, reported: u64) -> u64 {
+    match *APPLIED.lock().unwrap() {
+        Some(a) if reported == LUCIA_KEY && a.partner_mi == mi => a.partner,
+        _ => reported,
+    }
+}
