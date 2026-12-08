@@ -46,6 +46,7 @@ mod moves;
 mod natives;
 mod outfit;
 mod padmenu;
+mod pedtest;
 mod people;
 mod player;
 mod positions;
@@ -195,6 +196,7 @@ pub extern "C" fn ws_stop() {
     esp::remove();
     spawn::cancel();
     director::release_all();
+    pedtest::shutdown();
     spawn::release_all();
     outfit::release_kits();
     scriptthread::remove();
@@ -282,6 +284,7 @@ fn run() {
                 robbery::devcmd_file(&g);
                 events::devcmd_file(&g);
             });
+            guard("pedtest", || pedtest::tick(&g));
         }
         let n12 = dev && pressed(VK_F12);
         if n12 && !f12 {
