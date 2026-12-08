@@ -105,8 +105,14 @@ const BREAST: [f32; 3] = [0.85, 0.9, 0.7];
 /// Butt: down (x) nearly as much as back (y), a little sideways, so it rounds instead of shelving.
 const BUTT: [f32; 3] = [0.8, 0.7, 0.85];
 /// Outer hip helpers: mostly sideways, for fuller hips and outer cheeks.
-const HIP: [f32; 3] = [0.6, 0.7, 1.0];
-const HIP_SHARE: f32 = 0.75;
+const HIP: [f32; 3] = [0.7, 0.6, 1.3];
+const HIP_SHARE: f32 = 1.2;
+/// Outward shift of the outer hip helpers per unit of growth (metres), for a wider silhouette.
+const HIP_OUT_M: f32 = 0.015;
+/// Tuck bones: no scale, a shift in skeleton root space per unit of growth (x outward on the
+/// bone's side, y backward, z up), to pull low edges in under clothing hems.
+/// 497 / 504: the lower breast child; 81: the low centre bone between the cheeks.
+const TUCKS: [(u32, [f32; 3]); 3] = [(0x15B4_A0CF, [-0.004, 0.006, 0.004]), (0x5E8B_E823, [-0.004, 0.006, 0.004]), (0x8F1A_A0F9, [0.0, -0.004, 0.008])];
 /// Outer hip helpers of the butt (78 / 84 on Lucia's rig).
 const OUTER_HIPS: [u32; 2] = [0xDC0A_C9BD, 0xFDC3_79BB];
 /// Nipple bones at the breast tip (496 / 503): counter-scaled so the areola stays near its
@@ -122,11 +128,11 @@ const NONE: Part = part(&[], &[], EVEN, 1.0, 0.6, [0.0; 3], 10.0, None);
 /// Bone numbers are Lucia's (other leads share the rig). Root space: x left, -y forward, z up.
 const BONES: [Part; N] = [
     // breast L (0xb9f605fe, bone 495) / R (0x9588b38e, 502); their sibling helpers 498 / 505
-    part(&[0xB9F6_05FE, 0x9588_B38E], &[0xD162_4A07, 0xEC1E_6328, 0x357C_CAC0, 0xC20A_F69B], BREAST, 1.0, 0.3, [GROW_UP_M, 0.006, -0.006], -1.5, None),
+    part(&[0xB9F6_05FE, 0x9588_B38E], &[0xD162_4A07, 0xEC1E_6328, 0x357C_CAC0, 0xC20A_F69B, 0x15B4_A0CF, 0x5E8B_E823], BREAST, 1.0, 0.3, [GROW_UP_M, 0.006, -0.006], -1.5, None),
     NONE,
     // MH_L_Butt (77) and its mirror 83; soft: RB_L_Hip 36 / 72 and outer hip helpers 78 / 84.
     // Local x points down, y forward, z sideways: the centre moves down and back.
-    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB, 0x5705_BDD7, 0x948E_8A84], BUTT, 0.85, 0.55, [0.0, -0.008, 0.004], -0.8, None),
+    part(&[0x3082_960E, 0xA6CB_B422], &[0xC261_9D2C, 0x5989_73DE, 0xDC0A_C9BD, 0xFDC3_79BB, 0x5705_BDD7, 0x948E_8A84, 0x8F1A_A0F9], BUTT, 0.85, 0.55, [0.0, -0.008, 0.004], -0.8, None),
     // thigh twist helpers at mid thigh: L 33, 35 / R 69, 71 (the roll bones at the hip barely skin)
     part(&[0x15D3_296B, 0x84AF_C49B, 0x953F_F967, 0xA716_77D5], &[], EVEN, 1.0, 0.6, [0.0; 3], 1.5, Some([0.03, 0.013, -0.417])),
     // calf muscle helpers behind the shin: L 25, 26 / R 61, 62 (22 / 58 carry the foot: stumps)
@@ -676,9 +682,9 @@ fn before(ctx: u64, args: [u64; 3]) {
                 }
                 apply(slot, bone.def, axes(f[p], bone), wrote);
             }
-            if !bone.soft && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
-                let steps = if p == 0 { f[LIFT] - 1.0 } else { 0.0 };
-                let (d, r) = mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() })));
+            if (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
+                let steps = if p == 0 && !bone.soft { f[LIFT] - 1.0 } else { 0.0 };
+                let (d, r) = if bone.soft { ([0.0; 3], QI) } else { mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() }))) };
                 lift(pool, bone, f[p], steps, d, r, wrote);
             }
         }
@@ -855,6 +861,16 @@ fn zout_of(b: &Bone) -> f32 {
 /// `push[2]` is a sideways shift away from the body's midline: its sign per bone comes from
 /// where the bone's local z points in the rest pose, so each side moves outward (keeps the
 /// cleavage and the cleft instead of growing toward the middle).
+/// A root-space shift (x mirrored to the bone's side) in the bone's parent frame.
+fn tuck(t: [f32; 3], b: &Bone) -> [f32; 3] {
+    if b.chain.is_empty() {
+        return [0.0; 3];
+    }
+    let side = if b.rest[0] < 0.0 { -1.0 } else { 1.0 };
+    let qp = b.chain.iter().fold(QI, |acc, c| qmul(acc, c.1));
+    qrot(conj(qp), [t[0] * side, t[1], t[2]])
+}
+
 fn outward(push: [f32; 3], b: &Bone) -> [f32; 3] {
     [push[0], push[1], push[2] * zout_of(b)]
 }
@@ -1104,6 +1120,13 @@ fn build(ctx: u64) -> Option<Cache> {
                 }
                 if NIPPLES.contains(&h) {
                     bone.counter = true;
+                }
+                if OUTER_HIPS.contains(&h) {
+                    bone.push = outward([0.0, 0.0, HIP_OUT_M], bone);
+                }
+                if let Some(&(_, t)) = TUCKS.iter().find(|t| t.0 == h) {
+                    bone.share = 0.0;
+                    bone.push = tuck(t, bone);
                 }
             }
             v
