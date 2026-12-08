@@ -376,8 +376,12 @@ pub fn tick(g: &Game) {
         return;
     }
     NEXT_PAINT.store(now + RAINBOW_GAP, Ordering::Relaxed);
-    // only the car you are in: the nearest car can be one beside you in traffic
-    let car = my_vehicle(g);
+    // only the car you are in: the nearest car can be one beside you in traffic. refresh_mine
+    // above may have just asked: reuse that answer instead of a second script-thread wait
+    let car = match reuse_answer(*MINE.lock().unwrap(), Instant::now()) {
+        Some(v) => v,
+        None => my_vehicle(g),
+    };
     let old = *PAINTED.lock().unwrap();
     if old.is_some_and(|(v, _, _)| Some(v) != car) {
         unpaint(g);
@@ -448,6 +452,22 @@ pub(crate) fn my_vehicle_now(g: &Game) -> Option<u64> {
     MINE_WANTED.store(now_ms(), Ordering::Relaxed);
     let last = *MINE.lock().unwrap();
     fresh_answer(last, Instant::now()).filter(|&v| crate::spawn::is_live_vehicle(g, v))
+}
+
+/// How old a my_vehicle answer may be for the worker to use it again in the same tick.
+const MINE_REUSE: Duration = Duration::from_millis(200);
+
+/// Some(answer) when my_vehicle answered within MINE_REUSE (on foot included), else None: ask.
+fn reuse_answer(last: Option<(Option<u64>, Instant)>, now: Instant) -> Option<Option<u64>> {
+    last.filter(|(_, at)| now.saturating_duration_since(*at) < MINE_REUSE).map(|(v, _)| v)
+}
+
+/// The car you are in, or when on foot (or the script thread does not answer) the nearest car
+/// within `r` m. For the menu's car actions, which are meant for a car next to you as well but
+/// must not pick the car beside you in traffic while you are in your own. Worker only (waits up
+/// to scriptthread::POLL).
+pub(crate) fn mine_or_nearest(g: &Game, r: f32) -> Option<u64> {
+    my_vehicle(g).or_else(|| crate::spawn::nearest_vehicle(g, r)).filter(|&v| v != 0)
 }
 
 /// The cached car if the answer is younger than MINE_FRESH.
@@ -649,6 +669,17 @@ junk
         assert_eq!(fresh_answer(Some((Some(5), t)), t + MINE_FRESH), None, "too old: no car");
         // a clock read before the answer (another thread) is not an underflow
         assert_eq!(fresh_answer(Some((Some(5), later(10))), t), Some(5));
+    }
+
+    #[test]
+    fn rainbow_reuses_only_a_just_made_answer() {
+        let t = Instant::now();
+        let later = |ms| t + Duration::from_millis(ms);
+        assert_eq!(reuse_answer(None, t), None, "never asked: ask");
+        assert_eq!(reuse_answer(Some((Some(5), t)), later(50)), Some(Some(5)));
+        assert_eq!(reuse_answer(Some((None, t)), later(50)), Some(None), "on foot is an answer too");
+        assert_eq!(reuse_answer(Some((Some(5), t)), t + MINE_REUSE), None, "older: ask again");
+        assert_eq!(reuse_answer(Some((Some(5), later(10))), t), Some(Some(5)));
     }
 
     #[test]

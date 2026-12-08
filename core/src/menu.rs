@@ -845,7 +845,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         PARTNER_SET => crate::swap::set_partner(g),
         PARTNER_CLEAR => crate::swap::clear_partner(),
         k @ TOGGLE.. => format!("{} {}", tr(crate::toggles::NAMES[k - TOGGLE]), if crate::toggles::toggle(k - TOGGLE) { tr("on") } else { tr("off") }),
-        40 => match crate::spawn::nearest_vehicle(g, 3.0) {
+        40 => match crate::vehx::mine_or_nearest(g, 3.0) {
             Some(v) => {
                 let base = g.base;
                 let r = crate::scriptthread::call(move || {
@@ -969,19 +969,19 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             format!("{} {}", ROOT[i], if on { "on" } else { "off" })
         }
         29 => if crate::player::heal(g, ped) { "healed".into() } else { "could not heal".into() },
-        30 => match crate::spawn::nearest_vehicle(g, 3.0) {
+        30 => match crate::vehx::mine_or_nearest(g, 3.0) {
             Some(v) if crate::player::fix_car(g, v) => "car repaired".into(),
             _ => "get in or next to a car first".into(),
         },
         31 => time_of_day(g, true),
-        32 => match crate::spawn::nearest_vehicle(g, 3.0) {
+        32 => match crate::vehx::mine_or_nearest(g, 3.0) {
             Some(v) => match crate::spawn::clear_slot(g, v, crate::spawn::TRACKER_SLOT) {
                 0 => "this car has no tracker".into(),
                 _ => "tracker removed".into(),
             },
             None => "get in or next to a car first".into(),
         },
-        22 => match crate::spawn::nearest_vehicle(g, 3.0) {
+        22 => match crate::vehx::mine_or_nearest(g, 3.0) {
             Some(veh) => crate::garage::make_active(g, ped, veh).unwrap_or_else(|e| format!("not made yours: {e}")),
             None => "get in a car first".into(),
         },
@@ -1044,14 +1044,14 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             Err(e) => e,
         },
         14 => {
-            let v = crate::spawn::nearest_vehicle(g, 3.0).unwrap_or_else(|| crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed));
+            let v = crate::vehx::mine_or_nearest(g, 3.0).unwrap_or_else(|| crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed));
             if v == 0 {
                 return "no vehicle".into();
             }
             crate::spawn::set_paint(g, v, None).map_or("could not paint".into(), |h| format!("paint {h:#x}"))
         }
         15 => {
-            let v = crate::spawn::nearest_vehicle(g, 3.0).unwrap_or_else(|| crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed));
+            let v = crate::vehx::mine_or_nearest(g, 3.0).unwrap_or_else(|| crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed));
             if v == 0 {
                 return "no vehicle".into();
             }
@@ -1101,7 +1101,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
             let ok = if *preset { crate::spawn::apply_vehicle_preset(g, v, *item) > 0 } else { crate::spawn::install_item(g, v, *item) };
             if ok { format!("{name} ({}/{}): {r}", i + 1, list.len()) } else { format!("{name}: could not install") }
         }
-        19 | 33 => match crate::spawn::nearest_vehicle(g, 6.0) {
+        19 | 33 => match crate::vehx::mine_or_nearest(g, 6.0) {
             Some(v) => crate::spawn::randomize(g, v, i == 33),
             None => "no vehicle within 6 m".into(),
         },

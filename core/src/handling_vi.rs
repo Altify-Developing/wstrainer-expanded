@@ -574,7 +574,7 @@ pub fn devcmd(g: &Game, args: &[&str]) -> String {
         ["diff" | "verify" | "preset", ..] => return crate::handling_lab::devcmd(g, args),
         _ => return format!("usage: handling chain | handling dump | {}", crate::handling_lab::USAGE),
     };
-    let Some(v) = crate::spawn::nearest_vehicle(g, 3.0) else { return "no vehicle within 3 m".into() };
+    let Some(v) = crate::vehx::mine_or_nearest(g, 3.0) else { return "no vehicle within 3 m".into() };
     let m = Live;
     let c = match chain(&m, g.base, v) {
         Ok(c) => c,
