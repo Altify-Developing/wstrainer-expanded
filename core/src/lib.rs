@@ -27,6 +27,7 @@ mod game;
 mod garage;
 mod gamethread;
 mod handling;
+mod handling_vi;
 mod height;
 mod hotkey;
 mod scriptthread;

@@ -588,7 +588,7 @@ fn tick_now(g: &Game) {
 }
 
 /// Dev command channel (dev builds only): each line of devcmd.txt beside the log runs once, then
-/// the file is cleared. size <part> <k> | undress | restore | heading <deg> | playas <key hex> <name> | mark <text>
+/// the file is cleared. handling chain (read-only) | size <part> <k> | undress | restore | heading <deg> | playas <key hex> <name> | mark <text>
 pub fn devcmd(g: &Game) {
     let Some(path) = crate::log::beside("devcmd.txt") else { return };
     // move the file aside first, so lines written while these run land in a new devcmd.txt
@@ -695,6 +695,7 @@ pub fn devcmd(g: &Game) {
             ["pose", rest @ ..] => crate::moves::pose_cmd(g, rest),
             ["group", rest @ ..] => crate::moves::group_cmd(g, rest),
             ["height", rest @ ..] => crate::height::devcmd(g, rest),
+            ["handling", rest @ ..] => crate::handling_vi::devcmd(g, rest),
             ["mark", ..] => String::new(),
             _ => "unknown".into(),
         };
