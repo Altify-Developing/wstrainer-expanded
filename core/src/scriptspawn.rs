@@ -33,7 +33,7 @@ fn program() -> u64 {
     unsafe { f(ctx) }
 }
 
-fn token_for(hash: u64) -> u32 {
+pub fn token_for(hash: u64) -> u32 {
     find(hash).map_or(0, |(k, _)| k)
 }
 

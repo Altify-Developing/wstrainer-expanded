@@ -1,0 +1,280 @@
+// worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
+
+//! World > Random events: start one of the game's ambient / emergent event programs on demand,
+//! stop what we started. EXPERIMENTAL, not tested live. See mod-src\EVENTS.md.
+//!
+//! The game launches every script program through one helper in the shared library
+//! (program 0x08D17348, func_74470A then func_4B6DD1 / Method_12 of type_CD10FB42B0891F79):
+//!   1. `_0xC1D326E309B1F532(hash, cancelToken, typeof(type_4EA3FF3F5A0CAF96).TypeHandle)`
+//!      requests the program and returns an awaitable (we do not await it, we poll instead);
+//!   2. `START_NEW_SCRIPT_WITH_NAME_HASH(hash, args, stack, flags)` runs it (kind 0 of the
+//!      launch descriptor Cells3 {kind, hash, stack}); kind 1 uses `_START_NEW_SCRIPT_WITH_ARGS`;
+//!   3. `SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED`.
+//! No event program hash is pushed by any other script: the event programs are chosen from data
+//! (world points / script areas in the map data), not from a script table, so we start them by
+//! name hash here. Each event script places itself around the player (it reads the player's
+//! position at start), so no teleport is offered.
+
+use crate::locate::Game;
+use crate::log;
+use crate::scriptthread::{self as st, native};
+use std::sync::Mutex;
+use std::time::Duration;
+
+const REQUEST_SCRIPT_ASYNC: u64 = 0xC1D3_26E3_09B1_F532;
+const HAS_SCRIPT_WITH_NAME_HASH_LOADED: u64 = 0xBB37_C9E0_E033_A2A5;
+const START_NEW_SCRIPT_WITH_NAME_HASH: u64 = 0x5ACC_C56D_14E3_983C;
+const SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED: u64 = 0x9837_C9E1_AF8D_C5EA;
+const DOES_SCRIPT_WITH_NAME_HASH_EXIST: u64 = 0x609D_7D7B_5CB1_768B;
+const IS_THREAD_ACTIVE: u64 = 0x2705_9BE8_B916_51C9;
+const TERMINATE_THREAD: u64 = 0xBF15_E5AD_7812_AD51;
+/// The type handle the shared launcher passes to the request (type_4EA3FF3F5A0CAF96).
+const REQUEST_TYPE: u64 = 0x4EA3_FF3F_5A0C_AF96;
+/// GTA V's default; the VI launch descriptor's stack (Cells3 f_8) comes from data and is unknown.
+const DEFAULT_STACK: u64 = 3650;
+
+const fn joaat(s: &str) -> u32 {
+    let b = s.as_bytes();
+    let mut h: u32 = 0;
+    let mut i = 0;
+    while i < b.len() {
+        let c = if b[i] >= b'A' && b[i] <= b'Z' { b[i] + 32 } else { b[i] };
+        h = h.wrapping_add(c as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+        i += 1;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+/// (friendly name, program). Robberies live in robbery.rs (Story > Robberies) and are left out.
+pub const EVENTS: [(&str, &str); 60] = [
+    ("Street race challenger (green car, freeway)", "freewaychallenge"),
+    ("Street racer meet", "streetracermeet"),
+    ("Freeway chase", "freewaychase"),
+    ("Street fight challenge", "fightchallenge"),
+    ("Basketball challenge (downtown)", "basketballchallengedowntown"),
+    ("Drone race", "dronerace"),
+    ("Vehicle racing", "vehicleracing"),
+    ("Car crash", "carcrash"),
+    ("Car bomb", "carbomb"),
+    ("Highway heist accident", "highwayheistaccident"),
+    ("Emergency landing", "emergencylanding"),
+    ("Emergency landing (Kolt)", "emergencylandingkolt"),
+    ("Boat disaster", "boatdisaster"),
+    ("Stalled watercraft", "stalledwatercraft"),
+    ("Stuck vehicle", "stuckvehicle"),
+    ("Pilot car", "pilotcar"),
+    ("Hunting accident", "huntingaccident"),
+    ("Bridge jumpers", "bridgejumpers"),
+    ("Runaway cow", "runawaycow"),
+    ("Visit the cow", "visitcow"),
+    ("Dog thief", "dogthief"),
+    ("Watercraft dog", "watercraftdog"),
+    ("Feral pet house", "feralpethouse"),
+    ("Mugging (mobility scooter)", "muggingmobilityscooter"),
+    ("Alley ambush", "alleyambush"),
+    ("Drive-by (AI)", "drivebyai"),
+    ("Drive-by on you", "drivebyplayer"),
+    ("Vehicle hit squad", "vehiclehitsquad"),
+    ("Carjacking fight back", "carjackingfightback"),
+    ("Carjacking cat", "carjackingcat"),
+    ("Your car gets carjacked", "playervehiclecarjacking"),
+    ("Gang escape", "gangescape"),
+    ("Gang execution", "gangexecution"),
+    ("Gang car following you", "gangcarfollow"),
+    ("Gang initiation", "ganginitiation"),
+    ("Cop pat-down", "coppatdown"),
+    ("Cops scatter", "copscatter"),
+    ("Rogue deputy", "roguedeputyemergent"),
+    ("SWAT raid", "swatraid"),
+    ("Sniper target", "emergentsnipertarget"),
+    ("Gun owner", "emergentgunowner"),
+    ("Senior vigilante", "seniorvigilante"),
+    ("Killer Karen confrontation", "killerkarenconfrontation"),
+    ("Busybody neighbour", "busybodyneighbournemesis"),
+    ("Gas pump confrontation", "gasfillupconfrontation"),
+    ("Drive-thru meltdown", "drivethrumeltdown"),
+    ("Nervous clerk", "nervousclerk"),
+    ("Cashier quits", "cashierquits"),
+    ("Cashier selfie", "cashierselfie"),
+    ("Busted cheater", "bustedcheater"),
+    ("Separated couple", "separatedcouple"),
+    ("Naked John", "nakedjohn"),
+    ("Tourist photo", "touristphoto"),
+    ("Dumpster ped", "dumpsterped"),
+    ("Creepy clown (elevator)", "creepyclownelevator"),
+    ("Freeway protests", "freewayprotests"),
+    ("Yard sale", "yardsale"),
+    ("Bulletproof demonstration", "bulletproofdemonstration"),
+    ("UFO seeker", "ufoseeker"),
+    ("Haunted freeway", "hauntedfreeway"),
+];
+
+pub const BASE: usize = 3400;
+pub const STOP: usize = BASE;
+pub const FIRST: usize = BASE + 1;
+pub const END: usize = FIRST + EVENTS.len();
+pub const IDS: [usize; 1 + EVENTS.len()] = {
+    let mut a = [0; 1 + EVENTS.len()];
+    let mut i = 0;
+    while i < a.len() {
+        a[i] = BASE + i;
+        i += 1;
+    }
+    a
+};
+
+/// (event index, thread id) of what we started.
+static STARTED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+
+fn hash(i: usize) -> u64 {
+    u64::from(joaat(EVENTS[i].1))
+}
+
+fn has_request_type() -> bool {
+    crate::scriptspawn::owns(REQUEST_TYPE)
+}
+
+pub fn index(name: &str) -> Option<usize> {
+    let n = name.to_ascii_lowercase();
+    EVENTS.iter().position(|e| e.1 == n).or_else(|| EVENTS.iter().position(|e| e.1.contains(&n) || e.0.to_ascii_lowercase().contains(&n)))
+}
+
+fn loaded(h: u64) -> Option<bool> {
+    st::call(move || native(HAS_SCRIPT_WITH_NAME_HASH_LOADED, &[h]).map(|r| r[0] & 0xff != 0)).flatten()
+}
+
+pub fn start(i: usize, stack: u64) -> String {
+    let (name, prog) = EVENTS[i];
+    let h = hash(i);
+    match st::call(move || native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0)).flatten() {
+        Some(true) => {}
+        Some(false) => return format!("{name}: program {prog} not in the game files"),
+        None => return format!("{name}: script thread busy or command not bound"),
+    }
+    if loaded(h) != Some(true) {
+        // The request lives in a thread whose program imports the shared library's type table.
+        let req = st::call_in(0, has_request_type, Duration::from_secs(5), move || {
+            let tok = crate::scriptspawn::token_for(REQUEST_TYPE);
+            if tok == 0 {
+                return Err("no request type token");
+            }
+            native(REQUEST_SCRIPT_ASYNC, &[h, 0, u64::from(tok)]).ok_or("request command not bound").map(|_| ())
+        });
+        match req {
+            Some((Ok(()), t)) => log!("events: requested {prog} ({h:#x}) from thread {t}"),
+            Some((Err(e), _)) => log!("events: request {prog}: {e}"),
+            None => log!("events: no thread with the request type ran the request"),
+        }
+        let mut ok = false;
+        for _ in 0..100 {
+            if loaded(h) == Some(true) {
+                ok = true;
+                break;
+            }
+            if !crate::nap(Duration::from_millis(100)) {
+                break;
+            }
+        }
+        if !ok {
+            return format!("{name}: program did not load (try again, or nearer a place it happens)");
+        }
+    }
+    let r = st::call(move || {
+        let args = [0u64; 8];
+        let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, args.as_ptr() as u64, stack, 0]).map(|r| r[0] as u32 as u64);
+        native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
+        t
+    })
+    .flatten();
+    match r {
+        Some(0) | None => format!("{name}: start refused"),
+        Some(t) => {
+            log!("events: started {prog} ({h:#x}) thread {t} stack {stack}");
+            STARTED.lock().unwrap().push((i, t));
+            format!("{name} started")
+        }
+    }
+}
+
+pub fn stop_all() -> String {
+    let ids: Vec<(usize, u64)> = std::mem::take(&mut *STARTED.lock().unwrap());
+    let r = st::call(move || {
+        let mut n = 0;
+        for (_, t) in ids {
+            if native(IS_THREAD_ACTIVE, &[t, 0]).is_some_and(|r| r[0] & 0xff != 0) {
+                native(TERMINATE_THREAD, &[t]);
+                n += 1;
+            }
+        }
+        n
+    });
+    match r {
+        Some(n) => format!("stopped {n} event(s)"),
+        None => "script thread busy".into(),
+    }
+}
+
+pub fn label(t: usize) -> String {
+    match t {
+        STOP => "Stop event".into(),
+        t @ FIRST..END => EVENTS[t - FIRST].0.into(),
+        _ => String::new(),
+    }
+}
+
+pub fn help(t: usize) -> &'static str {
+    match t {
+        STOP => "Ends every random event worldsmith started",
+        _ => "Starts this random event around you now (experimental; some only make sense on a road, freeway or in water)",
+    }
+}
+
+pub fn activate(_g: &Game, t: usize) -> String {
+    match t {
+        STOP => stop_all(),
+        t @ FIRST..END => {
+            // Loading can take seconds: run off the menu thread.
+            std::thread::spawn(move || {
+                let out = start(t - FIRST, DEFAULT_STACK);
+                log!("events: {out}");
+            });
+            format!("starting {}...", EVENTS[t - FIRST].0)
+        }
+        _ => String::new(),
+    }
+}
+
+/// Dev commands from mods\worldsmith\eventcmd.txt (one per line, file removed after):
+/// `event list` | `event stop` | `event <name> [stack]` (program name or part of the friendly name).
+pub fn devcmd_file(_g: &Game) {
+    let Some(path) = crate::log::beside("eventcmd.txt") else { return };
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let _ = std::fs::remove_file(&path);
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let out = match w.as_slice() {
+            ["event", "list"] => EVENTS.iter().map(|e| e.1).collect::<Vec<_>>().join(", "),
+            ["event", "stop"] => stop_all(),
+            ["event", name, rest @ ..] => match index(name) {
+                Some(i) => start(i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
+                None => format!("no event {name}"),
+            },
+            _ => "usage: event list|stop|<name> [stack]".into(),
+        };
+        log!("eventcmd: {line} -> {out}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn joaat_matches_names_programs() {
+        assert_eq!(super::joaat("freewaychallenge"), 0xE275_26D0);
+        assert_eq!(super::joaat("streetracermeet"), 0xED91_2B03);
+        assert_eq!(super::joaat("fightchallenge"), 0xD8EA_D8ED);
+    }
+}
