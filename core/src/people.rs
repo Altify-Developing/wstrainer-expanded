@@ -103,7 +103,12 @@ pub(crate) fn name_of(_g: &Game, key: u64) -> String {
 }
 
 pub(crate) fn adult(_g: &Game, key: u64) -> bool {
-    models().iter().find(|m| m.0 == key).is_some_and(|m| m.1 != "?" && !["baby", "toddler", "kid", "child", "teen", "minor"].iter().any(|w| m.1.contains(w)))
+    models().iter().find(|m| m.0 == key).is_some_and(|m| adult_name(&m.1))
+}
+
+/// A named model whose name has none of the child words (also used by pedtest's filter).
+pub(crate) fn adult_name(name: &str) -> bool {
+    name != "?" && !["baby", "toddler", "kid", "child", "teen", "minor"].iter().any(|w| name.contains(w))
 }
 
 fn chosen() -> (u64, String) {

@@ -696,6 +696,7 @@ pub fn devcmd(g: &Game) {
             ["group", rest @ ..] => crate::moves::group_cmd(g, rest),
             ["height", rest @ ..] => crate::height::devcmd(g, rest),
             ["handling", rest @ ..] => crate::handling_vi::devcmd(g, rest),
+            ["pedtest", rest @ ..] => crate::pedtest::devcmd(g, rest),
             ["mark", ..] => String::new(),
             _ => "unknown".into(),
         };
@@ -823,7 +824,7 @@ pub fn skin(g: &Game, w: &[&str]) -> String {
     skin_on(g, me, w)
 }
 
-fn skin_on(g: &Game, me: u64, w: &[&str]) -> String {
+pub(crate) fn skin_on(g: &Game, me: u64, w: &[&str]) -> String {
     let f = |i: usize| w.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
     let c = |h: u64, a: &[u64]| crate::scriptthread::entity_cmd(g.base, me, h, a).is_some();
     let b = |x: f32| u64::from(x.to_bits());
@@ -1058,6 +1059,7 @@ extern "system" fn detour(a: u64, b: u64, t: f32, d: u64, pose: u64) -> u64 {
     let original: extern "system" fn(u64, u64, f32, u64, u64) -> u64 = unsafe { std::mem::transmute(GATEWAY.load(Ordering::SeqCst) as usize) };
     let r = original(a, b, t, d, pose);
     crate::guard("body sizes probe", check_probe);
+    crate::guard("pedtest probe", || probe_after(pose.wrapping_sub(0xc0)));
     IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
     r
 }
@@ -1083,6 +1085,9 @@ fn before(ctx: u64, args: [u64; 3]) {
     // moves.rs: workout moves and poses on any ped's skeleton
     crate::moves::on_pose(ctx, mat);
     crate::height::on_pose(ctx, mat);
+    if mat == PT_MAT.load(Ordering::Relaxed) {
+        probe_ped(ctx);
+    }
     let Some(who) = TARGET.iter().position(|t| t.load(Ordering::Relaxed) == mat) else { return };
     if let (Some(t), Some(k)) = (read::<u64>(ctx + 0xc0), read::<u64>(ctx + 0xc8)) {
         LAST_CTX[who].store(t, Ordering::Relaxed);
@@ -1196,6 +1201,111 @@ fn before(ctx: u64, args: [u64; 3]) {
 }
 
 static PROBE_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// ---- pedtest probe ----------------------------------------------------------------------
+// One ped's skeleton, checked by the next update that poses it: the same context checks and bone
+// map the body-size code uses, and one scale write (1.1x on one main bone) that is read back
+// after the game's update and then put back. Nothing else is written.
+
+/// What the body-size code would find on a ped. `write`: "kept" (the update did not overwrite
+/// the write), "lost", "refused" (the lane changed under the write), "no bone", or "pending".
+#[derive(Clone, Debug, Default)]
+pub struct PedProbe {
+    pub why_not: Option<&'static str>,
+    /// Per part (PARTS order): main bones found, soft neighbours found.
+    pub bones: Vec<(usize, usize)>,
+    pub write: &'static str,
+    /// The game's own scale on the chest and butt gauge bones (NaN when none).
+    pub natural: [f32; 2],
+}
+
+static PT_MAT: AtomicU64 = AtomicU64::new(0);
+static PT_OUT: Mutex<Option<PedProbe>> = Mutex::new(None);
+/// The probe write waiting for its update to finish: (context, slot, original, written).
+static PT_WRITE: Mutex<Option<(u64, u64, [u32; 3], [u32; 3])>> = Mutex::new(None);
+
+/// Starts a probe of the ped at entity address `ent` (installs the skeleton hook if needed).
+/// Returns false when the hook is off (dev toggle) or could not be installed.
+pub fn probe_start(g: &Game, ent: u64) -> bool {
+    *PT_OUT.lock().unwrap() = None;
+    *PT_WRITE.lock().unwrap() = None;
+    PT_MAT.store(if ent != 0 { ent + 0x40 } else { 0 }, Ordering::SeqCst);
+    ensure_hook(g);
+    hooked()
+}
+
+/// The finished probe, once its scale write has been checked.
+pub fn probe_result() -> Option<PedProbe> {
+    PT_OUT.lock().unwrap().clone().filter(|p| p.write != "pending")
+}
+
+/// Ends the probe (a pending write is put back by the next update of that context or dropped).
+pub fn probe_clear() {
+    PT_MAT.store(0, Ordering::SeqCst);
+    if let Some((_, slot, orig, new)) = PT_WRITE.lock().unwrap().take()
+        && read::<[u32; 3]>(slot) == Some(new)
+    {
+        let _ = put(slot, new, orig);
+    }
+}
+
+fn probe_ped(ctx: u64) {
+    let Ok(mut out) = PT_OUT.try_lock() else { return };
+    if out.is_some() {
+        return;
+    }
+    let mut p = PedProbe { why_not: why_not(ctx), write: "no bone", natural: [f32::NAN; 2], ..Default::default() };
+    let pool = read::<u64>(ctx + 0xd8).filter(|&v| ptr_ok(v));
+    if p.why_not.is_none()
+        && let Some(pool) = pool
+    {
+        match build(ctx) {
+            Some(c) => {
+                p.bones = c.parts.iter().map(|v| (v.iter().filter(|b| !b.soft).count(), v.iter().filter(|b| b.soft).count())).collect();
+                let none = HashMap::new();
+                for (i, part) in [0usize, 2].into_iter().enumerate() {
+                    let v: Vec<f32> = c.parts[part].iter().filter(|b| if part == 0 { !b.soft } else { BUTT_GAUGE.contains(&b.hash) }).filter_map(|b| natural_scale(pool + b.slot, b.def, &none)).collect();
+                    if !v.is_empty() {
+                        p.natural[i] = v.iter().sum::<f32>() / v.len() as f32;
+                    }
+                }
+                // chest, then butt, then head: the first main bone with a 16-byte aligned lane
+                let bone = [0usize, 2, 10].iter().flat_map(|&k| c.parts[k].iter()).find(|b| !b.soft && (pool + b.slot) % 16 == 0);
+                if let Some(b) = bone {
+                    let slot = pool + b.slot;
+                    p.write = "refused";
+                    if let Some(cur) = read::<[u32; 3]>(slot)
+                        && let Some(new) = scaled(cur, b.def, [1.1; 3])
+                        && let Ok(mut w) = PT_WRITE.try_lock()
+                        && put(slot, cur, new)
+                    {
+                        *w = Some((ctx, slot, cur, new));
+                        p.write = "pending";
+                    }
+                }
+            }
+            None => p.why_not = Some("bone map read failed"),
+        }
+    }
+    *out = Some(p);
+}
+
+fn probe_after(ctx: u64) {
+    let Ok(mut w) = PT_WRITE.try_lock() else { return };
+    let Some((c, slot, orig, new)) = *w else { return };
+    if c != ctx {
+        return;
+    }
+    *w = None;
+    drop(w);
+    let kept = read::<[u32; 3]>(slot) == Some(new);
+    if kept {
+        let _ = put(slot, new, orig);
+    }
+    if let Some(p) = PT_OUT.lock().unwrap().as_mut() {
+        p.write = if kept { "kept" } else { "lost" };
+    }
+}
 
 /// Bone shift for directional growth (part `push`), and for the chest the lift: pitch the breast bone up about its local z
 /// (local +y points out of the chest, +x up) and shift it slightly up and forward.
