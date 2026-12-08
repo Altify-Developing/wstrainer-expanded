@@ -53,6 +53,9 @@ const DELETE_PED: u64 = 0x066C_9A3A_33F1_0EBF; // as people.rs
 const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
 const IS_ENTITY_A_PED: u64 = 0xD225_B15A_307E_896E;
 const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;
+const IS_PED_HUMAN: u64 = 0x566D_8862_467F_F9E2; // as people.rs / scene.rs
+const IS_ENTITY_VISIBLE: u64 = 0x805B_FB35_0036_9134; // as esp.rs
+const IS_ENTITY_ATTACHED: u64 = 0x40A6_3F48_1195_29C5; // as esp.rs
 const IS_PED_A_COP: u64 = 0xCC53_2654_BF7A_E433;
 const IS_PED_IN_COMBAT: u64 = 0x9959_D871_B7A6_0E03;
 const GET_RELATIONSHIP_BETWEEN_PEDS: u64 = 0xF150_8EDE_145A_52C5;
@@ -365,10 +368,27 @@ fn refresh(me: [u64; 2], force: bool) {
     let Some(g) = *GAME.lock().unwrap() else { return };
     let Ok(me_ptr) = crate::game::player_ped(&g) else { return };
     let Some(at) = native(GET_ENTITY_COORDS, &[me[0], me[1], 0]).map(|r| to_v3(&r)) else { return };
-    let peds: Vec<[u64; 2]> = crate::people::peds_near(&g, me_ptr, at, RANGE_M).into_iter().map(|e| handle_of(g.base, e)).filter(|h| h[0] != 0 && *h != me).collect();
+    // The pool holds every occupied slot (dead, hidden, attached, animals, story peds parked out of view),
+    // and peds_near filters by 2D distance only. Keep what people.rs / scene.rs / esp.rs accept as a live
+    // person: valid handle, exists, not dead, human, visible, not attached, within RANGE_M in 3D.
+    let peds: Vec<[u64; 2]> = crate::people::peds_near(&g, me_ptr, at, RANGE_M)
+        .into_iter()
+        .filter(|&e| crate::game::world_position(e).is_some_and(|q| near3(q, at)))
+        .map(|e| handle_of(g.base, e))
+        .filter(|&h| live_person(me, h))
+        .collect();
     let mut s = STATE.lock().unwrap();
     s.peds = peds;
     s.scanned = Some(Instant::now());
+}
+
+fn near3(q: [f32; 3], at: [f32; 3]) -> bool {
+    let d = sub(q, at);
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() < RANGE_M
+}
+
+fn live_person(me: [u64; 2], h: [u64; 2]) -> bool {
+    h[0] != 0 && h != me && alive(h) && yes(IS_PED_HUMAN, &h) && yes(IS_ENTITY_VISIBLE, &h) && !yes(IS_ENTITY_ATTACHED, &h)
 }
 
 fn alive(p: [u64; 2]) -> bool {
@@ -573,6 +593,12 @@ mod tests {
         assert_eq!(INPUT_ATTACK, 0x07CE_1E61);
         assert_eq!(joaat("INPUT_SKIP_CUTSCENE"), 0xCDC4_E4E9);
         assert_eq!(BONES[0].1, 0x34C5_3E77);
+    }
+
+    #[test]
+    fn near3_is_3d() {
+        assert!(near3([0.0, 0.0, 0.0], [100.0, 0.0, 0.0]));
+        assert!(!near3([0.0, 0.0, 0.0], [100.0, 0.0, 100.0]));
     }
 
     #[test]
