@@ -76,7 +76,7 @@ pub struct Def {
 const CF: u64 = 0x808_0000;
 use Role::*;
 /// Every role, SetString/SetBool and create flag below is what the scripts pass (see SCENES.md).
-pub const LIST: [Def; 33] = [
+pub const LIST: [Def; 35] = [
     // Strip club: private dance; customer = player, dancer 0xD5D73112 (set when the dancer arrives).
     Def { name: "private", label: "Scene: private dance", scene: [0x4369_A9E0; 2], flags: 0, roles: &[Customer, Fixed(PRIVATE_DANCER)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0)], origin: 1 },
     Def { name: "private2", label: "Scene: private dance (two customers)", scene: [0xB26A_9C1C; 2], flags: 0, roles: &[Customer, Customer, Fixed(PRIVATE_DANCER), Fixed(PRIVATE_DANCER2)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0), (0xEA3E_8444, 1)], origin: 2 },
@@ -108,6 +108,10 @@ pub const LIST: [Def; 33] = [
     Def { name: "storylap", label: "Scene: lap dance (story)", scene: [0xD4A4_9832; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(CUSTOMER_F), Fixed(0xA645_EFD0), Fixed(0x0E3B_32B6), Fixed(0xFFFD_963B)], strings: &[], bools: &[], origin: 2 },
     Def { name: "story23", label: "Scene: club dance (story 1)", scene: [0x586C_B487; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(0xF76C_C7D3)], strings: &[], bools: &[], origin: 1 },
     Def { name: "story24", label: "Scene: club dance (story 2)", scene: [0x42B5_8919; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(0x3E57_D5A8)], strings: &[], bools: &[], origin: 1 },
+    // Couple scenes in other programs: collectible hug (0x3B13D5CD: Jason + Lucia roles) and the
+    // rob_veh sex bot (0x87478AB6 func_0099A3 case 19: Lucia + bot role 0xF1E49BF1; flags 0x220).
+    Def { name: "hug", label: "Scene: couple hug", scene: [0xB02D_1C80; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(CUSTOMER_F)], strings: &[], bools: &[], origin: 0 },
+    Def { name: "sexbot", label: "Scene: sex bot (story)", scene: [0x2DF4_8CFC; 2], flags: 0x220, roles: &[Fixed(CUSTOMER_F), Fixed(0xF1E4_9BF1)], strings: &[], bools: &[], origin: 0 },
     // sexrobots (program 0xF78BC0FA): func_000753 roles; singles also set SetString 0x4BAE1903.
     Def { name: "robots", label: "Scene: sex robots", scene: [0x1DA9_953D; 2], flags: 0, roles: &[Fixed(0x5C84_F793), Fixed(0x3033_9EF5), Fixed(0x1A61_7351)], strings: &[], bools: &[], origin: 0 },
     Def { name: "robot1", label: "Scene: sex robot 1", scene: [0x0058_C61A; 2], flags: 0, roles: &[Fixed(0x5C84_F793)], strings: &[(0x4BAE_1903, [0x506F_9148; 2])], bools: &[], origin: 0 },
