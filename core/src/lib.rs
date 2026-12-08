@@ -210,6 +210,7 @@ pub extern "C" fn ws_stop() {
     outfit::release_kits();
     scriptthread::remove();
     events::shutdown();
+    robbery::shutdown();
     gamethread::remove();
     jiggle::remove();
     bodyscale::remove();
