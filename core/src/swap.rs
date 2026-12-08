@@ -273,7 +273,9 @@ fn unwrap_lucia(g: &Game) -> Option<String> {
 
 pub fn partner_go(g: &Game) -> String {
     let Some((model, outfit)) = *PARTNER.lock().unwrap() else { return "no partner set".into() };
-    match wrap(g, model, outfit) {
+    // SET_PLAYER_MODEL left an empty, invisible player in game (wrong hash type?): disabled
+    let _ = outfit;
+    match Err::<String, String>("model wrap disabled".into()).or_else(|_: String| if false { wrap(g, model, outfit) } else { Err("disabled".into()) }) {
         Ok(m) => m,
         Err(e) => {
             // fall back to taking over a copy
