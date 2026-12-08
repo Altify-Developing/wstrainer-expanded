@@ -56,7 +56,8 @@ const COMMANDS: [&str; 73] = [
     "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate",
 ];
 
-const HELP: [&str; 7] = [
+const HELP: [&str; 8] = [
+    "/passmission, /skipobj, /unlock map|skills, /maxskills, /nosave (game saves blocked during story actions)",
     "/e <emote> (/e list [filter], /e stop), /dance, /pose, /scene, /walk <style>, /mood <x>",
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /dv, /fix, /clean, /flip",
     "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
@@ -535,6 +536,12 @@ fn run(g: &Game, line: &str) -> String {
         ("dirty", _) => row(g, "Make vehicle filthy"),
         ("flip", ["auto"]) => crate::trainerx::toggle_auto_flip(),
         ("flip", _) => row(g, "Flip upright"),
+        ("passmission", _) => crate::storyx::pass(g),
+        ("skipobj", _) => crate::mission::skip(),
+        ("maxskills", _) => crate::storyx::max_skills(),
+        ("unlock", []) => crate::storyx::unlock(g, ""),
+        ("unlock", [w, ..]) => crate::storyx::unlock(g, w),
+        ("nosave", _) => crate::nosave::toggle_hold(),
         ("heal", _) => row(g, "Heal"),
         ("armor" | "armour", _) => row(g, "Armor"),
         ("god", _) => row(g, "Invincible (god mode)"),

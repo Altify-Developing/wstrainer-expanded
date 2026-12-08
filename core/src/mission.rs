@@ -45,8 +45,24 @@ pub fn submit(ty: u64, want: fn() -> bool, code: u32) -> Option<(Result<String, 
     })
 }
 
+/// Skip checkpoint (the game's own pause-menu skip). Event codes, from the mission base
+/// class's handler (program 0x0206057F, Method_22): 1 retry_checkpoint, 2 restart_mission,
+/// 3 quit_mission, 4 skip_checkpoint. A stage skip can end in a pass and the flow controller's
+/// autosave, so the save guard goes up first (and stays 3 min).
 pub fn skip() -> String {
+    if let Err(e) = crate::nosave::guard(180) {
+        return e;
+    }
     send(SKIP_STAGE)
+}
+
+pub fn skip_unguarded() -> String {
+    send(SKIP_STAGE)
+}
+
+/// Whether some running script takes the mission event (a mission is on).
+pub fn running() -> bool {
+    owns_event()
 }
 
 const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;

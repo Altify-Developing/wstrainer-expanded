@@ -46,6 +46,8 @@ mod log;
 mod mem;
 mod menu;
 mod mission;
+mod nosave;
+mod storyx;
 mod moves;
 mod natives;
 mod outfit;
@@ -238,6 +240,7 @@ pub extern "C" fn ws_stop() {
     robbery::shutdown();
     gamethread::remove();
     jiggle::remove();
+    nosave::remove();
     bodyscale::remove();
     height::remove();
     race::remove();
@@ -304,6 +307,7 @@ fn run() {
             larp::context_tick(&g);
             director::tick(&g);
             robbery::tick(&g);
+            nosave::tick();
             events::tick(&g);
             spawn::trim_tick();
             worldx::tick(&g);
