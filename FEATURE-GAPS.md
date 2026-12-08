@@ -178,3 +178,30 @@ Needs live testing:
 - Spawn placement: new guards stand in the chosen shape, on the ground, facing your way.
 - Weapons: a fresh guard holds the chosen weapon; a guard already out gets the new loadout added, but may keep holding an older weapon if the game rates it better (spawn again to be sure). "Heavy weapon" (lo_air_final_kordell_heavy) and "Sniper rifle" (lo_coa_ship_sniper) are named from the loadout names only.
 - Phone off: the phone button does nothing with it on, and during Play as with it off (label shows the auto state); the menu and its pad keys still work; a story call still rings (expected; look for the log line).
+
+## Added (gaps6) 2026-12-08 (branch gaps6 from main 18e340b; experimental, not tested in game)
+
+Every hash below is in `openrage/assets/gta6_script_names/natives-gta6-merged.json` (object = 2 cells, hash or array pointer = 1 cell).
+
+| Row | Where | How | Natives (hash, cells, confidence) |
+|---|---|---|---|
+| Weapon part (slider) | Weapons, id 4222 (`weaponmods::PART`) | Reads the parts on the weapon in your hand, adds the ones taken off here, Left / Right picks one (shown as `k / n 0xHASH (on/off)`) | GET_CURRENT_PED_WEAPON_ENTITY_INDEX (already used); 0xA090BB4E508ADB54 (3, ret 1, unnamed, estimate "_GET_MODIFIER_KEYS_OF_OBJECT" low, fills a script array) |
+| Take the picked part off / put it back | Weapons, id 4223 (`weaponmods::PART_TOGGLE`) | Enter: part on -> removed with the one-hash native; part taken off here -> added back as a one-element array; result re-checked and logged | _IS_WEAPON_MOD_ON_WEAPON_OBJECT 0x0BBE7D0D80981DB3 (3, ret 1, exe-behaviour-medium); _REMOVE_WEAPON_OBJECT_COMPONENT 0x097C22FBD51D88D4 (3, ret 1, exe-behaviour-medium); _ADD_WEAPON_OBJECT_COMPONENTS 0x7EB4D8252084C7E1 (3, ret 1, exe-ghidra-medium) |
+| Tyres (catalog cycle) | Vehicle looks, id 4204 (`vehlooks`, 5th kind) | Like Wheels, but only the catalog slots tyres 0x85BE39BE, tyre 0x6D3A1CE5, tire 0xE8A4BB1E (joaat checked in `vehlooks::tests`) | No new native (spawn::install_item, as the other vehlooks rows) |
+
+Safety for the part natives: the VI script-array layout is still unverified. Arrays are passed GTA V style (cell 0 = count, one 8-byte cell per hash) inside a 512-cell zeroed buffer; a read that writes past 32 parts, gives a count over 32, a zero hash or a value over 32 bits switches the parts rows off for the session (label "off (see log)", raw head of the buffer logged). `PARTS_ENABLED` in weaponmods.rs turns them off at build time. No devcmds were added (weaponmods has none).
+
+Still missing:
+- **Adding new attachments** (scope on a bare gun): no list of VI part hashes exists (no item names for scopes / suppressors / grips in names-text.tsv; VI uses weaponpreset_ / weaponkit_ items). Only parts the weapon already has can be taken off and put back. Once the part read works in game, its logged hashes are the start of such a list.
+- **Wheel type, custom tyres, tyre smoke**: the table has no wheel-type, custom-tyre or tyre-smoke native (searched WHEEL, TYRE, TIRE, RIM, SMOKE, MOD_KIT). Tyre-related natives that exist are damage / burst ones (SET_VEHICLE_TYRES_CAN_BURST is already Bulletproof in toggles.rs) and the unnamed low-confidence _SET_TYRE_TRACTION_MODE 0x26C8AB6462ED073B (only three model hashes; not used). Tyre and rim looks are catalog items: Wheels (all wheel slots) and the new Tyres row.
+
+Translations: 9 new strings in ru, tr and zh-CN, **translated by Claude** (AI, not checked by a native speaker).
+
+Tests: 241 passed, 1 ignored (new: weaponmods array parsing, merge and cycling, ids; vehlooks tyre slot hashes).
+
+Needs live testing:
+- Weapon part with a gun that has a visible part (scope or suppressor, e.g. a mission weapon): the list is not empty, the row is not switched off, and the log line "weaponmods: weapon ... parts on [...]" shows plausible 32-bit hashes. With a bare pistol: "this weapon has none", no crash.
+- Take off: the part vanishes from the model (and a suppressor stops suppressing); Enter again puts it back. "no change" means the call did nothing.
+- Switch weapons between picks: the list resets for the new weapon; a stale pick does not touch the new weapon.
+- If the game crashes on the first pick, set `PARTS_ENABLED = false` and note it here (array layout wrong).
+- Tyres on a few cars: some models have none ("this model has none"); the ones with items change the tyre look.
