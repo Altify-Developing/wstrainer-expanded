@@ -268,6 +268,22 @@ pub fn release(obj: u64) {
     note(&format!("{obj:#x} released"));
 }
 
+/// release for many at once: spawned.txt is read once, not once per object.
+pub fn release_many(objs: &[u64]) {
+    if objs.is_empty() {
+        return;
+    }
+    let recs = records();
+    for &obj in objs {
+        let Some(r) = recs.iter().rev().find(|r| r.obj == obj) else { continue };
+        if r.released || model_of(obj) != Some(r.model) {
+            continue;
+        }
+        unsafe { *((obj + 0xb4) as *mut u32) = r.fresh };
+        note(&format!("{obj:#x} released"));
+    }
+}
+
 pub fn release_all() {
     let n = ours().into_iter().map(release).count();
     if n > 0 {

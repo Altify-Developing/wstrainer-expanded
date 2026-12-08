@@ -120,6 +120,11 @@ fn unhook() {
     }
 }
 
+/// stress.rs: whether the code hook is in.
+pub fn hooked() -> bool {
+    AT.load(Ordering::SeqCst) != 0
+}
+
 pub fn remove() {
     unhook();
     std::thread::sleep(std::time::Duration::from_millis(200));

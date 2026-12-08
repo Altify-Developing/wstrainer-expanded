@@ -66,6 +66,11 @@ pub fn install(g: &Game) {
     }
 }
 
+/// stress.rs: whether the code hook is in.
+pub fn hooked() -> bool {
+    AT.load(Ordering::SeqCst) != 0
+}
+
 pub fn remove() {
     OPEN.store(false, Ordering::SeqCst);
     let site = AT.swap(0, Ordering::SeqCst);

@@ -309,6 +309,10 @@ fn stop() -> String {
     format!("pedtest: stopped at {}/{} ({} with failures)", r.at, r.list.len(), r.broken)
 }
 
+pub fn running() -> bool {
+    run_lock().is_some()
+}
+
 /// Unload (lib.rs ws_stop, before the script thread closes): end a running sweep and remove its person.
 pub fn shutdown() {
     if run_lock().is_some() {
