@@ -298,7 +298,8 @@ fn run() {
             player::tick(&g);
             larp::context_tick(&g);
             director::tick(&g);
-            robbery::tick();
+            robbery::tick(&g);
+            events::tick(&g);
             spawn::trim_tick();
             worldx::tick(&g);
             settings::save();

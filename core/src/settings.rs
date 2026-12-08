@@ -36,6 +36,8 @@ fn current() -> String {
         + &crate::bodyscale::to_settings()
         + &crate::height::to_settings()
         + &crate::combat::to_settings()
+        + &crate::robbery::to_settings()
+        + &crate::events::to_settings()
 }
 
 fn reputation() -> String {
@@ -106,6 +108,8 @@ pub fn load(g: &Game) {
     crate::bodyscale::from_settings(g, &|k| get(k).map(str::to_string));
     crate::height::from_settings(&|k| get(k).map(str::to_string));
     crate::combat::from_settings(get("combat"));
+    crate::robbery::from_settings(&|k| get(k).map(str::to_string));
+    crate::events::from_settings(get("events"));
     let fkey = |k: &str| get(k).and_then(|v| u16::from_str_radix(v, 16).ok()).filter(|v| (0x70..=0x7b).contains(v));
     if let (Some(o), Some(a)) = (fkey("key_open"), fkey("key_act"))
         && o != a
@@ -199,6 +203,8 @@ pub fn reset_all(g: &Game) -> String {
     crate::handling_lab::restore_all();
     crate::vehmods::restore_all();
     crate::robbery::set_keep(0);
+    crate::robbery::reset_sched();
+    crate::events::reset_auto();
     crate::log!("settings: reset: {}; {}", crate::robbery::stop_all(), crate::events::stop_all());
     esp::MODE.store(0, Ordering::Relaxed);
     esp::RANGE.store(1, Ordering::Relaxed);

@@ -13,13 +13,22 @@
 //!   3. `SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED`.
 //! No event program hash is pushed by any other script: the event programs are chosen from data
 //! (world points / script areas in the map data), not from a script table, so we start them by
-//! name hash here. Each event script places itself around the player (it reads the player's
-//! position at start), so no teleport is offered.
+//! name hash here. Most event scripts place themselves around the player (they read the player's
+//! position at start). Some hold fixed world points in their code; those points are not shipped
+//! here (nothing from the game's files goes into this repository): they are read at runtime from
+//! `eventspots.txt` beside worldsmith.log, one line per program, `program x y z [x y z ...]`,
+//! built outside the repository from the decompiled scripts. With a spot known, the menu can
+//! teleport there (each press goes to the next spot) or teleport and then start the event.
+//! Location needs the scripts make plain (freeway, water, your own car) are tagged in NEEDS.
+//!
+//! Auto: every N real minutes, start one random event that needs no special place.
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::log;
 use crate::scriptthread::{self as st, native};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -115,12 +124,33 @@ pub const EVENTS: [(&str, &str); 60] = [
     ("Haunted freeway", "hauntedfreeway"),
 ];
 
+/// Where an event needs you, from its script (programs not listed start around you).
+pub const NEEDS: [(&str, &str); 9] = [
+    ("freewaychallenge", "freeway"),
+    ("freewaychase", "freeway"),
+    ("freewayprotests", "freeway"),
+    ("hauntedfreeway", "freeway"),
+    ("highwayheistaccident", "freeway"),
+    ("boatdisaster", "water"),
+    ("stalledwatercraft", "water"),
+    ("watercraftdog", "water"),
+    ("playervehiclecarjacking", "in your car"),
+];
+
+pub fn need(i: usize) -> Option<&'static str> {
+    NEEDS.iter().find(|n| n.0 == EVENTS[i].1).map(|n| n.1)
+}
+
 pub const BASE: usize = 3400;
 pub const STOP: usize = BASE;
-pub const FIRST: usize = BASE + 1;
+pub const AUTO: usize = BASE + 1;
+pub const PRESS: usize = BASE + 2;
+pub const RANDOM: usize = BASE + 3;
+pub const SPOTS: usize = BASE + 4;
+pub const FIRST: usize = BASE + 5;
 pub const END: usize = FIRST + EVENTS.len();
-pub const IDS: [usize; 1 + EVENTS.len()] = {
-    let mut a = [0; 1 + EVENTS.len()];
+pub const IDS: [usize; 5 + EVENTS.len()] = {
+    let mut a = [0; 5 + EVENTS.len()];
     let mut i = 0;
     while i < a.len() {
         a[i] = BASE + i;
@@ -128,6 +158,183 @@ pub const IDS: [usize; 1 + EVENTS.len()] = {
     }
     a
 };
+
+/// Auto random event: minutes between starts, 0 off.
+static AUTO_MIN: AtomicU64 = AtomicU64::new(0);
+const AUTOS: [u64; 7] = [0, 2, 5, 10, 15, 30, 60];
+static AUTO_LAST: AtomicU64 = AtomicU64::new(0);
+/// What pressing an event row does: 0 start here, 1 teleport to its spot, 2 teleport then start.
+static PRESS_I: AtomicUsize = AtomicUsize::new(0);
+const PRESSES: [&str; 3] = ["start here", "teleport to event spot", "teleport, then start"];
+/// Spots read from eventspots.txt: (program, points). None until first read.
+static SPOT_LIST: Mutex<Option<Vec<(String, Vec<[f32; 3]>)>>> = Mutex::new(None);
+/// Next spot per press (cycles through an event's points).
+static SPOT_NEXT: AtomicUsize = AtomicUsize::new(0);
+static RNG: AtomicU64 = AtomicU64::new(0);
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+fn rand_below(n: usize) -> usize {
+    let mut x = RNG.load(Ordering::Relaxed);
+    if x == 0 {
+        x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64 | 1;
+    }
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    RNG.store(x, Ordering::Relaxed);
+    (x % n.max(1) as u64) as usize
+}
+
+/// `program x y z [x y z ...]` per line; `#` starts a comment. Unknown programs are skipped.
+pub fn parse_spots(text: &str) -> Vec<(String, Vec<[f32; 3]>)> {
+    let mut out = Vec::new();
+    for l in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
+        let mut w = l.split(|c: char| c == ',' || c.is_whitespace()).filter(|p| !p.is_empty());
+        let Some(prog) = w.next().map(str::to_ascii_lowercase) else { continue };
+        if !EVENTS.iter().any(|e| e.1 == prog) && crate::robbery::index(&prog).is_none() {
+            continue;
+        }
+        let n: Vec<f32> = w.filter_map(|p| p.parse().ok()).collect();
+        let pts: Vec<[f32; 3]> = n.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).filter(|p| p.iter().all(|v| v.is_finite()) && p[0].abs() <= 20000.0 && p[1].abs() <= 20000.0).collect();
+        if !pts.is_empty() {
+            out.push((prog, pts));
+        }
+    }
+    out
+}
+
+/// (Re)reads eventspots.txt; returns how many programs have spots.
+pub fn load_spots() -> usize {
+    let text = crate::log::beside("eventspots.txt").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let v = parse_spots(&text);
+    let n = v.len();
+    *SPOT_LIST.lock().unwrap_or_else(|p| p.into_inner()) = Some(v);
+    n
+}
+
+/// Spots of a program (events and robberies share the file).
+pub fn spots(prog: &str) -> Vec<[f32; 3]> {
+    let mut g = SPOT_LIST.lock().unwrap_or_else(|p| p.into_inner());
+    if g.is_none() {
+        drop(g);
+        load_spots();
+        g = SPOT_LIST.lock().unwrap_or_else(|p| p.into_inner());
+    }
+    g.as_ref().and_then(|v| v.iter().find(|s| s.0 == prog).map(|s| s.1.clone())).unwrap_or_default()
+}
+
+/// Teleport to the next known spot of event i.
+pub fn to_spot(g: &Game, i: usize) -> Result<String, String> {
+    let (name, prog) = EVENTS[i];
+    let s = spots(prog);
+    if s.is_empty() {
+        return Err(format!("{name}: no spot known (eventspots.txt){}", need(i).map(|n| format!("; needs: {n}")).unwrap_or_default()));
+    }
+    let k = SPOT_NEXT.fetch_add(1, Ordering::Relaxed) % s.len();
+    Ok(crate::teleports::to_point(g, s[k], &format!("{name} spot {} of {}", k + 1, s.len())))
+}
+
+/// Starts event i off the calling thread; `wait` lets the world stream in after a teleport.
+fn start_bg(g: &Game, i: usize, wait: Duration) -> String {
+    let Some(c) = claim(hash(i)) else { return format!("{} is already starting", EVENTS[i].0) };
+    let g = *g;
+    let queued = crate::background(move || {
+        let _c = c;
+        if !wait.is_zero() && !crate::nap(wait) {
+            return;
+        }
+        let out = start(&g, i, DEFAULT_STACK);
+        log!("events: {out}");
+    });
+    if queued { format!("starting {}...", EVENTS[i].0) } else { "unloading".into() }
+}
+
+/// A random event that needs no special place (for Auto and the menu's random row).
+fn random_event() -> usize {
+    let c: Vec<usize> = (0..EVENTS.len()).filter(|&i| need(i).is_none()).collect();
+    c[rand_below(c.len())]
+}
+
+pub fn set_auto(min: u64) -> String {
+    AUTO_MIN.store(min.min(1440), Ordering::Relaxed);
+    AUTO_LAST.store(now(), Ordering::Relaxed);
+    label(AUTO)
+}
+
+pub fn slider(t: usize) -> Option<(Option<usize>, usize)> {
+    match t {
+        AUTO => Some((AUTOS.iter().position(|&x| x == AUTO_MIN.load(Ordering::Relaxed)), AUTOS.len())),
+        PRESS => Some((Some(PRESS_I.load(Ordering::Relaxed) % PRESSES.len()), PRESSES.len())),
+        _ => None,
+    }
+}
+
+pub fn step(t: usize, up: bool) -> String {
+    match t {
+        AUTO => {
+            let n = AUTOS.len();
+            let v = AUTO_MIN.load(Ordering::Relaxed);
+            let k = AUTOS.iter().position(|&x| x >= v).unwrap_or(0);
+            let k = if AUTOS[k] == v { if up { (k + 1) % n } else { (k + n - 1) % n } } else if up { k } else { (k + n - 1) % n };
+            set_auto(AUTOS[k])
+        }
+        PRESS => {
+            let v = PRESS_I.load(Ordering::Relaxed);
+            PRESS_I.store(if up { (v + 1) % PRESSES.len() } else { (v + PRESSES.len() - 1) % PRESSES.len() }, Ordering::Relaxed);
+            label(PRESS)
+        }
+        _ => String::new(),
+    }
+}
+
+pub fn to_settings() -> String {
+    format!("events={},{}\n", AUTO_MIN.load(Ordering::Relaxed), PRESS_I.load(Ordering::Relaxed))
+}
+
+pub fn from_settings(v: Option<&str>) {
+    let Some(v) = v else { return };
+    let p: Vec<&str> = v.split(',').map(str::trim).collect();
+    if let Some(m) = p.first().and_then(|s| s.parse::<u64>().ok()).filter(|&m| m <= 1440) {
+        set_auto(m);
+    }
+    if let Some(k) = p.get(1).and_then(|s| s.parse::<usize>().ok()).filter(|&k| k < PRESSES.len()) {
+        PRESS_I.store(k, Ordering::Relaxed);
+    }
+}
+
+/// Reset everything: auto off.
+pub fn reset_auto() {
+    AUTO_MIN.store(0, Ordering::Relaxed);
+}
+
+/// Worker tick: the auto random event.
+pub fn tick(g: &Game) {
+    let m = AUTO_MIN.load(Ordering::Relaxed);
+    if m == 0 || crate::stopping() {
+        return;
+    }
+    let at = now();
+    if at.saturating_sub(AUTO_LAST.load(Ordering::Relaxed)) < m * 60 {
+        return;
+    }
+    AUTO_LAST.store(at, Ordering::Relaxed);
+    let i = random_event();
+    log!("events: auto: {}", start_bg(g, i, Duration::ZERO));
+}
+
+/// Short info line for a row's label and `event info`.
+pub fn info(i: usize) -> String {
+    let n = spots(EVENTS[i].1).len();
+    match (need(i), n) {
+        (Some(w), 0) => format!("needs {w}"),
+        (Some(w), n) => format!("needs {w}, {n} spot(s)"),
+        (None, 0) => "around you".into(),
+        (None, n) => format!("{n} spot(s)"),
+    }
+}
 
 /// (event index, thread id) of what we started.
 static STARTED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
@@ -274,7 +481,14 @@ pub fn pending() -> usize {
 pub fn label(t: usize) -> String {
     match t {
         STOP => "Stop event".into(),
-        t @ FIRST..END => EVENTS[t - FIRST].0.into(),
+        AUTO => match AUTO_MIN.load(Ordering::Relaxed) {
+            0 => format!("{}: {}", tr("Auto random event"), tr("off")),
+            m => format!("{}: {m} min", tr("Auto random event")),
+        },
+        PRESS => format!("{}: {}", tr("Event row press"), PRESSES[PRESS_I.load(Ordering::Relaxed) % PRESSES.len()]),
+        RANDOM => tr("Start a random event now").into(),
+        SPOTS => tr("Reload event spots").into(),
+        t @ FIRST..END => format!("{} [{}]", EVENTS[t - FIRST].0, info(t - FIRST)),
         _ => String::new(),
     }
 }
@@ -282,6 +496,10 @@ pub fn label(t: usize) -> String {
 pub fn help(t: usize) -> &'static str {
     match t {
         STOP => "Ends every random event worldsmith started",
+        AUTO => "Left / Right: start a random event (one that needs no special place) every N minutes (saved)",
+        PRESS => "Left / Right: what an event row does: start here, teleport to its spot, or teleport and then start (saved)",
+        RANDOM => "Starts one random event that needs no special place, around you now",
+        SPOTS => "Re-reads eventspots.txt beside worldsmith.log (event spots, built outside worldsmith)",
         _ => "Starts this random event around you now (experimental; some only make sense on a road, freeway or in water)",
     }
 }
@@ -289,17 +507,18 @@ pub fn help(t: usize) -> &'static str {
 pub fn activate(g: &Game, t: usize) -> String {
     match t {
         STOP => stop_all(),
-        t @ FIRST..END => {
-            // Loading can take seconds: run off the menu thread.
-            let Some(c) = claim(hash(t - FIRST)) else { return format!("{} is already starting", EVENTS[t - FIRST].0) };
-            let g = *g;
-            crate::background(move || {
-                let _c = c;
-                let out = start(&g, t - FIRST, DEFAULT_STACK);
-                log!("events: {out}");
-            });
-            format!("starting {}...", EVENTS[t - FIRST].0)
-        }
+        AUTO | PRESS => step(t, true),
+        RANDOM => start_bg(g, random_event(), Duration::ZERO),
+        SPOTS => format!("{} events and robberies with spots in eventspots.txt", load_spots()),
+        // Loading can take seconds: starts run off the menu thread.
+        t @ FIRST..END => match PRESS_I.load(Ordering::Relaxed) {
+            1 => to_spot(g, t - FIRST).unwrap_or_else(|e| e),
+            2 => match to_spot(g, t - FIRST) {
+                Ok(s) => format!("{s}; {}", start_bg(g, t - FIRST, Duration::from_secs(3))),
+                Err(e) => e,
+            },
+            _ => start_bg(g, t - FIRST, Duration::ZERO),
+        },
         _ => String::new(),
     }
 }
@@ -332,7 +551,9 @@ pub fn shutdown() {
 }
 
 /// Dev commands from mods\worldsmith\eventcmd.txt (one per line, file removed after):
-/// `event list` | `event stop` | `event <name> [stack]` (program name or part of the friendly name).
+/// `event list` | `event stop` | `event spots` | `event random` | `event auto <min>` |
+/// `event info <name>` | `event tp <name>` | `event tpstart <name>` | `event <name> [stack]`
+/// (program name or part of the friendly name).
 pub fn devcmd_file(g: &Game) {
     let Some(path) = crate::log::beside("eventcmd.txt") else { return };
     // moved aside first, so a line written while these run is not removed unread
@@ -345,13 +566,37 @@ pub fn devcmd_file(g: &Game) {
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let w: Vec<&str> = line.split_whitespace().collect();
         let out = match w.as_slice() {
-            ["event", "list"] => EVENTS.iter().map(|e| e.1).collect::<Vec<_>>().join(", "),
+            ["event", "list"] => EVENTS.iter().enumerate().map(|(i, e)| format!("{}={} [{}]", e.1, e.0, info(i))).collect::<Vec<_>>().join(", "),
             ["event", "stop"] => stop_all(),
+            ["event", "spots"] => format!("{} programs with spots", load_spots()),
+            ["event", "random"] => start(g, random_event(), DEFAULT_STACK),
+            ["event", "auto", m] => match m.parse::<u64>() {
+                Ok(m) if m <= 1440 => set_auto(m),
+                _ => "minutes 0 (off) to 1440".into(),
+            },
+            ["event", "info", name] => match index(name) {
+                Some(i) => format!("{} ({}): {}; spots {:?}", EVENTS[i].0, EVENTS[i].1, info(i), spots(EVENTS[i].1)),
+                None => format!("no event {name}"),
+            },
+            ["event", "tp", name] => match index(name) {
+                Some(i) => to_spot(g, i).unwrap_or_else(|e| e),
+                None => format!("no event {name}"),
+            },
+            ["event", "tpstart", name] => match index(name) {
+                Some(i) => match to_spot(g, i) {
+                    Ok(s) => {
+                        crate::nap(Duration::from_secs(3));
+                        format!("{s}; {}", start(g, i, DEFAULT_STACK))
+                    }
+                    Err(e) => e,
+                },
+                None => format!("no event {name}"),
+            },
             ["event", name, rest @ ..] => match index(name) {
                 Some(i) => start(g, i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
                 None => format!("no event {name}"),
             },
-            _ => "usage: event list|stop|<name> [stack]".into(),
+            _ => "usage: event list|stop|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|<name> [stack]".into(),
         };
         log!("eventcmd: {line} -> {out}");
     }
@@ -366,6 +611,29 @@ mod tests {
         assert!(super::claim(h).is_none());
         drop(c);
         assert!(super::claim(h).is_some());
+    }
+
+    #[test]
+    fn spots_parse_and_needs() {
+        let v = super::parse_spots("# c\nyardsale -1 2 3\nnosuchprogram 1 2 3\nswatraid 1,2,3 4 5 6 7\nfreeroamrobbery 9 9 9 # r\n");
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[0], ("yardsale".to_string(), vec![[-1.0, 2.0, 3.0]]));
+        assert_eq!(v[1].1.len(), 2);
+        assert_eq!(super::need(super::index("freewaychase").unwrap()), Some("freeway"));
+        for n in super::NEEDS {
+            assert!(super::EVENTS.iter().any(|e| e.1 == n.0), "{}", n.0);
+        }
+        for _ in 0..50 {
+            assert!(super::need(super::random_event()).is_none());
+        }
+    }
+
+    #[test]
+    fn rows_have_labels_and_fit() {
+        for &i in &super::IDS {
+            assert!(!super::label(i).is_empty(), "{i}");
+        }
+        assert!(super::END <= crate::combat::BASE);
     }
 
     #[test]
