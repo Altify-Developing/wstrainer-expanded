@@ -1198,3 +1198,35 @@ mod tests {
         assert_eq!(super::parse_saved("12"), None);
     }
 }
+
+/// Director: one person of `key` at `at`, standing still and kept (not let go), in outfit
+/// variant `variant` (0 = the model's default). Story characters respect the cap.
+pub fn spawn_at(g: &Game, key: u64, at: [f32; 3], heading: f32, variant: usize) -> Result<[u64; 2], String> {
+    let name = name_of(g, key);
+    let Ok(me) = crate::game::player_ped(g) else { return Err("no player".into()) };
+    let p = crate::game::world_position(me).unwrap_or(at);
+    let ptr = |a: u64| read::<u64>(a).filter(|&v| crate::mem::ptr_ok(v)).unwrap_or(0);
+    if is_story(g, key) && peds_near(g, me, p, 300.0).into_iter().filter(|&e| read::<u64>(ptr(e + 0x20) + 0x60).is_some_and(|k| is_story(g, k))).count() >= STORY_MAX {
+        return Err(format!("{STORY_MAX} story characters around already (they are heavy)"));
+    }
+    if !valid_ped(key) {
+        return Err(format!("{name} is not a valid person here"));
+    }
+    let setup = |ped: [u64; 2], _| {
+        native(SET_ENTITY_AS_MISSION_ENTITY, &[ped[0], ped[1], 1, 1]);
+        native(TASK_STAND_STILL, &[ped[0], ped[1], 0xffff_ffff]);
+        native(SET_PED_KEEP_TASK, &[ped[0], ped[1], 1]);
+    };
+    let (ped, _) = create(g, key, at, heading, setup).ok_or_else(|| format!("{name}: spawn failed"))?;
+    if variant == 0 {
+        crate::outfit::dress_default(g, ped, key);
+    } else {
+        crate::outfit::wear_outfit(g, ped, key, variant);
+    }
+    Ok(ped)
+}
+
+/// A person's key from its ped-models.tsv name (or a 16-digit hex key).
+pub fn key_of(name: &str) -> Option<u64> {
+    models().iter().find(|m| m.1.eq_ignore_ascii_case(name)).map(|m| m.0).or_else(|| u64::from_str_radix(name.trim_start_matches("0x"), 16).ok())
+}

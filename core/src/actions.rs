@@ -438,13 +438,41 @@ fn load_dict(dict: u32) -> bool {
 }
 
 fn play(g: &Game, i: usize, all: bool) -> String {
+    play_list(g, i, targets(g, all), all)
+}
+
+/// Devcmd names of the actions that play on one person (scenes excluded).
+pub fn names() -> Vec<&'static str> {
+    LIST.iter().filter(|e| !matches!(e.3, Scene(_) | SceneCast)).map(|e| e.0).collect()
+}
+
+/// Director: plays action `name` on one ped (entity address), not on you.
+pub fn run_on(g: &Game, name: &str, ped: u64) -> String {
+    match LIST.iter().position(|e| e.0 == name) {
+        Some(i) if matches!(LIST[i].3, Scene(_) | SceneCast) => format!("{name} is a scene: use dir scene"),
+        Some(i) => play_list(g, i, vec![ped], true),
+        None => format!("no action {name} (act list)"),
+    }
+}
+
+/// Director: clears the tasks of one ped.
+pub fn stop_on(g: &Game, ped: u64) -> String {
+    let base = g.base;
+    let r = st::call(move || {
+        let p = st::handle_of(base, ped);
+        native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]).is_some()
+    });
+    if r == Some(true) { "stopped".into() } else { "the script thread did not answer".into() }
+}
+
+fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool) -> String {
     let (_, name, _, kind) = LIST[i];
     if let Anim(dict, _, _) = kind
         && !load_dict(dict)
     {
         return format!("{name}: the animation did not load");
     }
-    let (base, others) = (g.base, targets(g, all));
+    let base = g.base;
     let done = st::call(move || {
         let me = native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])?;
         let mut peds = vec![me];

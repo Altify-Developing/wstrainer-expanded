@@ -20,6 +20,7 @@ mod bodyscale;
 mod build;
 mod car;
 mod character;
+mod director;
 mod esp;
 mod game;
 mod garage;
@@ -113,6 +114,7 @@ pub extern "C" fn ws_stop() {
     menu::remove();
     esp::remove();
     spawn::cancel();
+    director::release_all();
     spawn::release_all();
     outfit::release_kits();
     scriptthread::remove();
@@ -142,7 +144,10 @@ fn run() {
     let mut steady = 0;
     while steady < 10 {
         if log::dev() {
-            guard("devcmd", || bodyscale::devcmd(&g));
+            guard("devcmd", || {
+                director::devcmd_file(&g);
+                bodyscale::devcmd(&g);
+            });
         }
         steady = if game::player_ped(&g).ok().and_then(game::world_position).is_some_and(|p| p[0] != 0.0) { steady + 1 } else { 0 };
         if !nap(Duration::from_secs(1)) {
@@ -168,6 +173,7 @@ fn run() {
             world::chaos_tick(&g);
             player::tick(&g);
             larp::context_tick(&g);
+            director::tick(&g);
             settings::save();
         });
         let now_fp = guard("first person hotkey", hotkey::down);
@@ -183,7 +189,10 @@ fn run() {
         f11 = n11;
         if dev {
             guard("body sizes keys", bodyscale::iso_keys);
-            guard("devcmd", || bodyscale::devcmd(&g));
+            guard("devcmd", || {
+                director::devcmd_file(&g);
+                bodyscale::devcmd(&g);
+            });
         }
         let n12 = dev && pressed(VK_F12);
         if n12 && !f12 {

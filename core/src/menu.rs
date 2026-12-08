@@ -238,10 +238,10 @@ const PARTNER_SET: usize = 800;
 const PARTNER_CLEAR: usize = 801;
 
 const SUB: usize = 900;
-const TOP: usize = 12;
+const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 38] = [
-    ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 12, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16]),
+const SECTIONS: [(&str, &str, &[usize]); 42] = [
+    ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere", &[49, 27, TOGGLE, SUB + 13, TOGGLE + 24]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID]),
     ("Character & body", "Switch character, play as someone else, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
@@ -253,7 +253,7 @@ const SECTIONS: [(&str, &str, &[usize]); 38] = [
     ("Story", "Skip checkpoint, auto-skip on fail, skip cutscenes", &[62, TOGGLE + 28, TOGGLE + 27]),
     ("Camera & GUI", "First person, free camera, hide HUD, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43]),
     ("Menu", "Menu position, language, keys, reset everything, unload worldsmith", &[42, 98, SUB + 24, 80, 91]),
-    ("Damage proofs", "Bullets, fire, blasts, staggers, falls", &[TOGGLE + 19, TOGGLE + 20, TOGGLE + 4, TOGGLE + 18, TOGGLE + 2]),
+    ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
     ("Bullets", "Fire bullets, explosive bullets", &[TOGGLE + 37, TOGGLE + 10]),
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot", &[71, 22, 34, 20, 21, 32, 72]),
     ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous", &[30, 36, 33, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7]),
@@ -279,10 +279,26 @@ const SECTIONS: [(&str, &str, &[usize]); 38] = [
     (crate::actions::CATEGORIES[7], "Game animations", &ACT_7),
     (crate::actions::CATEGORIES[8], "Game animations", &ACT_8),
     ("Skin", "Wet, oily / sunscreen, sweat, dirt, mud, sand on your skin (and nearby people's), or clear", &crate::bodyscale::SKIN),
+    ("Damage proofs", "Bullets, fire, blasts, staggers, falls", &[TOGGLE + 19, TOGGLE + 20, TOGGLE + 4, TOGGLE + 18, TOGGLE + 2]),
+    // moves.rs: sections 39..=41, listed in Actions
+    ("Workout", "Exercises: the game's push-ups, sit-ups, plank, squats, stretches, and custom jumping jacks, calf raises, lunges, arm circles; speed", &crate::moves::WORKOUT_IDS),
+    ("Poses (custom)", "Held body poses: lying, kneeling, yoga, splits, bends; intensity, slow sway", &crate::moves::POSE_IDS),
+    ("Group (custom)", "Activities for you and 1 to 3 nearest people: volleyball, photo, pyramid, carries, partner stretches", &crate::moves::GROUP_IDS),
 ];
 
+// Director (director.rs): the catalogs, then its own rows.
+const DIRECTOR: [usize; 24] = {
+    let mut a = [0, 1, 2, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut i = 0;
+    while i < 20 {
+        a[4 + i] = crate::director::ITEMS[i];
+        i += 1;
+    }
+    a
+};
+
 // Actions (actions.rs): People > Actions, its categories are sections 28..=36.
-const ACT_ROOT: [usize; 11] = [crate::actions::TARGET, crate::actions::STOP, SUB + 28, SUB + 29, SUB + 30, SUB + 31, SUB + 32, SUB + 33, SUB + 34, SUB + 35, SUB + 36];
+const ACT_ROOT: [usize; 14] = [crate::actions::TARGET, crate::actions::STOP, SUB + 39, SUB + 40, SUB + 41, SUB + 28, SUB + 29, SUB + 30, SUB + 31, SUB + 32, SUB + 33, SUB + 34, SUB + 35, SUB + 36];
 const ACT_0: [usize; crate::actions::count(0)] = crate::actions::ids(0);
 const ACT_1: [usize; crate::actions::count(1)] = crate::actions::ids(1);
 const ACT_2: [usize; crate::actions::count(2)] = crate::actions::ids(2);
@@ -625,7 +641,9 @@ fn row_label(m: &Menu, r: &Row) -> String {
             144 => format!("{}: {}", tr("Add lower detail"), if crate::outfit::lower_add() { "on" } else { "off" }),
             PARTNER_SET => crate::swap::partner_label(),
             PARTNER_CLEAR => crate::swap::PARTNER_CLEAR_LABEL.into(),
+            t @ crate::director::BASE..crate::director::END => crate::director::label(t),
             t @ crate::actions::BASE..crate::actions::END => crate::actions::label(t),
+            t @ crate::moves::BASE..crate::moves::END => crate::moves::label(t),
             t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::label(t),
             crate::bodyscale::RESET => tr("Reset body sizes").into(),
             t if t == crate::bodyscale::CLIP[2] => "Restore all worn pieces".into(),
@@ -772,7 +790,9 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         143 => crate::toggles::step_vignette(true),
         crate::race::ID => format!("{} {}", tr("Race: accept any car"), if crate::race::toggle() { tr("on") } else { tr("off") }),
         144 => format!("{} {}", tr("Add lower detail"), if crate::toggles::toggle(crate::toggles::NO_LOWER) { tr("off") } else { tr("on") }),
+        t @ crate::director::BASE..crate::director::END => crate::director::activate(g, t),
         t @ crate::actions::BASE..crate::actions::END => crate::actions::activate(g, t),
+        t @ crate::moves::BASE..crate::moves::END => crate::moves::activate(g, t),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, true),
         crate::bodyscale::RESET => crate::bodyscale::reset(g),
         t if t == crate::bodyscale::CLIP[2] => crate::outfit::restore_all(g),
@@ -1091,7 +1111,9 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         43 => at(toggles::FLY_SPEED.load(Ordering::Relaxed) as usize, toggles::FLY.len()),
         t @ (105 | 106) => at(toggles::LEVEL[t - 105].load(Ordering::Relaxed) as usize, toggles::LEVELS.len()),
         143 => at(toggles::VIGNETTE.load(Ordering::Relaxed) as usize, toggles::VIGNETTES.len()),
+        t @ crate::director::BASE..crate::director::END => crate::director::slider(t),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => Some(crate::bodyscale::slider(t)),
+        t @ crate::moves::BASE..crate::moves::END => crate::moves::slider(t),
         41 => at(toggles::WEATHER.load(Ordering::Relaxed) as usize, toggles::WEATHERS.len()),
         55 => at(esp::MODE.load(Ordering::Relaxed), esp::MODES.len()),
         56 => at(esp::RANGE.load(Ordering::Relaxed), 4),
@@ -1117,7 +1139,9 @@ fn slide_back(g: &Game, i: usize) -> String {
         43 => toggles::prev_fly(),
         t @ (105 | 106) => toggles::prev_level(t - 105),
         143 => toggles::step_vignette(false),
+        t @ crate::director::BASE..crate::director::END => crate::director::slide(t, false).unwrap_or_default(),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, false),
+        t @ (crate::moves::SPEED_ID | crate::moves::INTENSITY_ID) => crate::moves::step(g, t, false),
         t if t == crate::bodyscale::CLIP[2] => crate::outfit::restore_all(g),
         t if crate::bodyscale::CLIP.contains(&t) => crate::bodyscale::clip_step(t, false),
         41 => toggles::prev_weather(),
@@ -1532,6 +1556,18 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
             let kind = m.at.unwrap_or(Kind::Prop);
             let e = &m.cats[kind as usize][i];
             let (name, hash, size) = (e.name.clone(), e.hash, e.size);
+            if crate::director::capturing() {
+                if kind == Kind::Person {
+                    crate::people::choose(hash, &name);
+                }
+                let dk = match kind {
+                    Kind::Person => crate::director::Kind::Ped,
+                    Kind::Vehicle => crate::director::Kind::Vehicle,
+                    _ => crate::director::Kind::Prop,
+                };
+                let g = *g;
+                return Some(Box::new(move || crate::director::spawn_hash(&g, dk, &name, hash)));
+            }
             if kind == Kind::Person {
                 m.status = crate::people::choose(hash, &name);
                 return None;
@@ -1609,6 +1645,7 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
                 rebuild(m);
             }
         }
+        Row::Action(i @ crate::director::BASE..crate::director::END) if right && crate::director::slider(i).is_some() => job = Some(Box::new(move || crate::director::slide(i, true).unwrap_or_default())),
         Row::Action(54) if right => job = Some(Box::new(crate::people::cycle_near)),
         Row::Action(i) if FLY_KEYS.iter().any(|f| f.0 == i) && !crate::toggles::is_on(i - TOGGLE) => {
             let g = *g;
@@ -1663,7 +1700,9 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             143 => "Left / Right: the game's own, off, or a black, red, pink, cyan or orange edge (saved)",
             PARTNER_SET => "Saves the closest person (10 m); the game's switch to Lucia then makes you them",
             PARTNER_CLEAR => "Switching to Lucia plays Lucia again",
+            t @ crate::director::BASE..crate::director::END => crate::director::help(t),
             t @ crate::actions::BASE..crate::actions::END => crate::actions::help(t),
+            t @ crate::moves::BASE..crate::moves::END => crate::moves::help(t),
             crate::bodyscale::ACTIONS..crate::bodyscale::RESET => "Left / Right: size of this part, saved for this character",
             crate::bodyscale::RESET => "Sets every part back to the game's size",
             t if t == crate::bodyscale::CLIP[2] => "Puts back every piece you wore before the hide test",
