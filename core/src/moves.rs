@@ -607,6 +607,12 @@ fn start(g: &Game, ped: u64, what: What, k: f32, speed: f32, sway: bool) -> Resu
     if !crate::bodyscale::hooked() {
         return Err("skeleton hook not installed".into());
     }
+    // entries of peds that are gone (deleted or despawned while posing) are never seen by the
+    // hook again, so stopping never drops them: they would keep ACTIVE on and pose whatever ped
+    // the game later puts at the same address
+    if let Some(m) = RUNS.lock().unwrap().as_mut() {
+        m.retain(|&p, _| p == ped || crate::game::world_position(p).is_some());
+    }
     // a running entry for this ped gets its lanes restored first
     if RUNS.lock().unwrap().as_ref().is_some_and(|m| m.contains_key(&ped)) {
         pose_stop(g, ped);
