@@ -1932,15 +1932,40 @@ static BANNER_AT: Mutex<Option<(usize, usize, Vec<u32>)>> = Mutex::new(None);
 fn banner_levels() -> &'static [(usize, usize, Vec<u32>)] {
     BANNER.get_or_init(|| unsafe {
         use windows_sys::Win32::Storage::Compression::*;
+        // Looked up at run time rather than imported: Wine's cabinet.dll has no Compression API, and
+        // calling an import Wine lacks stops the process. Without these the menu just has no banner.
+        type Create = unsafe extern "system" fn(COMPRESS_ALGORITHM, *const COMPRESS_ALLOCATION_ROUTINES, *mut DECOMPRESSOR_HANDLE) -> i32;
+        type Unpack = unsafe extern "system" fn(DECOMPRESSOR_HANDLE, *const core::ffi::c_void, usize, *mut core::ffi::c_void, usize, *mut usize) -> i32;
+        type Close = unsafe extern "system" fn(DECOMPRESSOR_HANDLE) -> i32;
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+        let name: Vec<u16> = "cabinet.dll".encode_utf16().chain(std::iter::once(0)).collect();
+        let lib = LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if lib.is_null() {
+            return Vec::new();
+        }
+        let (Some(create), Some(unpack), Some(close)) = (
+            GetProcAddress(lib, c"CreateDecompressor".as_ptr().cast()),
+            GetProcAddress(lib, c"Decompress".as_ptr().cast()),
+            GetProcAddress(lib, c"CloseDecompressor".as_ptr().cast()),
+        ) else {
+            log!("menu: no Compression API in cabinet.dll (Wine?): menu without banner");
+            return Vec::new();
+        };
+        type Proc = unsafe extern "system" fn() -> isize;
+        let (create, unpack, close) = (
+            std::mem::transmute::<Proc, Create>(create),
+            std::mem::transmute::<Proc, Unpack>(unpack),
+            std::mem::transmute::<Proc, Close>(close),
+        );
         let mut d = std::ptr::null_mut();
-        if CreateDecompressor(COMPRESS_ALGORITHM_LZMS, std::ptr::null(), &mut d) == 0 {
+        if create(COMPRESS_ALGORITHM_LZMS, std::ptr::null(), &mut d) == 0 {
             return Vec::new();
         }
         let mut n = 0usize;
-        Decompress(d, BANNER_BIN.as_ptr().cast(), BANNER_BIN.len(), std::ptr::null_mut(), 0, &mut n);
+        unpack(d, BANNER_BIN.as_ptr().cast(), BANNER_BIN.len(), std::ptr::null_mut(), 0, &mut n);
         let mut raw = vec![0u8; n];
-        let ok = Decompress(d, BANNER_BIN.as_ptr().cast(), BANNER_BIN.len(), raw.as_mut_ptr().cast(), n, &mut n) != 0;
-        CloseDecompressor(d);
+        let ok = unpack(d, BANNER_BIN.as_ptr().cast(), BANNER_BIN.len(), raw.as_mut_ptr().cast(), n, &mut n) != 0;
+        close(d);
         let u16_at = |i: usize| raw.get(i..i + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize);
         let count = if ok { u16_at(0) } else { 0 };
         let mut at = 2 + count * 4;
