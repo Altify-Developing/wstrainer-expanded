@@ -90,6 +90,10 @@ pub fn from_text(t: &str) -> Result<Snap, String> {
         let w: Vec<&str> = l.split_whitespace().collect();
         let [label, class, at, hex] = w.as_slice() else { return Err(format!("bad line: {l}")) };
         let at = u64::from_str_radix(at, 16).map_err(|_| format!("bad address in {label}"))?;
+        // byte slicing below: a non-ASCII character would split inside a char and panic
+        if !hex.is_ascii() {
+            return Err(format!("bad hex in {label}"));
+        }
         if hex.len() % 2 != 0 {
             return Err(format!("odd hex in {label}"));
         }
@@ -476,8 +480,15 @@ struct Live {
     parts: Vec<(&'static str, u64)>,
 }
 
-fn live(g: &Game) -> Result<Live, String> {
-    let v = crate::spawn::nearest_vehicle(g, 3.0).ok_or("no vehicle within 3 m")?;
+/// The car you are in. Read-only commands (`write` false) fall back to the nearest car within
+/// 3 m; a preset never does, since the nearest car can be one beside you in traffic and a preset
+/// changes every car of its model.
+fn live(g: &Game, write: bool) -> Result<Live, String> {
+    let v = match crate::vehx::my_vehicle(g) {
+        Some(v) => v,
+        None if write => return Err("get in the car first (presets only change the car you are in)".into()),
+        None => crate::spawn::nearest_vehicle(g, 3.0).ok_or("no vehicle within 3 m")?,
+    };
     let c = vi::chain(&vi::Live, g.base, v).map_err(|e| format!("vehicle {v:#x}: {e}"))?;
     Ok(Live { vehicle: v, name: c.name, parent: c.parent, parts: c.parts.iter().map(|p| (p.0, p.1)).collect() })
 }
@@ -497,7 +508,7 @@ fn cmd_diff(g: &Game, args: &[&str]) -> String {
             if !tag_ok(tag) {
                 return format!("bad tag {tag:?} (letters, digits, _ and -, up to 32)");
             }
-            let l = match live(g) {
+            let l = match live(g, false) {
                 Ok(l) => l,
                 Err(e) => return e,
             };
@@ -522,7 +533,7 @@ fn cmd_diff(g: &Game, args: &[&str]) -> String {
                 Err(e) => return e,
             };
             let sb = if *b == "now" {
-                match live(g) {
+                match live(g, false) {
                     Ok(l) => snapshot(&vi::Live, l.name, l.parent, &l.parts),
                     Err(e) => return e,
                 }
@@ -548,7 +559,7 @@ fn cmd_verify(g: &Game, q: &str) -> String {
     if fields.is_empty() {
         return format!("no field matches {q:?}");
     }
-    let l = match live(g) {
+    let l = match live(g, false) {
         Ok(l) => l,
         Err(e) => return e,
     };
@@ -574,7 +585,7 @@ fn cmd_preset(g: &Game, args: &[&str]) -> String {
         _ => return USAGE.into(),
     };
     let Some(p) = PRESETS.iter().find(|p| p.name.eq_ignore_ascii_case(name)) else { return format!("no preset {name:?}") };
-    let l = match live(g) {
+    let l = match live(g, true) {
         Ok(l) => l,
         Err(e) => return e,
     };
@@ -699,6 +710,8 @@ mod tests {
         assert!(from_text("entry zz 0\n").is_err());
         assert!(from_text("entry 1 2\nChassis Chassis 10 abc\n").is_err());
         assert!(from_text("").is_err());
+        // a hand-edited file with a non-ASCII byte pair is an error, not a panic
+        assert!(from_text("entry 1 2\nChassis Chassis 10 a\u{e9}b\n").is_err());
     }
 
     #[test]
