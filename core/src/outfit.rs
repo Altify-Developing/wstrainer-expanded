@@ -258,6 +258,8 @@ pub fn toggle(g: &Game) -> String {
     let Some((e, ped, _)) = target(g, true) else { return "no player".into() };
     if active() {
         let off = my_off();
+        JOBS.lock().unwrap().retain(|j| j.0 != ped);
+        remove_detail(ped);
         let n = dress(g, ped, &off);
         if let Some(p) = my_file() {
             let _ = std::fs::remove_file(p);
@@ -298,6 +300,8 @@ fn strip_me(g: &Game, e: u64, ped: [u64; 2]) -> Vec<(u32, u32)> {
         crate::log!("outfit: garments still on you after two passes: {left_g:08x?}");
     }
     crate::log!("outfit: kits with an item left on you (body parts): {left:08x?}");
+    // Same finish as undress() on NPCs: an NPC body (played via swap) needs the chest detail / lower layers added.
+    add_detail(g, e, ped);
     off
 }
 
