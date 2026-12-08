@@ -43,7 +43,7 @@ fn next_key(key: &std::sync::atomic::AtomicU16, other: &std::sync::atomic::Atomi
         }
     }
 }
-const NUM: [u16; 6] = [0x68, 0x62, 0x64, 0x66, 0x65, 0];
+const NUM: [u16; 6] = [0x68, 0x62, 0x64, 0x66, 0x65, 0x60];
 const ARROWS: [&[u16]; 6] = [&[0x26], &[0x28], &[0x25], &[0x27], &[0x0d], &[0x08]];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -65,7 +65,7 @@ pub(crate) fn is_open() -> bool {
 }
 
 fn nav(vk: u16) -> Option<usize> {
-    (0..6).find(|&k| (NUM[k] == vk && vk != 0) || ARROWS[k].contains(&vk)).map(|k| k + 1)
+    (0..6).find(|&k| NUM[k] == vk || ARROWS[k].contains(&vk)).map(|k| k + 1)
 }
 
 fn key_of(vk: u16, typing: bool) -> Option<Key> {
@@ -1583,8 +1583,8 @@ fn search_key(g: &Game, m: &mut Menu, press: Option<Key>) -> Option<Box<dyn FnOn
             set_search(m, t);
         }
         Key::Esc => end_search(m),
-        Key::Bksp if s.text.is_empty() => end_search(m),
-        Key::Bksp => {
+        Key::Bksp | Key::Move(6) if s.text.is_empty() => end_search(m),
+        Key::Bksp | Key::Move(6) => {
             let mut t = s.text.clone();
             t.pop();
             set_search(m, t);
@@ -2830,7 +2830,7 @@ pub fn install() {
         UnregisterClassW(class.as_ptr(), inst);
     });
     *THREAD.lock().unwrap() = Some(t);
-    log!("menu: F8 opens the menu (arrows or numpad: up/down move, right/Enter/5 open or run (right/6 also: more on a slider), left/4 back or less on a slider, Backspace back, PgUp/PgDn 10 rows, Home/End, Tab search)");
+    log!("menu: F8 opens the menu (arrows or numpad: up/down move, right/Enter/5 open or run (right/6 also: more on a slider), left/4 back or less on a slider, Backspace or numpad 0 back, PgUp/PgDn 10 rows, Home/End, Tab search)");
 }
 
 pub fn remove() {
