@@ -80,6 +80,7 @@ mod vehx;
 mod vehmods;
 mod guardx;
 mod phone;
+mod posetune;
 
 use std::path::PathBuf;
 use std::sync::Mutex;

@@ -19,7 +19,9 @@ use crate::mem::{ptr_ok, read};
 use crate::scriptthread::{self as st, native};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use crate::log;
+use crate::posetune;
+use std::sync::{Mutex, RwLock};
 use std::time::Instant;
 
 const MARK: u32 = u32::MAX;
@@ -222,7 +224,16 @@ const LEGACY_POSES: usize = 20;
 
 const GROUND: f32 = -0.86;
 
+/// The frame of pose `p` with poses.toml's tuning (director5) on top.
 fn pose_frame(p: usize) -> Frame {
+    let mut f = pose_frame_base(p);
+    if let Some(e) = POSES.get(p) {
+        tuned(e.0, &mut f);
+    }
+    f
+}
+
+fn pose_frame_base(p: usize) -> Frame {
     if p >= LEGACY_POSES {
         return spec_frame(POSES.get(p).map_or("", |e| e.0));
     }
@@ -398,6 +409,98 @@ fn spec_frame(name: &str) -> Frame {
     f
 }
 
+// ---- director5: poses.toml (live tuning without a rebuild) ---------------------------------
+/// Tunes read from mods\worldsmith\poses.toml. The hook only try-reads it (a reload in progress
+/// leaves that frame untuned).
+static TUNES: RwLock<Vec<posetune::Tune>> = RwLock::new(Vec::new());
+/// (modified time, length) of poses.toml when it was last read; None = never read / no file.
+static TUNE_STAMP: Mutex<Option<(Option<std::time::SystemTime>, u64)>> = Mutex::new(None);
+static TUNE_REPORT: Mutex<String> = Mutex::new(String::new());
+
+/// A pose (POSES) or group role (SPECS) name poses.toml may tune.
+fn tunable(name: &str) -> bool {
+    POSES.iter().any(|e| e.0 == name) || SPECS.iter().any(|s| s.name == name)
+}
+
+fn side_at(i: usize) -> f32 {
+    NAMES.get(i).map_or(1.0, |n| side_of(n))
+}
+
+/// Puts a tune over a frame: spine first (the x lane of the four spine bones), then each listed
+/// bone replaced (so a listed spine bone wins), then lift. Values are taken as at intensity 1.
+fn apply_tune(f: &mut Frame, t: &posetune::Tune) {
+    if let Some(sp) = t.spine {
+        for s in SPINE {
+            f.r[s][0] = sp / 4.0;
+        }
+    }
+    for &(i, d) in &t.bones {
+        if i < NB {
+            let k = side_at(i);
+            f.r[i] = [d[0], k * d[1], k * d[2]];
+        }
+    }
+    for (a, v) in t.lift.iter().enumerate() {
+        if let Some(v) = v {
+            f.lift[a] = *v;
+        }
+    }
+}
+
+fn tuned(name: &str, f: &mut Frame) {
+    let Ok(t) = TUNES.try_read() else { return };
+    if let Some(t) = t.iter().find(|t| t.name == name) {
+        apply_tune(f, t);
+    }
+}
+
+/// Reads poses.toml again when it changed since the last read (or `force`). Returns a report
+/// when it was read (or found gone), None when nothing changed.
+fn reload_tunes(force: bool) -> Option<String> {
+    let path = crate::log::beside("poses.toml")?;
+    let stamp = std::fs::metadata(&path).ok().map(|m| (m.modified().ok(), m.len()));
+    {
+        let mut last = TUNE_STAMP.lock().unwrap();
+        if !force && *last == stamp {
+            return None;
+        }
+        *last = stamp;
+    }
+    let r = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let (t, warn) = posetune::parse(&text, tunable, &NAMES);
+            let n = t.len();
+            *TUNES.write().unwrap_or_else(|e| e.into_inner()) = t;
+            let mut r = format!("poses.toml: {n} pose(s) tuned");
+            if !warn.is_empty() {
+                r += &format!("; skipped {}: {}", warn.len(), warn.iter().take(8).cloned().collect::<Vec<_>>().join("; "));
+            }
+            r
+        }
+        Err(_) => {
+            TUNES.write().unwrap_or_else(|e| e.into_inner()).clear();
+            "no poses.toml (built-in angles)".into()
+        }
+    };
+    log!("moves: {r}");
+    *TUNE_REPORT.lock().unwrap() = r.clone();
+    Some(r)
+}
+
+/// A pose or role as a poses.toml table (current values, tuning included, intensity 1).
+fn dump(name: &str) -> Option<String> {
+    let f = match POSES.iter().position(|e| e.0 == name) {
+        Some(p) => pose_frame(p),
+        None if SPECS.iter().any(|s| s.name == name) => {
+            let mut f = spec_frame(name);
+            tuned(name, &mut f);
+            f
+        }
+        None => return None,
+    };
+    Some(posetune::format(name, &NAMES, &f.r, side_at, 0.0, f.lift))
+}
+
 /// Intensity as every entry point stores it: 0..=1.5, NaN gives 0.
 pub fn safe_k(k: f32) -> f32 {
     if k.is_nan() { 0.0 } else { k.clamp(0.0, 1.5) }
@@ -496,6 +599,7 @@ fn start(g: &Game, ped: u64, what: What, k: f32, speed: f32, sway: bool) -> Resu
         return Err("bad ped or value".into());
     }
     crate::bodyscale::ensure_pose_hook(g);
+    let _ = reload_tunes(false);
     if !crate::bodyscale::hooked() {
         return Err("skeleton hook not installed".into());
     }
@@ -594,6 +698,7 @@ fn group_frame(gi: usize, role: usize, ph: f32) -> Frame {
         let Some(roles) = GROUP_ROLES.get(gi - LEGACY_GROUPS) else { return Frame::new() };
         let (spec, bounce) = roles[role.min(3)];
         let mut f = spec_frame(spec);
+        tuned(spec, &mut f);
         f.lift[2] += bounce * s;
         return f;
     }
@@ -947,12 +1052,22 @@ pub fn pose_cmd(g: &Game, w: &[&str]) -> String {
         ["stop"] => stop_me(g, me),
         ["list"] => POSES.iter().map(|e| e.0).collect::<Vec<_>>().join(" "),
         ["sway"] => activate(g, SWAY_ID),
+        ["reload"] => reload_tunes(true).unwrap_or_else(|| "no log folder".into()),
+        ["tune"] => {
+            let _ = reload_tunes(false);
+            let t = TUNES.read().unwrap_or_else(|e| e.into_inner()).iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(" ");
+            format!("{} | tuned: {}", TUNE_REPORT.lock().unwrap(), if t.is_empty() { "none" } else { &t })
+        }
+        ["dump", n] => {
+            let _ = reload_tunes(false);
+            dump(n).unwrap_or_else(|| format!("no pose {n} (pose list; group roles: {})", SPECS[SPECS.len() - 6..].iter().map(|s| s.name).collect::<Vec<_>>().join(" ")))
+        }
         [n, rest @ ..] => {
             let Some(p) = POSES.iter().position(|e| e.0 == *n) else { return format!("no pose {n} (pose list)") };
             let k = rest.first().and_then(|s| s.parse::<f32>().ok()).filter(|k| k.is_finite()).unwrap_or(intensity());
             run_pose(g, me, p, safe_k(k))
         }
-        _ => "pose <name> [intensity 0..1.5] | pose stop | pose list | pose sway".into(),
+        _ => "pose <name> [intensity 0..1.5] | pose stop | pose list | pose sway | pose reload | pose tune | pose dump <name>".into(),
     }
 }
 
@@ -1371,5 +1486,72 @@ mod tests {
     #[test]
     fn scenario_hashes() {
         assert_eq!(joaat("stand_squats"), 0x72CD_03E6);
+    }
+
+    #[test]
+    fn director5_tune_replaces_and_mirrors() {
+        let ua = |n: &str| NAMES.iter().position(|x| *x == n).unwrap();
+        let text = "[salute]
+SKEL_L_UpperArm = [20, 30, 10]
+SKEL_R_UpperArm = [20, 30, 10]
+spine = -8
+SKEL_Spine1 = [7]
+lift = -0.4
+";
+        let (t, w) = posetune::parse(text, tunable, &NAMES);
+        assert!(w.is_empty(), "{w:?}");
+        let p = POSES.iter().position(|e| e.0 == "salute").unwrap();
+        let mut f = pose_frame_base(p);
+        let before_ra = f.r[ua(RFA)];
+        apply_tune(&mut f, &t[0]);
+        // listed bones are replaced, out / swing mirrored per side
+        assert_eq!(f.r[ua(LUA)], [20.0, 30.0, 10.0]);
+        assert_eq!(f.r[ua(RUA)], [20.0, -30.0, -10.0]);
+        // spine split over the four bones, a listed spine bone wins
+        assert_eq!([f.r[SPINE[0]][0], f.r[SPINE[1]][0], f.r[SPINE[2]][0], f.r[SPINE[3]][0]], [-2.0, 7.0, -2.0, -2.0]);
+        // lift: a plain number sets z only; unlisted bones keep the built-in values
+        assert_eq!(f.lift, [0.0, 0.0, -0.4]);
+        assert_eq!(f.r[ua(RFA)], before_ra);
+        // every pose and role name is tunable, nothing else
+        assert!(POSES.iter().all(|e| tunable(e.0)) && SPECS.iter().all(|s| tunable(s.name)) && !tunable("nope"));
+    }
+
+    #[test]
+    fn director5_tuned_extremes_stay_inside_hook_limits() {
+        // the most a file can ask for, on every bone, at the 1.5 intensity cap
+        let mut text = String::from("[cheer]
+spine = 9999
+lift = [-99, 99, -99]
+");
+        for n in NAMES {
+            if !n.starts_with("SKEL_Spine") {
+                text += &format!("{n} = [9999, -9999, 9999]
+");
+            }
+        }
+        let (t, w) = posetune::parse(&text, tunable, &NAMES);
+        assert!(w.is_empty(), "{w:?}");
+        let mut f = Frame::new();
+        apply_tune(&mut f, &t[0]);
+        let f = f.scaled(safe_k(9.0));
+        assert!(f.r.iter().flatten().all(|x| x.is_finite() && x.abs() <= 270.0), "{:?}", f.r);
+        assert!(f.lift.iter().all(|x| x.is_finite() && x.abs() < 2.0), "{:?}", f.lift);
+    }
+
+    #[test]
+    fn director5_dump_round_trips_every_pose() {
+        for p in 0..POSES.len() {
+            let f = pose_frame_base(p);
+            let s = posetune::format(POSES[p].0, &NAMES, &f.r, side_at, 0.0, f.lift);
+            let (t, w) = posetune::parse(&s, tunable, &NAMES);
+            assert!(w.is_empty(), "{}: {w:?}", POSES[p].0);
+            let mut g = Frame::new();
+            if let Some(t) = t.first() {
+                apply_tune(&mut g, t);
+            }
+            for (a, b) in f.r.iter().flatten().chain(&f.lift).zip(g.r.iter().flatten().chain(&g.lift)) {
+                assert!((a - b).abs() < 0.006, "{}: {a} vs {b}", POSES[p].0);
+            }
+        }
     }
 }
