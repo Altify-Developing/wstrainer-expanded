@@ -1,0 +1,253 @@
+// worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
+
+//! Activities > Robberies: start a robbery program by name hash, keep N free-roam robberies
+//! running, stop what we started. EXPERIMENTAL, not tested live.
+//!
+//! How the game launches them (gamemodes 0x17CA1D94 and 0x08D17348 func_74470A / func_4B6DD1):
+//! an async request (_0xC1D326E309B1F532, hash + cancel token + a type handle, awaited) loads the
+//! program, then START_NEW_SCRIPT_WITH_NAME_HASH(hash, args, stack, argc-or-flags) runs it and
+//! SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED drops the request. We cannot build the awaited
+//! request from outside, so a start only works when the program is already resident (the game
+//! streamed it for a nearby target). Cooldowns and unlocks were not found: the robbery programs
+//! keep their state in program-local globals, and the only named hook is a `_cooldownId` field
+//! (names-fields.tsv), so no "reset cooldowns" / "unlock bank jobs" rows exist yet.
+
+use crate::locate::Game;
+use crate::log;
+use crate::scriptthread::native;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
+
+const START_NEW_SCRIPT_WITH_NAME_HASH: u64 = 0x5ACC_C56D_14E3_983C;
+const DOES_SCRIPT_WITH_NAME_HASH_EXIST: u64 = 0x609D_7D7B_5CB1_768B;
+const IS_THREAD_ACTIVE: u64 = 0x2705_9BE8_B916_51C9;
+const TERMINATE_THREAD: u64 = 0xBF15_E5AD_7812_AD51;
+/// GTA V's mission stack size; the VI value the game passes (Cells3 f_8) is unknown.
+const DEFAULT_STACK: u64 = 3650;
+
+const fn joaat(s: &str) -> u32 {
+    let b = s.as_bytes();
+    let mut h: u32 = 0;
+    let mut i = 0;
+    while i < b.len() {
+        let c = if b[i] >= b'A' && b[i] <= b'Z' { b[i] + 32 } else { b[i] };
+        h = h.wrapping_add(c as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+        i += 1;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+/// (kind, program name). Free-roam kinds come first; the scheduler only uses those.
+pub const TARGETS: [(&str, &str); 22] = [
+    ("Stickup", "freeroamrobbery"),
+    ("Stickup", "emergentrobbery"),
+    ("Stickup", "backseatholdup"),
+    ("Stickup", "atmrobbery"),
+    ("Stickup", "atmmugging"),
+    ("Smash and grab", "smashandgrab"),
+    ("Smash and grab", "flashrobbery"),
+    ("Store robbery", "conveniencestoregator"),
+    ("Illegal operation", "compoundpttyillegalgoodsstore"),
+    ("Illegal operation", "vanloadrobbery"),
+    ("Illegal operation", "armoredcarrobbery"),
+    ("Bank job", "bankfleecadowntown"),
+    ("Bank job", "bankfleecakeylento"),
+    ("Bank job", "bankfleecatequesta"),
+    ("Bank job", "bankfleecawashingtonbeach"),
+    ("Bank job", "banklombankbayside"),
+    ("Bank job", "banklombankdowntown"),
+    ("Bank job", "banksinfrontera"),
+    ("Bank job", "cubanbankrobberydowntown"),
+    ("Big bank job", "cubanvaultrobbery"),
+    ("Big bank job", "bankheistsetup"),
+    ("Big bank job", "bankheistfinale"),
+];
+const FREE_ROAM: usize = 9;
+
+pub const BASE: usize = 3200;
+pub const CHECK: usize = BASE;
+pub const KEEP: usize = BASE + 1;
+pub const STOP: usize = BASE + 2;
+pub const FIRST: usize = BASE + 3;
+pub const END: usize = FIRST + TARGETS.len();
+pub const IDS: [usize; 3 + TARGETS.len()] = {
+    let mut a = [0; 3 + TARGETS.len()];
+    let mut i = 0;
+    while i < a.len() {
+        a[i] = BASE + i;
+        i += 1;
+    }
+    a
+};
+
+static KEEP_N: AtomicUsize = AtomicUsize::new(0);
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+static LAST: AtomicU64 = AtomicU64::new(0);
+/// (target index, thread id) of what we started.
+static STARTED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+
+fn hash(i: usize) -> u64 {
+    u64::from(joaat(TARGETS[i].1))
+}
+
+fn on_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    crate::scriptthread::call(f)
+}
+
+pub fn index(name: &str) -> Option<usize> {
+    TARGETS.iter().position(|t| t.1.eq_ignore_ascii_case(name))
+}
+
+pub fn start(i: usize, stack: u64) -> String {
+    let (kind, name) = TARGETS[i];
+    let h = hash(i);
+    let r = on_thread(move || {
+        let exists = native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0);
+        if exists != Some(true) {
+            return Err(if exists.is_none() { "command not bound" } else { "program not in the game files" });
+        }
+        let args = [0u64; 4];
+        native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, args.as_ptr() as u64, stack, 0]).map(|r| r[0] as u32 as u64).ok_or("start command not bound")
+    });
+    match r {
+        Some(Ok(0)) => format!("{kind} {name}: not started (program not loaded; go near one first)"),
+        Some(Ok(t)) => {
+            log!("robbery: started {name} ({h:#x}) thread {t}");
+            STARTED.lock().unwrap().push((i, t));
+            format!("{kind} {name} started (thread {t})")
+        }
+        Some(Err(e)) => format!("{kind} {name}: {e}"),
+        None => "script thread busy".into(),
+    }
+}
+
+pub fn check() -> String {
+    let r = on_thread(|| (0..TARGETS.len()).filter(|&i| native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[hash(i)]).is_some_and(|r| r[0] & 0xff != 0)).count());
+    match r {
+        Some(n) => format!("{n} of {} robbery programs found", TARGETS.len()),
+        None => "script thread busy".into(),
+    }
+}
+
+fn prune() -> usize {
+    let ids: Vec<(usize, u64)> = STARTED.lock().unwrap().clone();
+    let alive = on_thread(move || ids.into_iter().filter(|&(_, t)| native(IS_THREAD_ACTIVE, &[t, 0]).is_some_and(|r| r[0] & 0xff != 0)).collect::<Vec<_>>());
+    let Some(alive) = alive else { return STARTED.lock().unwrap().len() };
+    let n = alive.len();
+    *STARTED.lock().unwrap() = alive;
+    n
+}
+
+pub fn stop_all() -> String {
+    let ids: Vec<(usize, u64)> = std::mem::take(&mut *STARTED.lock().unwrap());
+    let n = ids.len();
+    on_thread(move || {
+        for (_, t) in ids {
+            native(TERMINATE_THREAD, &[t]);
+        }
+    });
+    format!("stopped {n} started robberies")
+}
+
+pub fn keep_label() -> String {
+    format!("Keep robberies running: {}", KEEP_N.load(Ordering::Relaxed))
+}
+
+pub fn set_keep(n: usize) -> String {
+    KEEP_N.store(n.min(5), Ordering::Relaxed);
+    keep_label()
+}
+
+pub fn label(t: usize) -> String {
+    match t {
+        CHECK => "Check robbery programs".into(),
+        KEEP => keep_label(),
+        STOP => "Stop robberies I started".into(),
+        t @ FIRST..END => format!("Start {}: {}", TARGETS[t - FIRST].0, TARGETS[t - FIRST].1),
+        _ => String::new(),
+    }
+}
+
+pub fn help(t: usize) -> &'static str {
+    match t {
+        CHECK => "Counts which robbery programs the game has",
+        KEEP => "0 to 5: restarts free-roam stickups, smash and grabs, store and illegal jobs every 30 s (experimental)",
+        STOP => "Ends every robbery program worldsmith started",
+        _ => "Starts this robbery program now if the game has it loaded (experimental, no teleport: locations unknown)",
+    }
+}
+
+pub fn activate(_g: &Game, t: usize) -> String {
+    match t {
+        CHECK => check(),
+        KEEP => set_keep((KEEP_N.load(Ordering::Relaxed) + 1) % 6),
+        STOP => stop_all(),
+        t @ FIRST..END => start(t - FIRST, DEFAULT_STACK),
+        _ => String::new(),
+    }
+}
+
+/// Worker tick: the scheduler.
+pub fn tick() {
+    let want = KEEP_N.load(Ordering::Relaxed);
+    if want == 0 {
+        return;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    if now.saturating_sub(LAST.load(Ordering::Relaxed)) < 30 {
+        return;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    let mut have = prune();
+    for _ in 0..FREE_ROAM {
+        if have >= want {
+            break;
+        }
+        let i = NEXT.fetch_add(1, Ordering::Relaxed) % FREE_ROAM;
+        if STARTED.lock().unwrap().iter().any(|s| s.0 == i) {
+            continue;
+        }
+        if start(i, DEFAULT_STACK).contains("started (") {
+            have += 1;
+        }
+    }
+}
+
+/// Dev commands from mods\worldsmith\robcmd.txt (one per line, file removed after):
+/// `rob list` | `rob check` | `rob start <program> [stack]` | `rob keep <n>` | `rob stop`.
+pub fn devcmd_file(_g: &Game) {
+    let Some(path) = crate::log::beside("robcmd.txt") else { return };
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let _ = std::fs::remove_file(&path);
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let out = match w.as_slice() {
+            ["rob", "list"] => TARGETS.iter().map(|t| format!("{}={}", t.0, t.1)).collect::<Vec<_>>().join(", "),
+            ["rob", "check"] => check(),
+            ["rob", "stop"] => stop_all(),
+            ["rob", "keep", n] => set_keep(n.parse().unwrap_or(0)),
+            ["rob", "start", name, rest @ ..] => match index(name) {
+                Some(i) => start(i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
+                None => format!("no robbery program {name}"),
+            },
+            _ => "usage: rob list|check|stop|keep <n>|start <program> [stack]".into(),
+        };
+        log!("robcmd: {line} -> {out}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn joaat_matches_names_programs() {
+        assert_eq!(super::joaat("smashandgrab"), 0x7A8E_E38D);
+        assert_eq!(super::joaat("freeroamrobbery"), 0x315F_9C5F);
+        assert_eq!(super::joaat("bankheistfinale"), 0x73E0_C081);
+    }
+}

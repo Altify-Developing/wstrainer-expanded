@@ -48,6 +48,7 @@ mod positions;
 mod props;
 mod race;
 mod resume;
+mod robbery;
 mod scene;
 mod shot;
 mod spawn;
@@ -147,6 +148,7 @@ fn run() {
             guard("devcmd", || {
                 director::devcmd_file(&g);
                 bodyscale::devcmd(&g);
+                robbery::devcmd_file(&g);
             });
         }
         steady = if game::player_ped(&g).ok().and_then(game::world_position).is_some_and(|p| p[0] != 0.0) { steady + 1 } else { 0 };
@@ -174,6 +176,7 @@ fn run() {
             player::tick(&g);
             larp::context_tick(&g);
             director::tick(&g);
+            robbery::tick();
             settings::save();
         });
         let now_fp = guard("first person hotkey", hotkey::down);
@@ -192,6 +195,7 @@ fn run() {
             guard("devcmd", || {
                 director::devcmd_file(&g);
                 bodyscale::devcmd(&g);
+                robbery::devcmd_file(&g);
             });
         }
         let n12 = dev && pressed(VK_F12);

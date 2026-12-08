@@ -240,7 +240,7 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 42] = [
+const SECTIONS: [(&str, &str, &[usize]); 43] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere", &[49, 27, TOGGLE, SUB + 13, TOGGLE + 24]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID]),
@@ -250,7 +250,7 @@ const SECTIONS: [(&str, &str, &[usize]); 42] = [
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
     ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions", &[9, 53, 74, 5, 6, 7]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
-    ("Story", "Skip checkpoint, auto-skip on fail, skip cutscenes", &[62, TOGGLE + 28, TOGGLE + 27]),
+    ("Story", "Skip checkpoint, auto-skip on fail, skip cutscenes", &[62, TOGGLE + 28, TOGGLE + 27, SUB + 42]),
     ("Camera & GUI", "First person, free camera, hide HUD, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43]),
     ("Menu", "Menu position, language, keys, reset everything, unload worldsmith", &[42, 98, SUB + 24, 80, 91]),
     ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
@@ -284,6 +284,8 @@ const SECTIONS: [(&str, &str, &[usize]); 42] = [
     ("Workout", "Exercises: the game's push-ups, sit-ups, plank, squats, stretches, and custom jumping jacks, calf raises, lunges, arm circles; speed", &crate::moves::WORKOUT_IDS),
     ("Poses (custom)", "Held body poses: lying, kneeling, yoga, splits, bends; intensity, slow sway", &crate::moves::POSE_IDS),
     ("Group (custom)", "Activities for you and 1 to 3 nearest people: volleyball, photo, pyramid, carries, partner stretches", &crate::moves::GROUP_IDS),
+    // robbery.rs: section 42, listed in Story
+    ("Robberies", "Start stickups, smash and grabs, store, illegal and bank jobs; keep some running (experimental)", &crate::robbery::IDS),
 ];
 
 // Director (director.rs): the catalogs, then its own rows.
@@ -644,6 +646,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             t @ crate::director::BASE..crate::director::END => crate::director::label(t),
             t @ crate::actions::BASE..crate::actions::END => crate::actions::label(t),
             t @ crate::moves::BASE..crate::moves::END => crate::moves::label(t),
+            t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::label(t),
             t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::label(t),
             crate::bodyscale::RESET => tr("Reset body sizes").into(),
             t if t == crate::bodyscale::CLIP[2] => "Restore all worn pieces".into(),
@@ -793,6 +796,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         t @ crate::director::BASE..crate::director::END => crate::director::activate(g, t),
         t @ crate::actions::BASE..crate::actions::END => crate::actions::activate(g, t),
         t @ crate::moves::BASE..crate::moves::END => crate::moves::activate(g, t),
+        t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::activate(g, t),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, true),
         crate::bodyscale::RESET => crate::bodyscale::reset(g),
         t if t == crate::bodyscale::CLIP[2] => crate::outfit::restore_all(g),
@@ -1703,6 +1707,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             t @ crate::director::BASE..crate::director::END => crate::director::help(t),
             t @ crate::actions::BASE..crate::actions::END => crate::actions::help(t),
             t @ crate::moves::BASE..crate::moves::END => crate::moves::help(t),
+            t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::help(t),
             crate::bodyscale::ACTIONS..crate::bodyscale::RESET => "Left / Right: size of this part, saved for this character",
             crate::bodyscale::RESET => "Sets every part back to the game's size",
             t if t == crate::bodyscale::CLIP[2] => "Puts back every piece you wore before the hide test",
