@@ -1,7 +1,8 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
 //! World extras (wind, wind direction, blackout) and the menu dispatch for the extra modules:
-//! worldx, hud, camerafov, walk, teleports, vehlooks, weaponmods, playerx, vehx, cheats (ids 4000..4400).
+//! worldx, hud, camerafov, walk, teleports, vehlooks, weaponmods, playerx, vehx, guardx, phone,
+//! cheats (ids 4000..4400).
 //! Freeze time already exists (toggles "Freeze time of day", World section); gaps4 adds Lock time
 //! at an hour (clock paused and put back to that hour every 2 s, so scripts cannot move it on).
 
@@ -226,6 +227,8 @@ pub fn reset_all() {
     crate::cheats::reset();
     crate::playerx::reset();
     crate::vehx::reset();
+    crate::guardx::reset();
+    crate::phone::reset();
 }
 
 /// Unload (worker stopped, script thread still open): reset and undo now, not on a later tick.
@@ -233,6 +236,7 @@ pub fn shutdown() {
     reset_all();
     crate::playerx::shutdown();
     crate::vehx::shutdown();
+    crate::guardx::shutdown();
     let undo = UNDO.swap(0, Ordering::Relaxed);
     if undo != 0 {
         crate::scriptthread::call(move || {
@@ -254,6 +258,8 @@ pub fn frame() {
     crate::walk::frame();
     crate::playerx::frame();
     crate::vehx::frame();
+    crate::guardx::frame();
+    crate::phone::frame();
 }
 
 pub fn ext_label(i: usize) -> String {
@@ -267,6 +273,8 @@ pub fn ext_label(i: usize) -> String {
         t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::label(t),
         t @ crate::playerx::BASE..crate::playerx::END => crate::playerx::label(t),
         t @ crate::vehx::BASE..crate::vehx::END => crate::vehx::label(t),
+        t @ crate::guardx::BASE..crate::guardx::END => crate::guardx::label(t),
+        t @ crate::phone::BASE..crate::phone::END => crate::phone::label(t),
         t @ crate::cheats::BASE..crate::cheats::END => crate::cheats::label(t),
         _ => String::new(),
     }
@@ -283,6 +291,8 @@ pub fn ext_help(i: usize) -> &'static str {
         t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::help(t),
         t @ crate::playerx::BASE..crate::playerx::END => crate::playerx::help(t),
         t @ crate::vehx::BASE..crate::vehx::END => crate::vehx::help(t),
+        t @ crate::guardx::BASE..crate::guardx::END => crate::guardx::help(t),
+        t @ crate::phone::BASE..crate::phone::END => crate::phone::help(t),
         t @ crate::cheats::BASE..crate::cheats::END => crate::cheats::help(t),
         _ => "",
     }
@@ -299,6 +309,8 @@ pub fn ext_activate(g: &Game, i: usize) -> String {
         t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::activate(g, t, true),
         t @ crate::playerx::BASE..crate::playerx::END => crate::playerx::activate(t, true),
         t @ crate::vehx::BASE..crate::vehx::END => crate::vehx::activate(g, t, true),
+        t @ crate::guardx::BASE..crate::guardx::END => crate::guardx::activate(g, t, true),
+        t @ crate::phone::BASE..crate::phone::END => crate::phone::activate(t),
         t @ crate::cheats::BASE..crate::cheats::END => crate::cheats::activate(g, t),
         _ => String::new(),
     }
@@ -316,6 +328,7 @@ pub fn ext_slider(i: usize) -> Option<(Option<usize>, usize)> {
         t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::slider(t),
         t @ crate::playerx::BASE..crate::playerx::END => crate::playerx::slider(t),
         t @ crate::vehx::BASE..crate::vehx::END => crate::vehx::slider(t),
+        t @ crate::guardx::BASE..crate::guardx::END => crate::guardx::slider(t),
         _ => None,
     }
 }
@@ -331,6 +344,7 @@ pub fn ext_slide_back(g: &Game, i: usize) -> String {
         t @ crate::weaponmods::BASE..crate::weaponmods::END => crate::weaponmods::activate(g, t, false),
         t @ crate::playerx::BASE..crate::playerx::END => crate::playerx::activate(t, false),
         t @ crate::vehx::BASE..crate::vehx::END => crate::vehx::activate(g, t, false),
+        t @ crate::guardx::BASE..crate::guardx::END => crate::guardx::activate(g, t, false),
         _ => String::new(),
     }
 }
@@ -366,6 +380,8 @@ mod tests {
             (crate::weaponmods::BASE, crate::weaponmods::END),
             (crate::playerx::BASE, crate::playerx::END),
             (crate::vehx::BASE, crate::vehx::END),
+            (crate::guardx::BASE, crate::guardx::END),
+            (crate::phone::BASE, crate::phone::END),
             (crate::cheats::BASE, crate::cheats::END),
         ];
         for w in r.windows(2) {
