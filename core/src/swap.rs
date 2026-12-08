@@ -256,6 +256,18 @@ pub fn tick(g: &Game) {
         }
         return;
     }
+    // the game's own switch keeps scripting the arriving lead (walking her to a car, a scene) for a
+    // while after the id changes: only swap once she has been the lead for 12 s
+    static LUCIA_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let mut since = LUCIA_SINCE.lock().unwrap();
+        if id != lucia {
+            *since = None;
+        } else if since.get_or_insert_with(std::time::Instant::now).elapsed() < std::time::Duration::from_secs(12) {
+            dbg("settling after the switch");
+            return;
+        }
+    }
     if id != lucia || PARTNER_DONE.load(Ordering::Relaxed) || is_borrowed() || PARTNER_TRIED.load(Ordering::Relaxed) >= PARTNER_TRIES {
         return;
     }
