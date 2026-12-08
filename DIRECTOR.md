@@ -172,3 +172,70 @@ Check live:
 5. Attached item: `dir move 0 0 0.1`, `dir undo`: offset goes back. Delete an item, then `dir undo`: no crash, it is skipped.
 Risks: SET_ENTITY_ROTATION on a person running a task may be overridden by the task; props from the engine spawner may ignore
 rotation (as before), so undo / face / arrange can put them in place but leave their old facing.
+
+## director5 (branch director5 off integrate13, worktree worldsmith-director5; not run in game)
+Two open items that static work can finish: picking items of one type out of a busy scene, and tuning the procedural pose angles
+(all first guesses) without a rebuild. No new natives, no new animations, scene file format unchanged.
+
+### Select / mark by type (core/src/director.rs)
+Menu rows (Director ids now 720..753; 752 and 753 are new, nothing else in the menu uses 752..799):
+- 752 "Select next of type: People / Props / Vehicles" after "Select nearest to the camera". Left / Right picks the type, Enter
+  selects the next placed item of that type after the current selection (wraps round; a lone match stays selected).
+- 753 "Mark every item of type: People (m/n marked)" after "Mark selected for the group". Same type pick (shared with 752);
+  Enter marks every placed item of that type, or unmarks them all when every one is already marked. Then Arrange / Face /
+  group move work on them as before. Buildings count as props (as in the scene file).
+
+devcmd:
+```
+dir select ped|prop|veh          dir select next|prev ped|prop|veh
+dir mark ped|prop|veh [on|off]   dir list ped|prop|veh
+```
+(`person`, `building`, `obj`, `vehicle`, `car` are accepted as in `dir spawn`. `dir select <n>`, `dir mark <n>|all|none` unchanged.)
+
+### poses.toml: live pose tuning (core/src/posetune.rs, moves.rs)
+`mods\worldsmith\poses.toml` (beside the log). One table per pose: any `pose list` name, or a group role spec name
+(huddle_lean, shoulder_both, shoulder_l, shoulder_r, cheer_one, kneel_team). Example:
+```toml
+[salute]
+SKEL_R_UpperArm = [30, 75, 0]   # [flex, out, swing] degrees; replaces that bone
+SKEL_R_Forearm = [0, 110]       # missing values are 0
+spine = -5                      # total spine bend over the four spine bones (- forward)
+lift = -0.45                    # root height in m; lift = [x, y, z] sets all three
+```
+- Bones: the 21 names in moves.rs NAMES (SKEL_ROOT = whole body turn, SKEL_Pelvis, SKEL_Spine_Root, SKEL_Spine0..3,
+  SKEL_Neck_1, SKEL_Head, SKEL_L/R_Thigh, _Calf, _Foot, _Clavicle, _UpperArm, _Forearm). Same convention as SPECS: on _L_ / _R_
+  bones out and swing are outward-positive (mirrored per side). Works for the 20 hand-written poses too (listed bones are replaced,
+  the rest keep the built-in values), and for the poses4 group roles. The hand-written groups (circle_dance etc.) are not tunable.
+- Order: spine first, then bones (a listed SKEL_Spine bone wins), then lift. Values are at intensity 1; intensity and sway scale them.
+- Limits: bones +-180 deg, spine +-180, lift +-1.3 m (so 1.5x stays inside the hook's 270 deg / 2 m). Unknown tables, bones or bad
+  values are skipped and logged (`moves: poses.toml: N pose(s) tuned; skipped ...`), never fatal. A table given twice is merged.
+- Read when a pose / group starts and the file's time or size changed, or on `pose reload`. A reload also changes poses that are
+  already running (the hook reads the tunes every frame; during the reload itself one frame may show the built-in pose).
+- No file: built-in angles, as before.
+
+devcmd (lines in devcmd.txt, through bodyscale as the other `pose` commands):
+```
+pose reload          re-read poses.toml now, report count and skipped lines
+pose tune            last report and the names currently tuned
+pose dump <name>     the pose's current values (tuning included) as a poses.toml table, in the log: copy it into the file
+```
+`pose dump` lists spine bones one by one (SKEL_Spine0..3) rather than `spine =`; it reads back to the same pose.
+
+Tests (static, cargo test): posetune parse (tables, `pose.` prefix, quoted names, short arrays, comments), bad lines reported with
+line numbers, clamping, merged tables, format / parse round trip; moves: tune replaces and mirrors bones, spine split with a
+listed spine bone winning, lift z only, every pose / role tunable; worst-case file at 1.5x stays inside the hook limits; `pose dump`
+of every pose parses back to the same frame. director: next of type (forward, back, wrap, lone match, none, stale selection),
+mark-by-type toggle, ITEMS unique and inside BASE..END. New strings in en / ru / tr / zh-CN (ru / tr / zh-CN marked
+"Claude translations, unchecked").
+
+Check live:
+1. Place 2 people, 2 props, a vehicle. Menu: Select next of type: People, Enter twice: the two people in turn. Right to Props, Enter.
+   `dir select prev veh`, `dir list ped`.
+2. Mark every item of type: People, Enter: both people marked (label 2/2); `dir arrange circle` lays out only them. Enter again unmarks.
+3. `pose salute`, then write poses.toml with `[salute]` and `SKEL_R_Forearm = [0, 90, 0]`, `pose reload`: the forearm changes
+   while the pose holds. `pose tune` shows salute. Delete the file, `pose reload`: back to built-in.
+4. `pose dump sit_cross` in the log; paste into poses.toml, change `lift`, start `pose sit_cross` again (auto re-read).
+5. A broken line (`SKEL_Tail = 5`) is logged as skipped and the rest of the file still applies.
+6. Group roles: `[kneel_team]` with `lift = -0.5`, `group team_photo`.
+Risks: none new on the game side (only the existing pose path). A file with big angles can still look wrong (limits only keep it
+inside what the hook already accepts).

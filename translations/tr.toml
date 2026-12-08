@@ -823,3 +823,9 @@ language = "Türkçe"
 
 # English placeholders (handling editor), to be translated
 "could not read" = "could not read"
+
+# director5: Claude translations, unchecked
+"Select next of type" = "Türüne göre sonrakini seç"
+"Mark every item of type" = "Bu türdeki her şeyi işaretle"
+"Left / Right: people, props or vehicles; Enter selects the next placed item of that type" = "Left / Right: insanlar, objeler veya araçlar; Enter o türdeki bir sonraki yerleştirilmiş öğeyi seçer"
+"Left / Right: people, props or vehicles; Enter marks every placed item of that type, or unmarks them when all are marked" = "Left / Right: insanlar, objeler veya araçlar; Enter o türdeki tüm yerleştirilmiş öğeleri işaretler, hepsi işaretliyse işareti kaldırır"
