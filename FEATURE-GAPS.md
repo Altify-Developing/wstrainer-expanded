@@ -178,3 +178,13 @@ Needs live testing:
 - Spawn placement: new guards stand in the chosen shape, on the ground, facing your way.
 - Weapons: a fresh guard holds the chosen weapon; a guard already out gets the new loadout added, but may keep holding an older weapon if the game rates it better (spawn again to be sure). "Heavy weapon" (lo_air_final_kordell_heavy) and "Sniper rifle" (lo_coa_ship_sniper) are named from the loadout names only.
 - Phone off: the phone button does nothing with it on, and during Play as with it off (label shows the auto state); the menu and its pad keys still work; a story call still rings (expected; look for the log line).
+
+## Walk style: more named loco types and presets (2026-12-08, experimental, not tested in game)
+
+Hashes from the walk-style call sites (F:\gta6-work\walk\h_*.txt) cracked offline by joaat of script string literals, game text tokens and emotion/gait prefix-suffix combinations (F:\gta6-work\walk\crack2.py..crack4.py). Walk style now has 39 values (was 22).
+
+- New loco motion types (_SET_PED_DESIRED_LOCO_MOTION_TYPE): injured_left_leg 0x314A826D, injured_right_leg 0xAF5E53F3.
+- New emotional loco presets (_PED_EMOTIONAL_PRESET_LOCO_MOTION): default_sad, default_angry 0x502D5CE1, default_scared 0x8ABF53AE (the most used), default_nervous, default_anxious, default_furious, default_excited, default_shocked, default_agitated, default_curious, default_panic, drunk_tipsy, drunk_medium, drunk_extreme 0xE1F7C699, angry_injured.
+- Also named, not in the menu: default_none 0x6FC7F387, default_wtf 0xDF53FB4D (preset list).
+- Still unnamed: the most common loco type 0x46390A9D and most of the 144 preset hashes. No female styles (sexy, confident, sassy, posh, MP_Style_*) matched any hash.
+- Translations: the 14 new strings and the changed walk help are English placeholders in ru, tr and zh-CN.
