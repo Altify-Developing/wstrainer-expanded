@@ -142,6 +142,7 @@ struct Found {
     pair: u64,
 }
 
+#[derive(Clone, Copy)]
 struct Extra {
     gravity: bool,
     power: f32,
@@ -223,12 +224,44 @@ fn rel(f: Found, off: i64) -> usize {
     (off + f.pair as i64 - V_PAIR) as usize
 }
 
+#[derive(Clone, Copy)]
+enum W {
+    F(f32),
+    B(u8),
+}
+
+thread_local! {
+    /// Writes queued by put / put_u8 while S is held; flush() runs them in one game-thread call
+    /// after S is released. One write per game-thread round trip (5 s timeout each, about 40 for
+    /// a preset) held S and froze the menu for minutes when the game thread was slow.
+    static PENDING: std::cell::RefCell<Vec<(u64, W)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn put(at: u64, v: f32) -> bool {
-    crate::gamethread::call(move || unsafe { (at as *mut f32).write_unaligned(v) }).is_some()
+    PENDING.with(|p| p.borrow_mut().push((at, W::F(v))));
+    true
 }
 
 fn put_u8(at: u64, v: u8) -> bool {
-    crate::gamethread::call(move || unsafe { (at as *mut u8).write(v) }).is_some()
+    PENDING.with(|p| p.borrow_mut().push((at, W::B(v))));
+    true
+}
+
+/// Runs the queued writes in one game-thread call. True if there were none or they ran.
+fn flush() -> bool {
+    let w = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    if w.is_empty() {
+        return true;
+    }
+    crate::gamethread::call(move || {
+        for (at, v) in w {
+            match v {
+                W::F(v) => unsafe { (at as *mut f32).write_unaligned(v) },
+                W::B(v) => unsafe { (at as *mut u8).write(v) },
+            }
+        }
+    })
+    .is_some()
 }
 
 fn get(f: Found, fl: &Field) -> Option<f32> {
@@ -427,14 +460,29 @@ fn apply_preset(f: Found, k: usize) -> String {
 
 pub fn step(g: &Game, i: usize, up: bool) -> String {
     let k = i - FIRST;
+    let extra = {
+        let mut s = S.lock().unwrap();
+        s.game = Some(*g);
+        (s.page == EXTRAS && (1..=7).contains(&k)).then_some(s.x)
+    };
+    if let Some(mut x) = extra {
+        // script-thread commands: run without S held, store the new values after
+        let out = step_extra(&mut x, k - 1, up);
+        S.lock().unwrap().x = x;
+        return out;
+    }
+    PENDING.with(|p| p.borrow_mut().clear());
+    let out = step_locked(i, up);
+    if flush() { out } else { tr("could not write").into() }
+}
+
+/// The edit itself under S; game writes are only queued here (see PENDING).
+fn step_locked(i: usize, up: bool) -> String {
+    let k = i - FIRST;
     let mut s = S.lock().unwrap();
-    s.game = Some(*g);
     if k == 0 {
         s.page = (s.page + if up { 1 } else { PAGES.len() - 1 }) % PAGES.len();
         return format!("{}: {}", tr("Page"), tr(PAGES[s.page]));
-    }
-    if s.page == EXTRAS && (1..=7).contains(&k) {
-        return step_extra(&mut s.x, k - 1, up);
     }
     refresh(&mut s, true);
     let Some(f) = s.found else { return tr("handling not found: get in a car").into() };
