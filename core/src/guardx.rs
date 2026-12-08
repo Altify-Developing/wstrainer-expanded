@@ -138,8 +138,14 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
     }
 }
 
-/// Slots waiting for the rearm thread, oldest first.
-static REARM: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// Slots waiting for the rearm thread, oldest first, and whether that thread is running. Both
+/// under one lock: the thread marks itself done in the same lock it finds the queue empty in, so
+/// a slot added just as it ends starts a new thread instead of waiting for the next row step.
+struct Rearm {
+    q: Vec<usize>,
+    running: bool,
+}
+static REARM: Mutex<Rearm> = Mutex::new(Rearm { q: Vec::new(), running: false });
 static REARM_THREAD: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
 /// Adds `slot` to the queue once: stepping a row several times rearms the guard once, with the
@@ -150,20 +156,37 @@ fn enqueue(q: &mut Vec<usize>, slot: usize) {
     }
 }
 
+/// Queue `slot`; true when the caller must start the thread (none is running).
+fn queue_slot(r: &mut Rearm, slot: usize) -> bool {
+    enqueue(&mut r.q, slot);
+    !std::mem::replace(&mut r.running, true)
+}
+
+/// The thread's next slot; None (and the thread marked not running) when the queue is empty or
+/// unload has begun.
+fn next_slot(r: &mut Rearm, stopping: bool) -> Option<usize> {
+    let next = (!stopping && !r.q.is_empty()).then(|| r.q.remove(0));
+    if next.is_none() {
+        r.running = false;
+    }
+    next
+}
+
 /// Rearm the guard in `slot` off the menu thread (one thread, started when needed).
 fn rearm_later(g: &Game, slot: usize) {
-    enqueue(&mut REARM.lock().unwrap(), slot);
-    let mut t = REARM_THREAD.lock().unwrap();
-    if t.as_ref().is_some_and(|t| !t.is_finished()) {
+    if crate::stopping() || !queue_slot(&mut REARM.lock().unwrap(), slot) {
         return;
     }
     let g = *g;
+    let mut t = REARM_THREAD.lock().unwrap();
+    // an earlier thread has marked itself done and is only returning: wait for it, so unload
+    // has one handle to join
+    if let Some(old) = t.take() {
+        let _ = old.join();
+    }
     *t = Some(std::thread::spawn(move || {
-        while !crate::stopping() {
-            let next = {
-                let mut q = REARM.lock().unwrap();
-                (!q.is_empty()).then(|| q.remove(0))
-            };
+        loop {
+            let next = next_slot(&mut REARM.lock().unwrap(), crate::stopping());
             let Some(slot) = next else { break };
             let r = crate::guard("guard rearm", || crate::people::rearm_guard(&g, slot));
             crate::log!("guardx: guard slot {slot} rearm: {r}");
@@ -185,7 +208,7 @@ pub fn shutdown() {
     reset();
     // the rearm thread sees `stopping` and ends after its current step; it must be gone before
     // the DLL is
-    REARM.lock().unwrap().clear();
+    REARM.lock().unwrap().q.clear();
     if let Some(t) = REARM_THREAD.lock().unwrap().take() {
         let _ = t.join();
     }
@@ -358,6 +381,21 @@ mod tests {
         enqueue(&mut q, 0);
         enqueue(&mut q, 2);
         assert_eq!(q, [2, 0]);
+    }
+
+    #[test]
+    fn rearm_thread_started_again_after_it_ends() {
+        let mut r = Rearm { q: Vec::new(), running: false };
+        assert!(queue_slot(&mut r, 1), "nothing running: start the thread");
+        assert!(!queue_slot(&mut r, 3), "running: the thread takes it");
+        assert_eq!(next_slot(&mut r, false), Some(1));
+        assert_eq!(next_slot(&mut r, false), Some(3));
+        assert_eq!(next_slot(&mut r, false), None);
+        assert!(!r.running, "an empty queue ends the thread in the same lock");
+        assert!(queue_slot(&mut r, 2), "a slot added after it ended starts a new one");
+        // unload: the thread stops with the queue not empty
+        assert_eq!(next_slot(&mut r, true), None);
+        assert!(!r.running);
     }
 
     #[test]
