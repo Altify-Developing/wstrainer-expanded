@@ -222,8 +222,13 @@ pub fn tick() {
 /// `rob list` | `rob check` | `rob start <program> [stack]` | `rob keep <n>` | `rob stop`.
 pub fn devcmd_file(_g: &Game) {
     let Some(path) = crate::log::beside("robcmd.txt") else { return };
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
-    let _ = std::fs::remove_file(&path);
+    // moved aside first, so a line written while these run is not removed unread
+    let work = path.with_extension("processing");
+    if std::fs::rename(&path, &work).is_err() {
+        return;
+    }
+    let text = std::fs::read_to_string(&work).unwrap_or_default();
+    let _ = std::fs::remove_file(&work);
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let w: Vec<&str> = line.split_whitespace().collect();
         let out = match w.as_slice() {
