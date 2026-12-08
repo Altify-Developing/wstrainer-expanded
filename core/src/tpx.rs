@@ -15,6 +15,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const TASK_PARACHUTE: u64 = 0x6811_7E54_2D0E_3AC3;
 const SET_VEHICLE_FORWARD_SPEED: u64 = 0x60ED_0918_0606_D50B;
+const GET_ENTITY_ROTATION: u64 = 0x3CD3_4B70_1F63_5079;
+const SET_ENTITY_ROTATION: u64 = 0x0121_BBE1_6337_CEB2;
+const SET_ENTITY_VELOCITY: u64 = 0x9169_2E90_E366_4484;
+/// How far above the ground `tpv` puts the car.
+const TPV_LIFT: f32 = 1.0;
 /// How far `sky` and `skyv` lift you.
 pub const SKY_UP: f32 = 300.0;
 
@@ -100,10 +105,23 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
 
 /// `tpv x y z`: to a point in the vehicle you are in (passengers stay seated).
 pub fn tpv(g: &Game, p: [f32; 3], what: &str) -> String {
-    if crate::vehx::my_vehicle(g).is_none() {
-        return tr("not in a vehicle").into();
+    let Some(veh) = crate::vehx::my_vehicle(g) else { return tr("not in a vehicle").into() };
+    let z = crate::spawn::ground_z(g, p[0], p[1], p[2] + 1.5).unwrap_or(p[2]) +TPV_LIFT;
+    if !crate::spawn::teleport(g, veh, [p[0], p[1], z]) {
+        return tr("teleport failed").into();
     }
-    crate::teleports::to_point(g, p, what)
+    // upright like Vehicle tuning > Flip upright (keep the heading, zero pitch and roll), no motion
+    let base = g.base;
+    crate::scriptthread::call(move || {
+        let h = crate::scriptthread::handle_of(base, veh);
+        if let Some(r) = crate::scriptthread::native(GET_ENTITY_ROTATION, &[h[0], h[1], 2]) {
+            crate::scriptthread::native(SET_ENTITY_ROTATION, &[h[0], h[1], 0, r[1] & 0xffff_ffff, 2, 1]);
+        }
+        crate::scriptthread::native(crate::scriptthread::SET_VEHICLE_ON_GROUND_PROPERLY, &[h[0], h[1], 0, 0, 0]);
+        crate::scriptthread::native(SET_ENTITY_VELOCITY, &[h[0], h[1], 0, 0]);
+    });
+    log!("tpx: tpv {what} {:.0}, {:.0}, {z:.1}", p[0], p[1]);
+    format!("{} {what}", tr("at"))
 }
 
 /// `sky` / `skyv`: 300 m up from where you are.
