@@ -666,7 +666,8 @@ fn restore(i: usize, c: &Ctx) {
         SLOWMO => {
             native(SET_TIME_SCALE, &[f(1.0)]);
         }
-        FREEZE => {
+        // Lock time at (worldx) holds the clock too: it lets it run when it goes off
+        FREEZE if crate::worldx::clock_may_run(false, crate::worldx::time_locked()) => {
             native(PAUSE_CLOCK, &[0, 0]);
         }
         REGEN => {

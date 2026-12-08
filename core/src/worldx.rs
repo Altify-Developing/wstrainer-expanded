@@ -75,6 +75,17 @@ fn lock_hour(k: usize) -> Option<u64> {
     (1..LOCKS).contains(&k).then(|| (k - 1) as u64)
 }
 
+/// Lock time at is set to an hour (it holds the clock with PAUSE_CLOCK).
+pub(crate) fn time_locked() -> bool {
+    lock_hour(LOCK_K.load(Ordering::Relaxed)).is_some()
+}
+
+/// Freeze time of day and Lock time at share PAUSE_CLOCK: turning one off lets the clock run
+/// only if the other is not holding it.
+pub(crate) fn clock_may_run(freeze_on: bool, locked: bool) -> bool {
+    !freeze_on && !locked
+}
+
 pub(crate) fn on_off(b: bool) -> &'static str {
     if b { tr("on") } else { tr("off") }
 }
@@ -177,7 +188,7 @@ fn clock(lock: Option<u64>, undo: bool) {
         if at(GET_CLOCK_HOURS) != Some(h) || at(GET_CLOCK_MINUTES) != Some(0) {
             native(SET_CLOCK_TIME, &[h, 0, 0, 0]);
         }
-    } else if undo && !crate::toggles::is_on(crate::toggles::FREEZE) {
+    } else if undo && clock_may_run(crate::toggles::is_on(crate::toggles::FREEZE), false) {
         native(PAUSE_CLOCK, &[0, 0]);
     }
 }
@@ -352,6 +363,20 @@ mod tests {
         assert_eq!(super::lock_hour(13), Some(12));
         assert_eq!(super::lock_hour(24), Some(23));
         assert_eq!(super::lock_hour(25), None);
+    }
+
+    #[test]
+    fn freeze_and_time_lock_share_the_clock() {
+        use std::sync::atomic::Ordering;
+        // the clock runs again only when neither Freeze time nor Lock time holds it
+        assert!(super::clock_may_run(false, false));
+        assert!(!super::clock_may_run(true, false));
+        assert!(!super::clock_may_run(false, true));
+        let was = super::LOCK_K.swap(13, Ordering::Relaxed);
+        assert!(super::time_locked());
+        super::LOCK_K.store(0, Ordering::Relaxed);
+        assert!(!super::time_locked());
+        super::LOCK_K.store(was, Ordering::Relaxed);
     }
 
     #[test]
