@@ -213,11 +213,77 @@ pub fn back_to_me() -> String {
 pub const PARTNER_ACTION: usize = 9003;
 static PARTNER_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+const SET_PLAYER_MODEL: u64 = 0x895C_EAF9_12BF_C7FF;
+static LUCIA_MODEL: AtomicU64 = AtomicU64::new(0);
+
+fn player_model(g: &Game) -> u64 {
+    crate::game::player_ped(g).ok().and_then(|p| crate::mem::read::<u64>(p + 0x20)).filter(|&mi| crate::mem::ptr_ok(mi)).and_then(|mi| crate::mem::read::<u64>(mi + 0x60)).unwrap_or(0)
+}
+
+/// Wraps Lucia in the partner's model: the player stays Lucia (the game's switch, Jason's
+/// interactions and missions keep working), only the body changes. A copy of the partner is
+/// made first so the model is loaded, then removed.
+fn wrap(g: &Game, model: u64, outfit: u32) -> Result<String, String> {
+    let before = player_model(g);
+    if before == model {
+        return Ok("already your partner".into());
+    }
+    let donor = crate::people::spawn_story_uncapped(g, model)?;
+    let ok = crate::scriptthread::call(move || {
+        let player = native(GET_PLAYER_INDEX, &[]).map_or(0, |r| r[0]);
+        native(SET_PLAYER_MODEL, &[player, model, 0]);
+        Some(())
+    })
+    .flatten()
+    .is_some();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    crate::people::delete(donor);
+    let after = player_model(g);
+    log!("swap: wrap {before:016x} -> {after:016x} (wanted {model:016x}, call {ok})");
+    if after != model {
+        return Err(format!("the game kept the body ({after:016x})"));
+    }
+    if LUCIA_MODEL.load(Ordering::Relaxed) == 0 {
+        LUCIA_MODEL.store(before, Ordering::Relaxed);
+    }
+    if outfit != 0 {
+        if let Some(me) = crate::scriptthread::call(|| native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])).flatten() {
+            crate::outfit::wear_hash(g, me, outfit);
+        }
+    }
+    Ok("you are Lucia in your partner's body".into())
+}
+
+fn unwrap_lucia(g: &Game) -> Option<String> {
+    let lucia = LUCIA_MODEL.swap(0, Ordering::Relaxed);
+    if lucia == 0 {
+        return None;
+    }
+    let donor = crate::people::spawn_story_uncapped(g, lucia).ok();
+    crate::scriptthread::call(move || {
+        let player = native(GET_PLAYER_INDEX, &[]).map_or(0, |r| r[0]);
+        native(SET_PLAYER_MODEL, &[player, lucia, 0]);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    if let Some(d) = donor {
+        crate::people::delete(d);
+    }
+    Some("Lucia's own body is back".into())
+}
+
 pub fn partner_go(g: &Game) -> String {
-    PARTNER_GO.store(true, Ordering::Relaxed);
-    PARTNER_TRIED.store(0, Ordering::Relaxed);
-    tick_now(g);
-    "becoming your partner".into()
+    let Some((model, outfit)) = *PARTNER.lock().unwrap() else { return "no partner set".into() };
+    match wrap(g, model, outfit) {
+        Ok(m) => m,
+        Err(e) => {
+            // fall back to taking over a copy
+            log!("swap: wrap failed ({e}), playing a copy instead");
+            PARTNER_GO.store(true, Ordering::Relaxed);
+            PARTNER_TRIED.store(0, Ordering::Relaxed);
+            tick_now(g);
+            format!("wrap failed ({e}); playing a copy")
+        }
+    }
 }
 
 pub const PARTNER_SET_LABEL: &str = "Set nearest person as my partner";
@@ -242,6 +308,12 @@ pub fn set_partner(g: &Game) -> String {
 }
 
 pub fn clear_partner() -> String {
+    if let Some(g) = crate::locate::find_game() {
+        if let Some(m) = unwrap_lucia(&g) {
+            *PARTNER.lock().unwrap() = None;
+            return format!("partner replacement cleared; {m}");
+        }
+    }
     if PARTNER.lock().unwrap().take().is_none() {
         return "no partner replacement set".into();
     }
