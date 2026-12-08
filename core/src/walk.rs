@@ -226,10 +226,15 @@ fn face(h: [u64; 2], k: usize) {
 
 fn step_mood(fwd: bool) -> String {
     let n = MOODS.len() + 1;
-    let k = (FACE.load(Ordering::Relaxed) + if fwd { 1 } else { n - 1 }) % n;
-    FACE.store(k, Ordering::Relaxed);
-    // frame() sets a mood on the player; going back to game clears it here
-    let on = FACE_ON.lock().unwrap().take();
+    // frame() sets a mood on the player; going back to game clears it here. FACE changes under
+    // FACE_ON, which frame() holds while it reads FACE and sets the mood, so a frame cannot put
+    // the old mood back after this cleared it.
+    let (k, on) = {
+        let mut on = FACE_ON.lock().unwrap_or_else(|p| p.into_inner());
+        let k = (FACE.load(Ordering::Relaxed) + if fwd { 1 } else { n - 1 }) % n;
+        FACE.store(k, Ordering::Relaxed);
+        (k, on.take())
+    };
     if k == 0 {
         crate::scriptthread::call(move || {
             if let Some(h) = on.filter(|h| exists(*h)) {
@@ -303,13 +308,13 @@ pub fn reset() {
 
 /// Script-thread frame.
 pub fn frame() {
-    let mood = FACE.load(Ordering::Relaxed);
-    if mood != 0
+    if FACE.load(Ordering::Relaxed) != 0
         && let Some(r) = native(PLAYER_PED_ID, &[])
     {
         let h = [r[0], r[1]];
-        let mut on = FACE_ON.lock().unwrap();
-        if *on != Some(h) {
+        let mut on = FACE_ON.lock().unwrap_or_else(|p| p.into_inner());
+        let mood = FACE.load(Ordering::Relaxed);
+        if mood != 0 && *on != Some(h) {
             face(h, mood);
             *on = Some(h);
         }
