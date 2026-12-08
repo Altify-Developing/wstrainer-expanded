@@ -103,6 +103,11 @@ pub(crate) fn nap(d: Duration) -> bool {
     !STOP.load(Ordering::Relaxed)
 }
 
+/// True once unload has begun (ws_stop set STOP).
+pub(crate) fn stopping() -> bool {
+    STOP.load(Ordering::Relaxed)
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ws_start(dir: *const u16) -> i32 {
     let len = (0..).take_while(|&i| unsafe { *dir.add(i) } != 0).count();
@@ -119,6 +124,9 @@ pub extern "C" fn ws_stop() {
     if let Some(worker) = WORKER.lock().unwrap().take() {
         let _ = worker.join();
     }
+    // end the robberies and random events we started while the script thread still runs jobs
+    robbery::set_keep(0);
+    log!("unload: {}; {}", robbery::stop_all(), events::stop_all());
     wallet::restore();
     handling::restore_all();
     toggles::shutdown();

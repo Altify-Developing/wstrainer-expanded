@@ -146,14 +146,24 @@ pub fn index(name: &str) -> Option<usize> {
     EVENTS.iter().position(|e| e.1 == n).or_else(|| EVENTS.iter().position(|e| e.1.contains(&n) || e.0.to_ascii_lowercase().contains(&n)))
 }
 
+/// Script-thread wait for our calls (start threads, menu Stop, Reset everything, unload): a job not
+/// started within 1 s is dropped, so a stalled script thread cannot hold unload or the menu for 5 s.
+const WAIT: Duration = Duration::from_secs(1);
+
+/// STARTED is only changed on the script thread (start and stop_all run there in order), so an
+/// event started just before a stop is stopped too; tolerate poisoning on the game's thread.
+fn started() -> std::sync::MutexGuard<'static, Vec<(usize, u64)>> {
+    STARTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn loaded(h: u64) -> Option<bool> {
-    st::call(move || native(HAS_SCRIPT_WITH_NAME_HASH_LOADED, &[h]).map(|r| r[0] & 0xff != 0)).flatten()
+    st::call_for(WAIT, move || native(HAS_SCRIPT_WITH_NAME_HASH_LOADED, &[h]).map(|r| r[0] & 0xff != 0)).flatten()
 }
 
 pub fn start(i: usize, stack: u64) -> String {
     let (name, prog) = EVENTS[i];
     let h = hash(i);
-    match st::call(move || native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0)).flatten() {
+    match st::call_for(WAIT, move || native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0)).flatten() {
         Some(true) => {}
         Some(false) => return format!("{name}: program {prog} not in the game files"),
         None => return format!("{name}: script thread busy or command not bound"),
@@ -186,10 +196,17 @@ pub fn start(i: usize, stack: u64) -> String {
             return format!("{name}: program did not load (try again, or nearer a place it happens)");
         }
     }
-    let r = st::call(move || {
+    let r = st::call_for(WAIT, move || {
+        // unload has begun (its stop_all may already have run): start nothing new
+        if crate::stopping() {
+            return None;
+        }
         let args = [0u64; 8];
         let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, args.as_ptr() as u64, stack, 0]).map(|r| r[0] as u32 as u64);
         native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
+        if let Some(t) = t.filter(|&t| t != 0) {
+            started().push((i, t));
+        }
         t
     })
     .flatten();
@@ -197,15 +214,16 @@ pub fn start(i: usize, stack: u64) -> String {
         Some(0) | None => format!("{name}: start refused"),
         Some(t) => {
             log!("events: started {prog} ({h:#x}) thread {t} stack {stack}");
-            STARTED.lock().unwrap().push((i, t));
             format!("{name} started")
         }
     }
 }
 
+/// Menu Stop, Reset everything and unload. The list is taken on the script thread; if the job
+/// does not run, the list is kept for the next try.
 pub fn stop_all() -> String {
-    let ids: Vec<(usize, u64)> = std::mem::take(&mut *STARTED.lock().unwrap());
-    let r = st::call(move || {
+    let r = st::call_for(WAIT, || {
+        let ids = std::mem::take(&mut *started());
         let mut n = 0;
         for (_, t) in ids {
             if native(IS_THREAD_ACTIVE, &[t, 0]).is_some_and(|r| r[0] & 0xff != 0) {
@@ -217,7 +235,7 @@ pub fn stop_all() -> String {
     });
     match r {
         Some(n) => format!("stopped {n} event(s)"),
-        None => "script thread busy".into(),
+        None => format!("events not stopped, script thread busy ({} kept)", started().len()),
     }
 }
 
@@ -308,5 +326,14 @@ mod tests {
         assert_eq!(super::joaat("freewaychallenge"), 0xE275_26D0);
         assert_eq!(super::joaat("streetracermeet"), 0xED91_2B03);
         assert_eq!(super::joaat("fightchallenge"), 0xD8EA_D8ED);
+    }
+
+    #[test]
+    fn stop_keeps_the_list_when_the_job_does_not_run() {
+        // no script thread in tests: call_for returns None at once
+        super::started().push((0, 0xDEAD_0002));
+        assert!(super::stop_all().contains("not stopped"));
+        assert!(super::started().contains(&(0, 0xDEAD_0002)));
+        super::started().retain(|s| s.1 != 0xDEAD_0002);
     }
 }
