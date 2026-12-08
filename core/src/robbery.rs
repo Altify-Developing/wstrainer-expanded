@@ -26,8 +26,7 @@ use crate::log;
 use crate::scriptthread::native;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const START_NEW_SCRIPT_WITH_NAME_HASH: u64 = 0x5ACC_C56D_14E3_983C;
 const DOES_SCRIPT_WITH_NAME_HASH_EXIST: u64 = 0x609D_7D7B_5CB1_768B;
@@ -395,8 +394,6 @@ fn sched_tick(g: &Game) {
 
 /// (target index, thread id) of what we started.
 static STARTED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
-/// Our own menu start threads (off the menu thread), joined on unload.
-static THREADS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
 fn hash(i: usize) -> u64 {
     u64::from(joaat(TARGETS[i].1))
@@ -559,31 +556,6 @@ pub fn activate(g: &Game, t: usize) -> String {
             format!("starting {}...", TARGETS[t - FIRST].1)
         }
         _ => String::new(),
-    }
-}
-
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
-
-/// On unload, after lib's STOP is set and scriptthread::remove has closed the queue (pending
-/// calls return at once, ensure_loaded and run_task stop waiting on `stopping`/`nap`): wait up to
-/// SHUTDOWN_WAIT for our start threads, the same as events::shutdown. A thread still running
-/// when the DLL goes crashes the game.
-pub fn shutdown() {
-    let v = std::mem::take(&mut *THREADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-    let end = Instant::now() + SHUTDOWN_WAIT;
-    while v.iter().any(|h| !h.is_finished()) && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mut left = 0;
-    for h in v {
-        if h.is_finished() {
-            let _ = h.join();
-        } else {
-            left += 1;
-        }
-    }
-    if left != 0 {
-        log!("robbery: {left} start thread(s) still running at unload");
     }
 }
 

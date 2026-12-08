@@ -29,8 +29,7 @@ use crate::log;
 use crate::scriptthread::{self as st, native};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const REQUEST_SCRIPT_ASYNC: u64 = 0xC1D3_26E3_09B1_F532;
 const HAS_SCRIPT_WITH_NAME_HASH_LOADED: u64 = 0xBB37_C9E0_E033_A2A5;
@@ -346,8 +345,6 @@ pub fn info(i: usize) -> String {
 
 /// (event index, thread id) of what we started.
 static STARTED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
-/// Our own start threads (off the menu thread), joined on unload.
-static THREADS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
 fn hash(i: usize) -> u64 {
     u64::from(joaat(EVENTS[i].1))
@@ -528,33 +525,6 @@ pub fn activate(g: &Game, t: usize) -> String {
             _ => start_bg(g, t - FIRST, Duration::ZERO),
         },
         _ => String::new(),
-    }
-}
-
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
-
-/// On unload, after lib's STOP is set (`crate::nap` then returns false) and scriptthread::remove
-/// has closed the queue (pending calls return at once): wait up to SHUTDOWN_WAIT for our start
-/// threads.
-pub fn shutdown() {
-    let v = std::mem::take(&mut *THREADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-    // the script thread is closed by now, so each script call returns at once and a start
-    // thread ends within a step; a thread still running when the DLL goes crashes the game,
-    // so the wait is generous (it is only long when something is really stuck)
-    let end = Instant::now() + SHUTDOWN_WAIT;
-    while v.iter().any(|h| !h.is_finished()) && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mut left = 0;
-    for h in v {
-        if h.is_finished() {
-            let _ = h.join();
-        } else {
-            left += 1;
-        }
-    }
-    if left != 0 {
-        log!("events: {left} start thread(s) still running at unload");
     }
 }
 
