@@ -209,8 +209,10 @@ pub const REFUEL: u32 = 4;
 pub const FILTHY: u32 = 8;
 static ONCE: AtomicU32 = AtomicU32::new(0);
 
+/// Asked every worker tick (larp context, height, handling editor): bounded so a stalled script
+/// thread does not freeze the menu; no answer counts as on foot.
 pub fn in_vehicle() -> bool {
-    crate::scriptthread::call(|| {
+    crate::scriptthread::call_for(crate::scriptthread::POLL, || {
         let p = native(PLAYER_PED_ID, &[])?;
         native(GET_VEHICLE_PED_IS_USING, &[p[0], p[1], 0]).map(|r| r[0] != 0)
     })

@@ -1259,11 +1259,12 @@ struct Here {
 }
 static HERE: Mutex<Here> = Mutex::new(Here { car: false, damaged: false, flipped: false, wanted: false, hurt: false, locked: false, inside: false, bond: "", partners: false, tempers: ["", ""], crime: 0, waypoint: false, route: false });
 
-fn sense(g: &Game) -> Here {
+/// None when the script thread did not answer within POLL (menu tick: keep the last state).
+fn sense(g: &Game) -> Option<Here> {
     let near = crate::spawn::nearest_vehicle(g, 3.0);
     TRACKED.store(near.is_some_and(|v| crate::spawn::has_item(g, v, crate::spawn::ADVANCED_TRACKER)), Ordering::Relaxed);
     let base = g.base;
-    crate::scriptthread::call(move || {
+    crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
         use crate::scriptthread::{PLAYER_PED_ID, native};
         let lo = |r: Option<[u64; 4]>| r.map_or(0.0, |r| f32::from_bits(r[0] as u32));
         let Some(r) = native(PLAYER_PED_ID, &[]) else { return Here::default() };
@@ -1289,7 +1290,6 @@ fn sense(g: &Game) -> Here {
             route: crate::spawn::MISSION_GPS_SLOTS.iter().any(|&s| native(0xA622_71C0_366E_CBA9, &[s]).is_some_and(|r| r[0] & 0xff != 0)),
         }
     })
-    .unwrap_or_default()
 }
 
 fn applies(i: usize, h: &Here) -> bool {
@@ -1323,7 +1323,7 @@ fn refresh_here(g: &Game) {
         }
         *last = Some(std::time::Instant::now());
     }
-    let h = sense(g);
+    let Some(h) = sense(g) else { return };
     let changed = std::mem::replace(&mut *HERE.lock().unwrap(), h) != h;
     let mut m = MENU.lock().unwrap();
     if changed && m.at.is_none() && m.var.is_none() && m.cars.is_none() && m.pick.is_none() && !m.slots && !m.saved {
@@ -1352,7 +1352,11 @@ fn watch(g: &Game) {
         *last = Some(std::time::Instant::now());
     }
     let tracked_before = TRACKED.load(Ordering::Relaxed);
-    let h = sense(g);
+    let Some(h) = sense(g) else {
+        // no answer: compare against the same state next time
+        TRACKED.store(tracked_before, Ordering::Relaxed);
+        return;
+    };
     let before = std::mem::replace(&mut *HERE.lock().unwrap(), h);
     let tracked = TRACKED.load(Ordering::Relaxed);
     let new = if tracked && !tracked_before {

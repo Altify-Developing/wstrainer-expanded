@@ -135,7 +135,13 @@ pub fn tick(g: &Game) {
     if w == 0 && d == 0 && !dark && undo == 0 {
         return;
     }
-    crate::scriptthread::call(move || {
+    apply(w, d, dark, undo);
+}
+
+/// Bounded (a stalled script thread must not hold the worker for 5 s); a job not started in time
+/// is dropped, so its undo bits go back for the next tick.
+fn apply(w: usize, d: usize, dark: bool, undo: usize) {
+    let done = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
         if w != 0 {
             native(SET_WIND_SPEED, &[f(WINDS[w])]);
         }
@@ -149,6 +155,9 @@ pub fn tick(g: &Game) {
             native(DISABLE_VEHICLE_DISTANTLIGHTS, &[u64::from(dark)]);
         }
     });
+    if done.is_none() {
+        UNDO.fetch_or(undo, Ordering::Relaxed);
+    }
 }
 
 /// Menu > Reset everything: wind and distant lights back to the game's (undone by the next tick),
@@ -259,6 +268,14 @@ pub fn ext_slide_back(g: &Game, i: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn undo_kept_when_the_job_does_not_run() {
+        use std::sync::atomic::Ordering;
+        // no script thread in tests: call_for returns None at once
+        super::apply(0, 0, false, 2);
+        assert_eq!(super::UNDO.swap(0, Ordering::Relaxed) & 2, 2);
+    }
+
     #[test]
     fn ranges_do_not_overlap() {
         let r = [

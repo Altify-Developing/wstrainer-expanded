@@ -60,7 +60,7 @@ pub fn tick(g: &Game) {
         return;
     }
     let pos = crate::game::player_ped(g).ok().and_then(crate::game::world_position);
-    let frames = crate::scriptthread::cmd(GET_FRAME_COUNT, &[]).map(|r| r[0] & 0xffff_ffff);
+    let frames = crate::scriptthread::call_for(crate::scriptthread::POLL, || crate::scriptthread::native(GET_FRAME_COUNT, &[])).flatten().map(|r| r[0] & 0xffff_ffff);
     let mut s = LAST.lock().unwrap();
     if let (Some(n), Some(t)) = (frames, s.at) {
         let dt = (now - t).as_secs_f32();

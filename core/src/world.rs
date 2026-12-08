@@ -191,7 +191,9 @@ pub fn chaos_tick(g: &Game) {
     let near: Vec<bool> = peds.iter().map(|&e| crate::game::world_position(e).is_some_and(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < RIOT_RADIUS)).collect();
     let (base, guards) = (g.base, crate::people::guards());
     let (old, made) = (RIOTERS.lock().unwrap().clone(), KILLABLE.lock().unwrap().clone());
-    let r = crate::scriptthread::call(move || {
+    // bounded, and dropped if not started in time: a late run would change peds whose result
+    // (rioters, killable story characters to protect again) nobody records
+    let r = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
         let me = native(PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]);
         let (mut rioters, mut killable) = (Vec::new(), Vec::new());
         let mut crowd = Vec::new();
@@ -264,7 +266,7 @@ pub fn traffic_tick(g: &Game) {
     let Some(p) = crate::game::player_ped(g).ok().and_then(crate::game::world_position) else { return };
     let cars = crate::spawn::vehicles_near(g, [p[0], p[1]], TRAFFIC_RADIUS);
     let (base, guards) = (g.base, crate::people::guards());
-    let new = crate::scriptthread::call(move || {
+    let new = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
         let me = native(PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]);
         let mut v = Vec::new();
         for car in cars {

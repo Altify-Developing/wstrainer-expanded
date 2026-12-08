@@ -221,6 +221,10 @@ pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option
     rx.recv_timeout(Duration::from_secs(5)).ok()
 }
 
+/// Wait for repeating worker-tick reads (menu context, ESP, HUD, larp context, world ticks): the
+/// next tick asks again, so a stalled script thread costs the menu at most this, not 5 s.
+pub const POLL: Duration = Duration::from_secs(1);
+
 /// As `call`, but waits at most `wait`. A job not started by then is dropped instead of
 /// running later (its inputs, e.g. ped pointers, may be stale by then).
 pub fn call_for<R: Send + 'static>(wait: Duration, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {

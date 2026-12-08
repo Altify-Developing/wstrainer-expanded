@@ -127,7 +127,7 @@ fn input_context(g: &crate::locate::Game) -> i32 {
     if !crate::toggles::in_vehicle() {
         return 0;
     }
-    let hash = crate::scriptthread::call(|| {
+    let hash = crate::scriptthread::call_for(crate::scriptthread::POLL, || {
         use crate::scriptthread::{PLAYER_PED_ID, native};
         let p = native(PLAYER_PED_ID, &[])?;
         let v = native(GET_VEHICLE_PED_IS_USING, &[p[0], p[1], 0]).filter(|r| r[0] != 0)?;
