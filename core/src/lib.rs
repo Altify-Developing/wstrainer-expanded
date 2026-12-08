@@ -122,6 +122,8 @@ pub extern "C" fn ws_stop() {
     wallet::restore();
     toggles::shutdown();
     camerafov::shutdown();
+    worldx::shutdown();
+    combat::shutdown();
     toggles::vignette_off();
     padmenu::stop();
     menu::remove();
