@@ -760,10 +760,10 @@ pub fn devcmd(g: &Game, args: &[&str]) -> String {
     let dump_all = match args {
         ["chain"] => false,
         ["dump"] => true,
-        ["gears"] => return gears_cmd(g),
+        ["gears", rest @ ..] => return gears_cmd(g, rest),
         ["diff" | "verify" | "preset", ..] => return crate::handling_lab::devcmd(g, args),
         ["file" | "fields", ..] => return crate::handling_file::devcmd(g, args),
-        _ => return format!("usage: handling chain | handling dump | handling gears | {} | {}", crate::handling_lab::USAGE, crate::handling_file::USAGE),
+        _ => return format!("usage: handling chain | handling dump | handling gears [set <i> <ratio> | preset close|long|stock] [dry] | {} | {}", crate::handling_lab::USAGE, crate::handling_file::USAGE),
     };
     let Some(v) = crate::vehx::mine_or_nearest(g, 3.0) else { return "no vehicle within 3 m".into() };
     let m = Live;
@@ -807,12 +807,18 @@ pub fn car_gearbox(base: u64, v: u64) -> Result<(u32, String), String> {
 }
 
 /// devcmd `handling gears`: log the gearbox summary of the car you are in (or nearest within 3 m).
-fn gears_cmd(g: &Game) -> String {
+/// With no arguments it also logs the gear-ratio candidates (handling_gears, HANDLING.md 20); with
+/// `set` / `preset` it goes to the per-car gear editor.
+fn gears_cmd(g: &Game, args: &[&str]) -> String {
     let Some(v) = crate::vehx::mine_or_nearest(g, 3.0) else { return "no vehicle within 3 m".into() };
+    if !args.is_empty() {
+        return crate::handling_gears::devcmd(g, v, args);
+    }
     match car_gearbox(g.base, v) {
         Ok((name, line)) => {
             crate::log!("handling gears {name:08x}: {line}");
-            format!("vehicle {v:#x} entry {name:08x}: {line}")
+            let more = crate::handling_gears::devcmd(g, v, &[]);
+            format!("vehicle {v:#x} entry {name:08x}: {line}; {more}")
         }
         Err(e) => format!("vehicle {v:#x}: {e}"),
     }
