@@ -835,3 +835,11 @@ font = "Microsoft YaHei UI"
 
 # English placeholders (handling editor), to be translated
 "could not read" = "could not read"
+# handling9: handling files (Claude translations, unchecked)
+"Save handling to file" = "保存操控数据到文件"
+"Load handling file" = "加载操控文件"
+"Saves every handling number of the car you are in to a file named after the model, beside the log; changes nothing" = "把你所在车辆的全部操控数值保存到日志旁、以车型命名的文件；不改变任何东西"
+"Loads the model's handling file; writes only fields a live test has confirmed, skips the rest (see log; untested)" = "加载该车型的操控文件；只写入已在游戏中验证的字段，其余跳过（见日志；未测试）"
+"Saved, values" = "已保存，数值"
+"Written / skipped (see log)" = "已写入 / 已跳过（见日志）"
+"No handling file for this model yet" = "该车型还没有操控文件"

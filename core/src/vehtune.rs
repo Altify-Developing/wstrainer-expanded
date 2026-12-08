@@ -1,10 +1,11 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
-//! Per-car performance (ids 4360..4367, worldx.rs dispatch, Menu > Handling): engine power, top
+//! Per-car performance (ids 4360..4368, worldx.rs dispatch, Menu > Handling): engine power, top
 //! speed boost, speed limit, gravity, top gear limit and livery for the car you are in, through the
 //! game's own per-vehicle commands (natives-gta6-merged.json), plus a read-only gearbox and drive
 //! summary from the handling parts (handling_vi::gearbox). The commands act on one car, not on
-//! the handling parts every car of the model shares, so nothing here edits shared data.
+//! the handling parts every car of the model shares, so nothing here edits shared data, except the
+//! handling file load row, which goes through handling_lab's validated-only write path.
 //! Untested in game: every row says so. Reset everything and unload put back what was changed.
 
 use crate::lang::tr;
@@ -41,8 +42,11 @@ pub const GRAVITY: usize = BASE + 3;
 pub const GEAR: usize = BASE + 4;
 pub const LIVERY: usize = BASE + 5;
 pub const INFO: usize = BASE + 6;
-pub const END: usize = BASE + 7;
-pub const IDS: [usize; 7] = [POWER, TOP, LIMIT, GRAVITY, GEAR, LIVERY, INFO];
+/// Save / load the model's handling file (handling_file.rs; load writes validated fields only).
+pub const SAVE: usize = BASE + 7;
+pub const LOAD: usize = BASE + 8;
+pub const END: usize = BASE + 9;
+pub const IDS: [usize; 9] = [POWER, TOP, LIMIT, GRAVITY, GEAR, LIVERY, INFO, SAVE, LOAD];
 
 /// Engine power multipliers; [0] is stock.
 pub const POWERS: [f32; 7] = [1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 10.0];
@@ -213,6 +217,8 @@ fn row_name(i: usize) -> &'static str {
         GRAVITY => tr("Car gravity"),
         GEAR => tr("Top gear"),
         LIVERY => tr("Livery"),
+        SAVE => tr("Save handling to file"),
+        LOAD => tr("Load handling file"),
         _ => tr("Gearbox and drive info"),
     }
 }
@@ -251,6 +257,8 @@ pub fn help(i: usize) -> &'static str {
         GEAR => tr("Left / Right: highest gear the car you are in may use; all puts it back (untested)"),
         LIVERY => tr("Left / Right: livery of the car you are in, if the model has any; cannot be put back (untested)"),
         INFO => tr("Shows gears, ratios, top speed, drive (front / rear) and torque of the car you are in; changes nothing"),
+        SAVE => tr("Saves every handling number of the car you are in to a file named after the model, beside the log; changes nothing"),
+        LOAD => tr("Loads the model's handling file; writes only fields a live test has confirmed, skips the rest (see log; untested)"),
         _ => "",
     }
 }
@@ -276,6 +284,9 @@ fn run(id: u64, car: [u64; 2], args: &[u64]) -> Option<[u64; 4]> {
 pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
     if i == INFO {
         return if fwd { info(g) } else { String::new() };
+    }
+    if i == SAVE || i == LOAD {
+        return if fwd { file(g, i == LOAD) } else { String::new() };
     }
     if !(POWER..=LIVERY).contains(&i) {
         return String::new();
@@ -338,6 +349,26 @@ fn info(g: &Game) -> String {
     let game = game.map_or_else(|| "game: ?".to_string(), |(n, top)| format!("game: gearbox count {n}, est. max {top} m/s"));
     crate::log!("vehtune info: {parts} | {game}");
     format!("{parts} | {game}")
+}
+
+/// Save or load the handling file of the car you are in (handling_file.rs). A load writes only
+/// validated fields (none in this build) through handling_lab::commit, so Reset everything and unload
+/// put them back. Details go to the log.
+fn file(g: &Game, load: bool) -> String {
+    if crate::vehx::my_vehicle(g).is_none() {
+        return tr("get in a car first").into();
+    }
+    if !load {
+        return match crate::handling_file::save(g, None) {
+            Ok((_, n)) => format!("{}: {n}", tr("Saved, values")),
+            Err(e) => e,
+        };
+    }
+    match crate::handling_file::load(g, None, false) {
+        Ok((w, s, _)) => format!("{}: {w} / {s}", tr("Written / skipped (see log)")),
+        Err(e) if e.starts_with("no file") => tr("No handling file for this model yet").into(),
+        Err(e) => e,
+    }
 }
 
 /// Menu > Reset everything: sliders back to stock; the next worker tick puts the touched cars back
@@ -420,7 +451,8 @@ mod tests {
         assert_eq!(next(0, 0, true), 0);
         for i in IDS {
             let s = slider(i);
-            assert_eq!(s.is_some(), i != INFO, "{i}");
+            // info, save and load are plain actions
+            assert_eq!(s.is_some(), i < INFO, "{i}");
             if let Some((Some(k), n)) = s {
                 assert!(k < n && n >= 2);
             }

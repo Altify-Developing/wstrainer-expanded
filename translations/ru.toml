@@ -823,3 +823,11 @@ language = "Русский"
 
 # English placeholders (handling editor), to be translated
 "could not read" = "could not read"
+# handling9: handling files (Claude translations, unchecked)
+"Save handling to file" = "Сохранить управляемость в файл"
+"Load handling file" = "Загрузить файл управляемости"
+"Saves every handling number of the car you are in to a file named after the model, beside the log; changes nothing" = "Сохраняет все параметры управляемости вашей машины в файл с именем модели рядом с логом; ничего не меняет"
+"Loads the model's handling file; writes only fields a live test has confirmed, skips the rest (see log; untested)" = "Загружает файл управляемости модели; пишет только поля, проверенные в игре, остальное пропускает (см. лог; не проверено)"
+"Saved, values" = "Сохранено, значений"
+"Written / skipped (see log)" = "Записано / пропущено (см. лог)"
+"No handling file for this model yet" = "Для этой модели ещё нет файла управляемости"

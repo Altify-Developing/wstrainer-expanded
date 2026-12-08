@@ -823,3 +823,11 @@ language = "Türkçe"
 
 # English placeholders (handling editor), to be translated
 "could not read" = "could not read"
+# handling9: handling files (Claude translations, unchecked)
+"Save handling to file" = "Yol tutuşu dosyaya kaydet"
+"Load handling file" = "Yol tutuşu dosyasını yükle"
+"Saves every handling number of the car you are in to a file named after the model, beside the log; changes nothing" = "Bindiğin aracın tüm yol tutuşu değerlerini, günlüğün yanına model adıyla bir dosyaya kaydeder; hiçbir şeyi değiştirmez"
+"Loads the model's handling file; writes only fields a live test has confirmed, skips the rest (see log; untested)" = "Modelin yol tutuşu dosyasını yükler; yalnızca oyunda doğrulanmış alanları yazar, gerisini atlar (günlüğe bak; denenmedi)"
+"Saved, values" = "Kaydedildi, değer"
+"Written / skipped (see log)" = "Yazılan / atlanan (günlüğe bak)"
+"No handling file for this model yet" = "Bu model için henüz yol tutuşu dosyası yok"
