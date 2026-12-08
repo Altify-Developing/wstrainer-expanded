@@ -5,6 +5,7 @@
 //! people actions, scenes or poses, frame it with the free camera, and save / load the layout
 //! to mods\worldsmith\director-<name>.txt.
 
+use crate::director_xml;
 use crate::game::{player_ped, world_position};
 use crate::lang::tr;
 use crate::locate::Game;
@@ -62,11 +63,14 @@ pub const DETACH: usize = BASE + 22;
 pub const MARK: usize = BASE + 23;
 pub const GROUP: usize = BASE + 24;
 pub const UNMARK: usize = BASE + 25;
-pub const END: usize = BASE + 26;
-/// Menu order: the attach and group rows sit after Delete.
-pub const ITEMS: [usize; 26] = [
+/// Menyoo SpoonerPlacements XML (director_xml.rs).
+pub const EXPORT: usize = BASE + 26;
+pub const IMPORT: usize = BASE + 27;
+pub const END: usize = BASE + 28;
+/// Menu order: the attach and group rows sit after Delete, the XML rows after Load.
+pub const ITEMS: [usize; 28] = [
     SPAWN_PERSON, SPAWN_PROP, SPAWN_VEHICLE, CAPTURE, SELECT, NEAREST, MOVE, STEP, GROUND, FREEZE, COLLISION, DELETE,
-    ATTACH, BONE, DETACH, MARK, GROUP, UNMARK, ACT, SCENE, POSE, STOP, CAMERA, SAVE, LOAD, CLEAR,
+    ATTACH, BONE, DETACH, MARK, GROUP, UNMARK, ACT, SCENE, POSE, STOP, CAMERA, SAVE, LOAD, EXPORT, IMPORT, CLEAR,
 ];
 /// What "Attach to" attaches the selected item to.
 const TARGETS: [&str; 3] = ["previous selection", "nearest placed", "you"];
@@ -1078,12 +1082,22 @@ fn load(g: &Game, name: &str) -> String {
     let Some(path) = file(name) else { return "bad name".into() };
     let Ok(text) = std::fs::read_to_string(&path) else { return format!("no {}", path.display()) };
     clear(g);
-    let (recs, atts, mut bad) = parse_scene(&text);
+    let (recs, atts, bad) = parse_scene(&text);
+    let (ok, hung, bad) = place_all(g, recs, atts, bad, "load");
+    format!("loaded {ok} items{}{}", if hung > 0 { format!(", {hung} attachments") } else { String::new() }, if bad > 0 { format!(", {bad} failed (see log)") } else { String::new() })
+}
+
+/// Places item records and then their attachments (load and Menyoo import): (placed, attached,
+/// failed incl. `bad` from before). Stops placing when the scene is full; what is left counts as failed.
+fn place_all(g: &Game, recs: Vec<Rec>, atts: Vec<AttRec>, mut bad: usize, what: &str) -> (usize, usize, usize) {
     let mut ok = 0;
     // entity of each item line, in order (None: not placed)
     let mut ents: Vec<Option<u64>> = Vec::new();
+    let total = recs.len();
     for r in recs {
         if full() {
+            log!("director: {what}: the scene holds {MAX_ITEMS} items; {} not placed", total - ents.len());
+            bad += total - ents.len();
             break;
         }
         let res = match r.kind {
@@ -1108,7 +1122,7 @@ fn load(g: &Game, name: &str) -> String {
             }
             Err(e) => {
                 ents.push(None);
-                log!("director: load {}: {e}", r.name);
+                log!("director: {what} {}: {e}", r.name);
                 bad += 1;
             }
         }
@@ -1127,12 +1141,182 @@ fn load(g: &Game, name: &str) -> String {
         match attach_ent(g, child, Attach { parent, bone: a.bone, off: a.off, rot: a.rot }) {
             Ok(_) => hung += 1,
             Err(e) => {
-                log!("director: load attach {}: {e}", a.child);
+                log!("director: {what} attach {}: {e}", a.child);
                 bad += 1;
             }
         }
     }
-    format!("loaded {ok} items{}{}", if hung > 0 { format!(", {hung} attachments") } else { String::new() }, if bad > 0 { format!(", {bad} failed (see log)") } else { String::new() })
+    (ok, hung, bad)
+}
+
+// ---------------------------------------------------------------- Menyoo XML (director_xml.rs)
+
+/// mods\worldsmith\director-<name>.xml
+fn xml_file(name: &str) -> Option<std::path::PathBuf> {
+    file(name).map(|p| p.with_extension("xml"))
+}
+
+/// Bone index of `bone` on the attach parent, for Menyoo's BoneIndex (0 = root or unknown).
+fn bone_index(g: &Game, parent: Parent, bone: &str) -> i32 {
+    match parse_bone(bone) {
+        Some(BoneRef::Index(i)) => i,
+        Some(BoneRef::Id(id)) => {
+            let Some(p) = (match parent {
+                Parent::Me => player_ped(g).ok(),
+                Parent::Ent(e) => Some(e),
+            }) else {
+                return 0;
+            };
+            let base = g.base;
+            st::call(move || {
+                let h = st::handle_of(base, p);
+                (h[0] != 0).then(|| native(GET_PED_BONE_INDEX, &[h[0], h[1], u64::from(id)]).map(|r| r[0] as u32 as i32)).flatten()
+            })
+            .flatten()
+            .filter(|&i| i >= 0)
+            .unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
+/// devcmd `dir export <name>`: the scene as Menyoo SpoonerPlacements.
+fn export_xml(g: &Game, name: &str) -> String {
+    let Some(path) = xml_file(name) else { return "bad name".into() };
+    let kept: Vec<(Item, [f32; 3])> = {
+        let s = STATE.lock().unwrap();
+        s.items.iter().filter(|i| ent_ok(i.ent)).filter_map(|i| world_position(i.ent).map(|p| (i.clone(), p))).collect()
+    };
+    let mut ps = Vec::new();
+    for (k, (it, p)) in kept.iter().enumerate() {
+        let attach = it.att.as_ref().and_then(|a| {
+            let to = match a.parent {
+                Parent::Me => "PLAYER".to_string(),
+                Parent::Ent(e) => (kept.iter().position(|(x, _)| x.ent == e)? + 1).to_string(),
+            };
+            let bone = if matches!(parse_bone(&a.bone), Some(BoneRef::Root) | None) { String::new() } else { a.bone.clone() };
+            Some(director_xml::PAttach { to, bone_index: bone_index(g, a.parent, &a.bone), bone, off: a.off, rot: a.rot })
+        });
+        ps.push(director_xml::Placement { kind: it.kind, model: Some(it.hash), hash_name: it.name.clone(), handle: (k + 1).to_string(), pos: *p, rot: it.rot, frozen: it.frozen, attach });
+    }
+    let atts = ps.iter().filter(|p| p.attach.is_some()).count();
+    match std::fs::write(&path, director_xml::write_placements(&ps)) {
+        Ok(()) => format!("exported {} items, {atts} attachments to {}", ps.len(), path.display()),
+        Err(e) => format!("could not export: {e}"),
+    }
+}
+
+/// Models of one kind with their game hashes, for resolving Menyoo names / hashes.
+fn catalog(kind: Kind) -> director_xml::Catalog {
+    let mut v: Vec<(String, u64)> = Vec::new();
+    if kind == Kind::Ped {
+        v.extend(crate::people::models().iter().map(|(k, n)| (n.clone(), *k)));
+    } else {
+        let files: &[&str] = if kind == Kind::Vehicle { &["vehicles.txt"] } else { &["names.txt", "names2.txt"] };
+        for file in files {
+            let text = crate::props::data_text(file).unwrap_or_default();
+            for l in text.lines() {
+                let mut w = l.split(' ');
+                let (Some(h), Some(n)) = (w.next(), w.next()) else { continue };
+                let last = n.rsplit('|').find(|p| !p.is_empty()).unwrap_or(n);
+                if let Ok(h) = u64::from_str_radix(h, 16) {
+                    v.push((last.to_string(), h));
+                }
+            }
+        }
+        if kind == Kind::Prop {
+            v.extend(crate::props::list());
+        }
+    }
+    director_xml::Catalog::new(v)
+}
+
+/// (kind, HashName, ModelHash) -> (name, game hash); director_xml::Catalog::resolve per kind.
+type Resolver<'a> = dyn FnMut(Kind, &str, Option<u64>) -> Option<(String, u64)> + 'a;
+
+/// Placements as scene records: models resolved through the catalogs (unknown ones skipped and
+/// logged), attachments by InitialHandle ("PLAYER" = you). Returns (records, attachments, skipped).
+fn import_recs(im: &director_xml::Import, resolve: &mut Resolver) -> (Vec<Rec>, Vec<AttRec>, usize) {
+    let (mut recs, mut atts, mut skipped) = (Vec::new(), Vec::new(), 0);
+    // placement index -> 1-based record number
+    let mut num: Vec<Option<usize>> = Vec::new();
+    for (k, p) in im.placements.iter().enumerate() {
+        match resolve(p.kind, &p.hash_name, p.model) {
+            Some((name, hash)) => {
+                recs.push(Rec { kind: p.kind, hash, variant: 0, pos: p.pos, rot: p.rot, frozen: p.frozen, collision: true, task: String::new(), name });
+                num.push(Some(recs.len()));
+            }
+            None => {
+                log!("director: import #{} {} {} '{}': unknown model, skipped", k + 1, p.kind.word(), p.model.map_or("-".into(), |h| format!("{h:#x}")), p.hash_name);
+                num.push(None);
+                skipped += 1;
+            }
+        }
+    }
+    for (k, p) in im.placements.iter().enumerate() {
+        let (Some(a), Some(child)) = (&p.attach, num[k]) else { continue };
+        let parent = if a.to.eq_ignore_ascii_case("PLAYER") {
+            Some(None)
+        } else {
+            im.placements.iter().position(|q| !q.handle.is_empty() && q.handle == a.to).and_then(|i| num[i]).map(Some)
+        };
+        match parent {
+            Some(parent) if parent != Some(child) => {
+                let bone = if !a.bone.is_empty() {
+                    a.bone.clone()
+                } else if a.bone_index > 0 {
+                    format!("={}", a.bone_index)
+                } else {
+                    String::new()
+                };
+                atts.push(AttRec { child, parent, bone, off: a.off, rot: a.rot });
+            }
+            _ => {
+                log!("director: import #{}: attached to {} which is not placed, left free", k + 1, a.to);
+                skipped += 1;
+            }
+        }
+    }
+    (recs, atts, skipped)
+}
+
+/// devcmd `dir import <name>`: places director-<name>.xml (or <name>.xml) beside the log.
+fn import_xml(g: &Game, name: &str) -> String {
+    let name = name.strip_suffix(".xml").unwrap_or(name);
+    let Some(ours) = xml_file(name) else { return "bad name".into() };
+    // a Menyoo file dropped in as is: <name>.xml beside director-<name>.xml
+    let theirs = ours.file_name().and_then(|f| f.to_str()).and_then(|f| f.strip_prefix("director-")).map(|f| ours.with_file_name(f));
+    let Some(path) = [Some(ours), theirs].into_iter().flatten().find(|p| p.exists()) else { return format!("no director-{name}.xml or {name}.xml in the mod folder") };
+    if std::fs::metadata(&path).map_or(true, |m| m.len() > director_xml::MAX_BYTES) {
+        return format!("{}: missing or larger than {} MB", path.display(), director_xml::MAX_BYTES >> 20);
+    }
+    let Ok(bytes) = std::fs::read(&path) else { return format!("could not read {}", path.display()) };
+    let im = match director_xml::read_placements(&director_xml::decode(&bytes)) {
+        Ok(im) => im,
+        Err(e) => return format!("{}: {e}", path.display()),
+    };
+    if im.over > 0 {
+        log!("director: import {}: only the first {} placements read, {} left out", path.display(), director_xml::MAX_PLACEMENTS, im.over);
+    }
+    if im.clear {
+        clear(g);
+    }
+    let mut cats: Vec<(Kind, director_xml::Catalog)> = Vec::new();
+    let mut resolve = |kind: Kind, n: &str, h: Option<u64>| {
+        if !cats.iter().any(|c| c.0 == kind) {
+            cats.push((kind, catalog(kind)));
+        }
+        cats.iter().find(|c| c.0 == kind).and_then(|c| c.1.resolve(n, h))
+    };
+    let (recs, atts, skipped) = import_recs(&im, &mut resolve);
+    let (ok, hung, bad) = place_all(g, recs, atts, im.bad, "import");
+    log!("director: import {}: {ok} placed, {hung} attached, {skipped} skipped, {bad} failed, {} over the limit", path.display(), im.over);
+    format!(
+        "imported {ok} items{}{}{}",
+        if hung > 0 { format!(", {hung} attachments") } else { String::new() },
+        if skipped + bad > 0 { format!(", {} skipped or failed (see log)", skipped + bad) } else { String::new() },
+        if im.over > 0 { format!(", {} over the {} limit", im.over, director_xml::MAX_PLACEMENTS) } else { String::new() }
+    )
 }
 
 // ---------------------------------------------------------------- move mode (keys / pad)
@@ -1244,6 +1428,8 @@ pub fn label(i: usize) -> String {
         MARK => format!("{}: {} ({} {})", tr("Mark selected for the group"), selected().map_or("-", |i| onoff(i.marked)), marked_count(), tr("marked")),
         GROUP => format!("{}: {}", tr("Move mode moves the marked group"), onoff(GROUP_MOVE.load(Ordering::Relaxed))),
         UNMARK => tr("Unmark all").into(),
+        EXPORT => tr("Export as Menyoo XML (director-quick.xml)").into(),
+        IMPORT => tr("Import Menyoo XML (director-quick.xml)").into(),
         _ => String::new(),
     }
 }
@@ -1279,6 +1465,8 @@ pub fn help(i: usize) -> &'static str {
         MARK => tr("Marked items move and turn together about their centre"),
         GROUP => tr("On: move mode keys move and turn the marked items (Q / E turns them about their centre)"),
         UNMARK => tr("Clears every mark"),
+        EXPORT => tr("Writes props, people, vehicles, positions, rotations, frozen and attachments as Menyoo SpoonerPlacements; devcmd dir export <name> for other names"),
+        IMPORT => tr("Places a Menyoo SpoonerPlacements file (up to 500 placements, as many as the scene holds); unknown models are skipped and logged"),
         _ => "Director: build and frame a scene",
     }
 }
@@ -1373,6 +1561,8 @@ pub fn activate(g: &Game, i: usize) -> String {
             label(GROUP)
         }
         UNMARK => mark_all(false),
+        EXPORT => export_xml(g, "quick"),
+        IMPORT => import_xml(g, "quick"),
         _ => String::new(),
     }
 }
@@ -1385,6 +1575,7 @@ pub fn activate(g: &Game, i: usize) -> String {
 /// | pose <name> | stop | cam | moving on|off | save <name> | load <name> | clear
 /// | attach <n|prev|near|me> [bone] | detach | offset x y z [pitch roll yaw]
 /// | mark [<n>|all|none] | group | group move dx dy dz | group rot deg | group on|off
+/// | export <name> | import <name>  (Menyoo SpoonerPlacements XML)
 pub fn devcmd(g: &Game, w: &[&str]) -> String {
     let num = |s: &str| s.parse::<f32>().ok();
     let onoff = |s: Option<&&str>| s.map(|s| matches!(*s, "on" | "1" | "true"));
@@ -1438,6 +1629,8 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
         }
         ["save", n] => save(n),
         ["load", n] => load(g, n),
+        ["export", n] => export_xml(g, n),
+        ["import", n] => import_xml(g, n),
         ["clear"] => clear(g),
         ["attach", t] => attach_selected(g, t, ""),
         ["attach", t, bone] => attach_selected(g, t, bone),
@@ -1468,7 +1661,7 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
             GROUP_MOVE.store(*o == "on", Ordering::Relaxed);
             label(GROUP)
         }
-        _ => "dir: spawn ped|prop|veh, list, select, move, to, rot, step, ground, freeze, collision, delete, act, scene, pose, stop, cam, moving, save, load, clear, attach, detach, offset, mark, group".into(),
+        _ => "dir: spawn ped|prop|veh, list, select, move, to, rot, step, ground, freeze, collision, delete, act, scene, pose, stop, cam, moving, save, load, export, import, clear, attach, detach, offset, mark, group".into(),
     }
 }
 
@@ -1598,6 +1791,35 @@ mod tests {
         // broken attach lines count as bad, the items still load
         let (recs, atts, bad) = parse_scene(&format!("{old}attach 1 1 - 0 0 0 0 0 0\nattach 0 me - 0 0 0 0 0 0\nattach 2 me -\n"));
         assert_eq!((recs.len(), atts.len(), bad), (2, 0, 3));
+    }
+
+    #[test]
+    fn menyoo_import_maps_models_and_attachments() {
+        let xml = "<SpoonerPlacements>            <Placement><ModelHash>0x10</ModelHash><Type>3</Type><HashName>table</HashName><InitialHandle>7</InitialHandle><FrozenPos>true</FrozenPos>              <PositionRotation><X>1</X><Y>2</Y><Z>3</Z><Yaw>90</Yaw></PositionRotation></Placement>            <Placement><ModelHash>0x99</ModelHash><Type>3</Type><HashName>unknown</HashName><InitialHandle>8</InitialHandle>              <PositionRotation><X>0</X></PositionRotation></Placement>            <Placement><Type>3</Type><HashName>cup</HashName><InitialHandle>9</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>7</AttachedTo><BoneIndex>0</BoneIndex><Z>0.8</Z></Attachment></Placement>            <Placement><Type>3</Type><HashName>cup</HashName><InitialHandle>10</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>8</AttachedTo><BoneIndex>3</BoneIndex></Attachment></Placement>            <Placement><Type>1</Type><HashName>guy</HashName><InitialHandle>11</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>PLAYER</AttachedTo><BoneIndex>5</BoneIndex><BoneName>SKEL_Head</BoneName></Attachment></Placement>            <Placement><Type>2</Type><HashName>cup</HashName><InitialHandle>12</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>9</AttachedTo><BoneIndex>2</BoneIndex></Attachment></Placement>            </SpoonerPlacements>";
+        let im = director_xml::read_placements(xml).unwrap();
+        assert_eq!(im.placements.len(), 6);
+        let props = director_xml::Catalog::new(vec![("table".into(), 0x1000), ("cup".into(), 0x2000)]);
+        let peds = director_xml::Catalog::new(vec![("guy".into(), 0x3000)]);
+        let vehs = director_xml::Catalog::new(vec![("cup".into(), 0x4000)]);
+        let mut resolve = |k: Kind, n: &str, h: Option<u64>| match k {
+            Kind::Ped => peds.resolve(n, h),
+            Kind::Prop => props.resolve(n, h),
+            Kind::Vehicle => vehs.resolve(n, h),
+        };
+        let (recs, atts, skipped) = import_recs(&im, &mut resolve);
+        // the unknown prop is skipped, and so is the attachment to it (the cup stays, free)
+        assert_eq!(skipped, 2);
+        assert_eq!(recs.iter().map(|r| (r.kind, r.hash, r.name.as_str())).collect::<Vec<_>>(), [(Kind::Prop, 0x1000, "table"), (Kind::Prop, 0x2000, "cup"), (Kind::Prop, 0x2000, "cup"), (Kind::Ped, 0x3000, "guy"), (Kind::Vehicle, 0x4000, "cup")]);
+        assert!(recs[0].frozen && recs[0].rot == [0.0, 0.0, 90.0] && recs[0].pos == [1.0, 2.0, 3.0]);
+        assert_eq!(atts, [
+            AttRec { child: 2, parent: Some(1), bone: String::new(), off: [0.0, 0.0, 0.8], rot: [0.0; 3] },
+            AttRec { child: 4, parent: None, bone: "SKEL_Head".into(), off: [0.0; 3], rot: [0.0; 3] },
+            AttRec { child: 5, parent: Some(2), bone: "=2".into(), off: [0.0; 3], rot: [0.0; 3] },
+        ]);
+        // what import hands to the scene file format reads back the same
+        let (r2, a2, bad) = parse_scene(&format_scene(&recs, &atts));
+        assert_eq!((r2.len(), a2, bad), (5, atts.clone(), 0));
+        assert!(atts.iter().all(|a| parse_bone(&a.bone).is_some()));
     }
 
     #[test]
