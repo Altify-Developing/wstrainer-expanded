@@ -76,7 +76,7 @@ pub struct Def {
 const CF: u64 = 0x808_0000;
 use Role::*;
 /// Every role, SetString/SetBool and create flag below is what the scripts pass (see SCENES.md).
-pub const LIST: [Def; 35] = [
+pub const LIST: [Def; 53] = [
     // Strip club: private dance; customer = player, dancer 0xD5D73112 (set when the dancer arrives).
     Def { name: "private", label: "Scene: private dance", scene: [0x4369_A9E0; 2], flags: 0, roles: &[Customer, Fixed(PRIVATE_DANCER)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0)], origin: 1 },
     Def { name: "private2", label: "Scene: private dance (two customers)", scene: [0xB26A_9C1C; 2], flags: 0, roles: &[Customer, Customer, Fixed(PRIVATE_DANCER), Fixed(PRIVATE_DANCER2)], strings: &[(0xDB78_C9B2, [0xBF13_2336, 0x201F_1818])], bools: &[(0xC14F_2D02, 0), (0xEA3E_8444, 1)], origin: 2 },
@@ -120,6 +120,39 @@ pub const LIST: [Def; 35] = [
     Def { name: "robotsyou", label: "Scene: robots with you", scene: [0x5C7F_AB24; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(0xC2A1_43D2), Fixed(0xADCF_9A2F)], strings: &[], bools: &[], origin: 1 },
     Def { name: "robotsfour", label: "Scene: four robots", scene: [0x562C_6E44; 2], flags: 0, roles: &[Fixed(0xFAE7_B45E), Fixed(0xE429_6DD2), Fixed(0xCD76_406C), Fixed(0x8AA0_BABA)], strings: &[], bools: &[], origin: 0 },
     Def { name: "robotsolo", label: "Scene: robot solo", scene: [0x44FF_D552; 2], flags: 0, roles: &[Fixed(0xB408_A6A1)], strings: &[], bools: &[], origin: 0 },
+    // Other programs (all CREATE_ANIM_SCENE calls scanned; role names from names-text.tsv). Props
+    // the scripts also pass (beds, tools, phones) are left out; roles are in script order.
+    // ie_qqflt beach flirt (0x1EADE3C7 func_014B14): Lucia role 0x2FE5AF54 = player, 0x34D90761 "ped".
+    Def { name: "beachflirt", label: "Scene: beach flirt", scene: [0xF9F3_12E6; 2], flags: 0, roles: &[Fixed(CUSTOMER_F), Fixed(0x34D9_0761)], strings: &[], bools: &[], origin: 0 },
+    // ie_pracq pickup hug (0xDAA797D0 func_0369A9 case 2, roles at line ~1834): Lucia = player, 0x8AC3DDC1.
+    Def { name: "pickuphug", label: "Scene: pickup hug", scene: [0x9110_D6CF; 2], flags: 0, roles: &[Fixed(CUSTOMER_F), Fixed(0x8AC3_DDC1)], strings: &[], bools: &[], origin: 0 },
+    // ci_up_fridrink bar (0x9A215B09 func_00C003): Jason + "cal" (other friends are optional roles).
+    Def { name: "bardrink", label: "Scene: drinks at the bar", scene: [0x1E9E_7C52; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(0xF755_0E55)], strings: &[], bools: &[], origin: 0 },
+    // discowc peds smoke (0x645A1B58 func_001616): "smoker", "loader"; SetString 0x6DEAF282 = 0x1DC8247E.
+    Def { name: "weedsmoke", label: "Scene: smoking together", scene: [0xD820_0C5A; 2], flags: 548, roles: &[Fixed(0x6F2A_504F), Fixed(0x6949_32DD)], strings: &[(0x6DEA_F282, [0x1DC8_247E; 2])], bools: &[], origin: 0 },
+    // clb_party ig17 (0xDA8B7054 func_01BA63 / 01BFDA / 01C0DE / 039F96): celeb + Jason, friends, Lucia.
+    Def { name: "celebdance", label: "Scene: club dance with the celeb", scene: [0x20CA_E178; 2], flags: 0x800_0020, roles: &[Fixed(CUSTOMER_M), Fixed(0xA990_280E)], strings: &[], bools: &[(0x7B76_77FA, 1)], origin: 1 },
+    Def { name: "clubdance1", label: "Scene: club dance (friend 1)", scene: [0xE528_53CC; 2], flags: 0, roles: &[Fixed(0x4E05_9FE4)], strings: &[], bools: &[(0x7B76_77FA, 1)], origin: 0 },
+    Def { name: "clubdance2", label: "Scene: club dance (friend 2)", scene: [0xD669_B64F; 2], flags: 0, roles: &[Fixed(0x7834_F442)], strings: &[], bools: &[(0x7B76_77FA, 1)], origin: 0 },
+    Def { name: "clubdance3", label: "Scene: club dance (Lucia)", scene: [0xB59D_7D5D; 2], flags: 544, roles: &[Fixed(CUSTOMER_F)], strings: &[], bools: &[], origin: 0 },
+    // int_priso ig62 group enters the dance floor (0x541853B2 func_088B23): "brian", "lori".
+    Def { name: "dancefloor", label: "Scene: couple onto the dance floor", scene: [0x7991_71B2; 2], flags: 32, roles: &[Fixed(0x2913_C629), Fixed(0x025A_BBB7)], strings: &[], bools: &[], origin: 0 },
+    // mny_hotel tennis players (0x3CBE07F9 func_0183F2): "male_player", "female_player".
+    Def { name: "tennis", label: "Scene: tennis players", scene: [0x25E5_CBF1; 2], flags: 32, roles: &[Fixed(0xDA8A_1A87), Fixed(0x07F4_2D91)], strings: &[], bools: &[], origin: 0 },
+    // gym: tyre lift (0x8BBF08B3 func_003698, SetBool 0x7109B712), hotwdgy exercise (0x735A10C5:
+    // player as Jason/Lucia by sex, "celine", "fernando").
+    Def { name: "tyrelift", label: "Scene: gym tyre lift", scene: [0x3469_788B; 2], flags: 512, roles: &[Fixed(0x34D9_0761)], strings: &[], bools: &[(0x7109_B712, 1)], origin: 0 },
+    Def { name: "workout", label: "Scene: gym workout (three)", scene: [0xA9C4_C69E; 2], flags: 32, roles: &[Customer, Fixed(0x69B2_8079), Fixed(0xAC49_36F9)], strings: &[], bools: &[], origin: 0 },
+    // ban_safe yoga scene p2 (0xFC5335B8 func_02C7DC): Jason, "director", "gil".
+    Def { name: "yoga", label: "Scene: yoga shoot", scene: [0x1E5F_3900; 2], flags: 0, roles: &[Fixed(CUSTOMER_M), Fixed(0x1C98_9167), Fixed(0xF7CB_901C)], strings: &[], bools: &[], origin: 0 },
+    // Crawling: bil_pent ig4 (0x8F03F4F9: "jasir"), cmp_seed crawling ped (0x0043448F: 0x5CDF8C31, SetBool 0xE130BA46).
+    Def { name: "crawl", label: "Scene: crawling 1", scene: [0x9ADA_EDAF; 2], flags: 0, roles: &[Fixed(0x6BBE_65AF)], strings: &[], bools: &[], origin: 0 },
+    Def { name: "crawl2", label: "Scene: crawling 2", scene: [0x888C_4912; 2], flags: 0, roles: &[Fixed(0x6BBE_65AF)], strings: &[], bools: &[], origin: 0 },
+    Def { name: "crawl3", label: "Scene: crawling ped", scene: [0xFB54_0B94; 2], flags: 0, roles: &[Fixed(0x5CDF_8C31)], strings: &[], bools: &[(0xE130_BA46, 1)], origin: 0 },
+    // Lying down: discomdd bed ped (0x704BF457 func_00278D: 0x26F62A24), ie_tubed bedroom (0x8F5EF958
+    // func_016FBE: "ped" + player whose role SetString 0xC3809C09 names; bed object not passed).
+    Def { name: "bedped", label: "Scene: lying in bed", scene: [0x9879_E24F; 2], flags: 516, roles: &[Fixed(0x26F6_2A24)], strings: &[], bools: &[], origin: 0 },
+    Def { name: "bedroom", label: "Scene: bedroom (two)", scene: [0xB425_74A3; 2], flags: 16, roles: &[Customer, Fixed(0x34D9_0761)], strings: &[(0xC380_9C09, [CUSTOMER_M, CUSTOMER_F])], bools: &[], origin: 0 },
 ];
 
 /// Who plays the roles.
