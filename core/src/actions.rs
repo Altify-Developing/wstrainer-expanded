@@ -291,6 +291,12 @@ const LIST: &[(&str, &str, usize, Kind)] = &[
     ("scene_ventcrawl2", "Scene: crawling in a vent 2", 5, Scene(61)),
     ("scene_carlean", "Scene: leaning on a car together", 0, Scene(62)),
     ("scene_planekneel", "Scene: kneeling (plane)", 5, Scene(63)),
+    ("scene_rspground", "Scene: on the ground together", 5, Scene(64)),
+    ("scene_railing", "Scene: at a railing together", 4, Scene(65)),
+    ("scene_walllean", "Scene: leaning on a wall together", 4, Scene(66)),
+    ("scene_standtogether", "Scene: standing together", 0, Scene(67)),
+    ("scene_shoulderlean", "Scene: leaning on a shoulder", 4, Scene(68)),
+    ("scene_carrespawn", "Scene: by a car together", 0, Scene(69)),
 ];
 
 /// Menu item ids: STOP and TARGET, then one per action.
@@ -334,6 +340,8 @@ pub fn label(id: usize) -> String {
         STOP => "Stop actions".into(),
         TARGET => format!("Play on: {}", if ALL.load(Ordering::Relaxed) { "all nearby people" } else { "you" }),
         i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SceneCast) => format!("Scenes played by: {}", crate::scene::CAST.lock().unwrap().label()),
+        // Paired respawn scenes have translated labels (scene::tr_labels); tr leaves the rest as they are.
+        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Scene(_)) => crate::lang::tr(LIST[i - FIRST].1).into(),
         i if (FIRST..END).contains(&i) => LIST[i - FIRST].1.into(),
         _ => String::new(),
     }
