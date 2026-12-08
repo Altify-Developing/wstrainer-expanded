@@ -256,16 +256,32 @@ pub fn frame() {
     belt(&mut s, me, driving);
 
     if let Some(v) = driving {
-        if on(HORN) && (yes(IS_PED_PRESSING_HORN, &me) || yes(IS_CONTROL_PRESSED, &[0, INPUT_VEH_HORN])) {
-            let speed = native(GET_ENTITY_SPEED, &v).map_or(0.0, |r| fl(r[0]));
-            if speed.is_finite() && speed < HORN_MAX {
-                ent(SET_VEHICLE_FORWARD_SPEED, v, &[f((speed + HORN_STEP).min(HORN_MAX)), 0]);
-            }
+        if on(HORN)
+            && (yes(IS_PED_PRESSING_HORN, &me) || yes(IS_CONTROL_PRESSED, &[0, INPUT_VEH_HORN]))
+            && let Some(to) = horn_speed(forward_speed(v))
+        {
+            ent(SET_VEHICLE_FORWARD_SPEED, v, &[f(to), 0]);
         }
         if on(WATER) {
             on_water(v);
         }
     }
+}
+
+/// Speed along the car's nose (negative when reversing), from its velocity; NaN if unreadable.
+fn forward_speed(v: [u64; 2]) -> f32 {
+    let Some(vel) = native(GET_ENTITY_VELOCITY, &[v[0], v[1], 0]).map(|r| to_v3(&r)) else { return f32::NAN };
+    let Some(fw) = native(GET_ENTITY_FORWARD_VECTOR, &v).map(|r| to_v3(&r)) else { return f32::NAN };
+    vel[0] * fw[0] + vel[1] * fw[1] + vel[2] * fw[2]
+}
+
+/// Horn boost: the new forward speed for the speed along the nose, or None. Only forward: a car
+/// reversing (faster than a creep) is left alone instead of being flipped to a forward speed.
+fn horn_speed(fwd: f32) -> Option<f32> {
+    if !fwd.is_finite() || fwd < -0.5 || fwd >= HORN_MAX {
+        return None;
+    }
+    Some((fwd.max(0.0) + HORN_STEP).min(HORN_MAX))
 }
 
 /// Seat belt: never knocked off, and put back in the driver's seat if thrown out at speed.
@@ -561,6 +577,17 @@ junk
         assert_eq!(pick_handle(&[1, 2, 3], [20, 0], handle), Some(2));
         assert_eq!(pick_handle(&[1, 2, 3], [0, 0], handle), None, "on foot: nothing");
         assert_eq!(pick_handle(&[1, 3], [20, 0], handle), None, "your car not found: nothing, not the nearest");
+    }
+
+    #[test]
+    fn horn_boost_keeps_the_direction() {
+        assert_eq!(horn_speed(10.0), Some(10.0 + HORN_STEP));
+        assert_eq!(horn_speed(0.0), Some(HORN_STEP), "from a stop: forward");
+        assert_eq!(horn_speed(-0.2), Some(HORN_STEP), "a creep backwards counts as a stop");
+        assert_eq!(horn_speed(-5.0), None, "reversing: not flipped to forward");
+        assert_eq!(horn_speed(HORN_MAX - 0.1), Some(HORN_MAX));
+        assert_eq!(horn_speed(HORN_MAX), None);
+        assert_eq!(horn_speed(f32::NAN), None);
     }
 
     #[test]
