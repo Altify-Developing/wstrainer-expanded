@@ -484,6 +484,34 @@ static HWND_: AtomicUsize = AtomicUsize::new(0);
 /// The picture the overlay window last had uploaded, and where: the same picture in the same place
 /// is left alone on the ticks in between (see `render_prompt`).
 static UPLOADED: Mutex<Option<(Arc<Vec<u32>>, POINT, SIZE)>> = Mutex::new(None);
+/// How often the overlay window looks at the game while it has something to show, and how often
+/// while it has not: in between those slower ticks the game thread wakes it (see `wake`).
+const TICK: u32 = 50;
+const IDLE_TICK: u32 = 100;
+/// The message `wake` posts to the overlay window.
+const WM_WAKE: u32 = WM_APP + 1;
+/// Whether the overlay window is on [`TICK`]; it drops to [`IDLE_TICK`] on the first tick with nothing to show.
+static FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the overlay window has anything to show: the menu, a prompt or the speedometer.
+fn showing(open: bool) -> bool {
+    open || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()
+}
+
+/// Wakes the overlay window the moment there is something to show: at [`IDLE_TICK`] it would
+/// notice an opened menu or a new prompt up to that late, which is too slow for a key press.
+/// Posted once per stretch of having something to show, not on every tick.
+fn wake(open: bool) {
+    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !showing(open) {
+        ASKED.store(false, Ordering::Relaxed);
+    } else if !ASKED.swap(true, Ordering::Relaxed) {
+        let h = HWND_.load(Ordering::Relaxed);
+        if h != 0 {
+            unsafe { PostMessageW(h as HWND, WM_WAKE, 0, 0) };
+        }
+    }
+}
 
 pub(crate) fn is_overlay(h: HWND) -> bool {
     h as usize == HWND_.load(Ordering::Relaxed)
@@ -1510,6 +1538,7 @@ pub fn tick(g: &Game) {
             }
         }
         if !m.open {
+            wake(false);
             return;
         }
         if m.search.is_some() {
@@ -1551,6 +1580,7 @@ pub fn tick(g: &Game) {
     if MONEY_DIRTY.swap(false, Ordering::Relaxed) {
         crate::wallet::refresh(g);
     }
+    wake(MENU.lock().unwrap().open);
 }
 
 fn start_search(m: &mut Menu) {
@@ -2516,6 +2546,48 @@ fn dial_colour(f: f32) -> u32 {
     ch(16) << 16 | ch(8) << 8 | ch(0)
 }
 
+/// What is the same on every tick at one size: the distance of every pixel from the centre, its
+/// angle as a fraction of the dial and the dial colour there. A hypot, an atan2 and two colour
+/// mixes per pixel were most of the gauge's cost per tick; they are worked out once per size and kept.
+struct Dial {
+    w: i32,
+    r0: f32,
+    r: Vec<f32>,
+    f: Vec<f32>,
+    col: Vec<u32>,
+}
+
+fn dial(w: i32) -> std::sync::Arc<Dial> {
+    static KEPT: Mutex<Option<std::sync::Arc<Dial>>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    if let Some(d) = kept.as_ref().filter(|d| d.w == w) {
+        return d.clone();
+    }
+    let (cx, cy, r0) = (w as f32 / 2.0, w as f32 / 2.0, w as f32 / 2.0 - 1.0);
+    let mut d = Dial { w, r0, r: vec![0.0; (w * w) as usize], f: vec![0.0; (w * w) as usize], col: vec![0; (w * w) as usize] };
+    for y in 0..w {
+        for x in 0..w {
+            let (dx, dy) = (x as f32 + 0.5 - cx, cy - (y as f32 + 0.5));
+            let i = (y * w + x) as usize;
+            let r = dx.hypot(dy);
+            d.r[i] = r;
+            if r > r0 + 1.0 {
+                continue;
+            }
+            let mut u = 225.0 - dy.atan2(dx).to_degrees();
+            if u < 0.0 {
+                u += 360.0;
+            }
+            let f = u / 270.0;
+            d.f[i] = f;
+            d.col[i] = if f <= 1.0 { dial_colour(f) } else { MAGENTA };
+        }
+    }
+    let d = std::sync::Arc::new(d);
+    *kept = Some(d.clone());
+    d
+}
+
 fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u32>)> {
     static NEEDLE: Mutex<f32> = Mutex::new(0.0);
     let shown = {
@@ -2526,7 +2598,8 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
     let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);
     let s = |v: f32| v * k;
     let w = s(230.0).round() as i32;
-    let (cx, cy, r0) = (w as f32 / 2.0, w as f32 / 2.0, w as f32 / 2.0 - 1.0);
+    let d = dial(w);
+    let (cx, cy, r0) = (w as f32 / 2.0, w as f32 / 2.0, d.r0);
     let step = if top <= 260.0 { 20.0 } else { 40.0 };
     let ang = |f: f32| (225.0 - 270.0 * f).to_radians();
     let at = |f: f32, r: f32| (cx + r * ang(f).cos(), cy - r * ang(f).sin());
@@ -2582,19 +2655,25 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
     }
     let needle = shown / top;
     let (nx, ny) = at(needle, r0 * 0.80);
+    let (vx, vy) = (nx - cx, -(ny - cy));
+    let len2 = vx * vx + vy * vy;
+    let half = s(2.2) + 0.5;
+    // The needle runs from a little behind the centre to its tip. A pixel outside the box around
+    // those two points, widened by half the needle's width, is further than that from all of it.
+    let (sx, sy) = ((cx - vx * 0.12).min(nx) - half, (cy + vy * 0.12).min(ny) - half);
+    let (ex, ey) = ((cx - vx * 0.12).max(nx) + half, (cy + vy * 0.12).max(ny) + half);
+    let (x0, x1) = ((sx.floor() as i32 - 1).max(0), (ex.ceil() as i32 + 1).min(w - 1));
+    let (y0, y1) = ((sy.floor() as i32 - 1).max(0), (ey.ceil() as i32 + 1).min(w - 1));
     let mut px = vec![0u32; (w * w) as usize];
     for y in 0..w {
         for x in 0..w {
-            let (dx, dy) = (x as f32 + 0.5 - cx, cy - (y as f32 + 0.5));
-            let r = dx.hypot(dy);
+            let i = (y * w + x) as usize;
+            let r = d.r[i];
             if r > r0 + 1.0 {
                 continue;
             }
-            let mut u = 225.0 - dy.atan2(dx).to_degrees();
-            if u < 0.0 {
-                u += 360.0;
-            }
-            let f = u / 270.0;
+            let (dx, dy) = (x as f32 + 0.5 - cx, cy - (y as f32 + 0.5));
+            let f = d.f[i];
             let on_dial = f <= 1.0;
             let edge = (r0 - r + 0.5).clamp(0.0, 1.0);
             let (mut c, mut a) = (BAR, 0.82 * edge);
@@ -2606,9 +2685,9 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
                 }
             };
             let band = |lo: f32, hi: f32| ((r - lo + 0.5).min(hi - r + 0.5)).clamp(0.0, 1.0);
-            over(if on_dial { dial_colour(f) } else { MAGENTA }, band(r0 - s(4.0), r0 - s(1.5)) * edge);
+            over(d.col[i], band(r0 - s(4.0), r0 - s(1.5)) * edge);
             if on_dial {
-                over(if f <= needle { dial_colour(f) } else { 0x3a2a4a }, band(r0 * 0.83, r0 * 0.88));
+                over(if f <= needle { d.col[i] } else { 0x3a2a4a }, band(r0 * 0.83, r0 * 0.88));
                 let along = |stp: f32| {
                     let t = f * top / stp;
                     (t - t.round()).abs() * stp / top * 270f32.to_radians() * r
@@ -2617,13 +2696,13 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
                 over(0xf4f0f0, tick(step, 0.74, s(1.4)));
                 over(DIM, tick(step / 2.0, 0.79, s(0.8)));
             }
-            let tc = (cover[(y * w + x) as usize] >> 8 & 0xff) as f32 / 255.0;
+            let tc = (cover[i] >> 8 & 0xff) as f32 / 255.0;
             over(if dx.abs() < r0 * 0.38 && dy < -r0 * 0.05 { 0xffffff } else { DIM }, tc);
-            let (vx, vy) = (nx - cx, -(ny - cy));
-            let len2 = vx * vx + vy * vy;
-            let t = ((dx * vx + dy * vy) / len2).clamp(-0.12, 1.0);
-            let d = (dx - vx * t).hypot(dy - vy * t);
-            over(HOT_PINK, (s(2.2) + 0.5 - d).clamp(0.0, 1.0));
+            if (x0..=x1).contains(&x) && (y0..=y1).contains(&y) {
+                let t = ((dx * vx + dy * vy) / len2).clamp(-0.12, 1.0);
+                let d = (dx - vx * t).hypot(dy - vy * t);
+                over(HOT_PINK, (half - d).clamp(0.0, 1.0));
+            }
             over(ORANGE, (s(7.0) + 0.5 - r).clamp(0.0, 1.0));
             let a8 = (a.clamp(0.0, 1.0) * 255.0) as u32;
             let pm = |sh: u32| (((c >> sh) & 0xff) * a8 / 255) << sh;
@@ -2808,9 +2887,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 unsafe fn wndproc_inner(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_TIMER => {
-                let open = (MENU.lock().unwrap().open || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()) && crate::game_focused();
+            WM_TIMER | WM_WAKE => {
+                let open = showing(MENU.lock().unwrap().open) && crate::game_focused();
                 if open && let Some(gw) = crate::shot::game_window() {
+                    if !FAST.swap(true, Ordering::Relaxed) {
+                        SetTimer(h, 1, TICK, None);
+                    }
                     let mut r: RECT = std::mem::zeroed();
                     GetClientRect(gw, &mut r);
                     let mut o = POINT { x: 0, y: 0 };
@@ -2818,9 +2900,12 @@ unsafe fn wndproc_inner(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
                     draw(h, o, r.right, r.bottom);
                     ShowWindow(h, SW_SHOWNOACTIVATE);
-                } else {
+                } else if FAST.swap(false, Ordering::Relaxed) {
+                    // Nothing to show any more: hide once and look at the game less often until
+                    // `wake` is posted or one of those ticks finds something again.
                     ShowWindow(h, SW_HIDE);
                     *UPLOADED.lock().unwrap() = None;
+                    SetTimer(h, 1, IDLE_TICK, None);
                 }
                 0
             }
@@ -2851,7 +2936,7 @@ pub fn install() {
             UnregisterClassW(class.as_ptr(), inst);
             return log!("menu: overlay window not created");
         }
-        SetTimer(h, 1, 50, None);
+        SetTimer(h, 1, IDLE_TICK, None);
         HWND_.store(h as usize, Ordering::SeqCst);
         // unload began before the window existed. Whoever takes HWND_ back to 0 closes the
         // window: `remove` (it posts WM_CLOSE, handled by the loop below) or this thread here.
