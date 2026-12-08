@@ -712,6 +712,71 @@ zzzz\t00000000\ta_f_y_aa_bad_key_mixed_mid_00\tpacks.rpf/x\n";
         assert_eq!(r.get("model"), "a_f_m_aa_corporate_formal_mixed_high_00");
     }
 
+    fn probe(why_not: Option<&'static str>, write: &'static str, found: &[usize]) -> crate::bodyscale::PedProbe {
+        let mut bones = vec![(0, 0); crate::bodyscale::PARTS.len()];
+        for &i in found {
+            bones[i] = (1, 2);
+        }
+        crate::bodyscale::PedProbe { why_not, bones, write, natural: [1.25, f32::NAN] }
+    }
+
+    #[test]
+    fn probe_row_grades_skeleton_bones_and_write() {
+        let m = parse_models(TSV).remove(0);
+        // everything there on a woman (chest included)
+        let mut r = Row::new(&m);
+        let all: Vec<usize> = (0..=10).collect();
+        probe_row(&mut r, &probe(None, "kept", &all), true);
+        assert_eq!((r.get("skeleton"), r.get("bones_missing"), r.get("scale_write"), r.get("error")), ("pass", "pass", "pass", "-"));
+        assert_eq!((r.get("natural_chest"), r.get("natural_butt")), ("1.250", "-"));
+        assert!(r.get("bones").starts_with("chest=1+2,stomach=1+2,"), "{}", r.get("bones"));
+        assert!(r.get("bones").contains("upperarms=1+2"), "spaces dropped from part names");
+        // a man needs no chest bone; a woman does
+        let no_chest: Vec<usize> = (1..=10).collect();
+        let mut r = Row::new(&m);
+        probe_row(&mut r, &probe(None, "kept", &no_chest), false);
+        assert_eq!(r.get("bones_missing"), "pass");
+        let mut r = Row::new(&m);
+        probe_row(&mut r, &probe(None, "kept", &no_chest), true);
+        assert_eq!(r.get("bones_missing"), "fail: Chest");
+        assert_eq!(r.get("error"), "bones_missing: Chest");
+        // a refused write fails its column; the first failure stays the row's error
+        let mut r = Row::new(&m);
+        probe_row(&mut r, &probe(None, "not kept", &[1, 2]), false);
+        assert!(r.get("bones_missing").starts_with("fail: Thighs,Calves"));
+        assert_eq!(r.get("scale_write"), "fail: not kept");
+        assert!(r.get("error").starts_with("bones_missing: "));
+        // no skeleton: only that column, nothing else is filled in
+        let mut r = Row::new(&m);
+        probe_row(&mut r, &probe(Some("no skeleton"), "kept", &all), true);
+        assert_eq!((r.get("skeleton"), r.get("bones"), r.get("scale_write")), ("fail: no skeleton", "-", "-"));
+    }
+
+    #[test]
+    fn row_new_fills_the_model_columns() {
+        let m = Model { key: 0xab, joaat: 0x1f, name: "a_m_y_aa_x_y_athletic_mid_00".into(), sex: Sex::Male, age: 'y', build: "athletic" };
+        let r = Row::new(&m);
+        assert_eq!((r.get("hash64"), r.get("joaat"), r.get("sex"), r.get("age"), r.get("build")), ("00000000000000ab", "0000001f", "male", "y", "athletic"));
+        assert!(r.get("time").parse::<u64>().is_ok_and(|t| t > 1_600_000_000));
+        assert_eq!(r.get("error"), "-");
+        assert_eq!(r.get("no such column"), "");
+    }
+
+    #[test]
+    fn xorshift_never_sticks_at_zero() {
+        // pick turns a zero state into 1: from there the sequence never returns to 0
+        let mut s = 1u64;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..1000 {
+            let v = xorshift(&mut s);
+            assert_ne!(v, 0);
+            assert!(seen.insert(v), "no repeat in 1000 steps");
+        }
+        // seed 0x9E37_79B9_7F4A_7C15 cancels the mixing constant: pick must still shuffle
+        let many: Vec<Model> = (0..20u64).map(|i| Model { key: i + 1, joaat: 0, name: String::new(), sex: Sex::Female, age: 'y', build: "mixed" }).collect();
+        assert_eq!(pick(&many, 20, None, 0x9E37_79B9_7F4A_7C15).len(), 20);
+    }
+
     #[test]
     fn real_list_has_both_sexes_and_several_builds() {
         let Ok(text) = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lists-extract/out/ped-models.tsv")) else { return };
