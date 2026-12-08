@@ -183,11 +183,16 @@ pub fn free_retired() {
 
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 static SEEN: Mutex<Option<HashMap<u64, (u64, [u64; 4], u64)>>> = Mutex::new(None);
+/// Distinct objects the call-site probe keeps counts for (new ones past this are not recorded).
+const SEEN_MAX: usize = 4096;
 
 extern "system" fn on_call(obj: u64, vtable: u64) {
     IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
-    if let Ok(mut m) = SEEN.try_lock() {
-        let e = m.get_or_insert_with(HashMap::new).entry(obj).or_insert_with(|| {
+    if let Ok(mut m) = SEEN.try_lock()
+        && let m = m.get_or_insert_with(HashMap::new)
+        && (m.len() < SEEN_MAX || m.contains_key(&obj))
+    {
+        let e = m.entry(obj).or_insert_with(|| {
             (vtable, read::<[u64; 4]>(obj + 8).unwrap_or([0; 4]), 0)
         });
         e.2 += 1;
