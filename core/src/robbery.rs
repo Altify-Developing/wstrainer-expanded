@@ -114,7 +114,27 @@ static HOUR_AT: AtomicU64 = AtomicU64::new(22);
 /// 0 next free-roam in turn, 1 random free-roam, k + 2 always TARGETS[k].
 static PICK_I: AtomicUsize = AtomicUsize::new(0);
 static COOL_MIN: AtomicU64 = AtomicU64::new(10);
-const MODES: [&str; 3] = ["off", "every N minutes", "at a game hour"];
+const MODES_N: usize = 3;
+
+fn mode_name(m: usize) -> &'static str {
+    match m {
+        0 => tr("off"),
+        1 => tr("every N minutes"),
+        _ => tr("at a game hour"),
+    }
+}
+
+/// Robbery kind (first column of TARGETS), for display.
+fn kind_name(k: &str) -> &'static str {
+    match k {
+        "Stickup" => tr("Stickup"),
+        "Smash and grab" => tr("Smash and grab"),
+        "Store robbery" => tr("Store robbery"),
+        "Illegal operation" => tr("Illegal operation"),
+        "Bank job" => tr("Bank job"),
+        _ => tr("Big bank job"),
+    }
+}
 const EVERYS: [u64; 6] = [5, 10, 15, 30, 60, 120];
 const COOLS: [u64; 7] = [0, 5, 10, 20, 30, 60, 120];
 /// Unix seconds of the scheduler's last fire (interval mode).
@@ -181,20 +201,20 @@ pub fn state(i: usize) -> String {
     let t = now();
     let a = AVAIL[i].load(Ordering::Relaxed);
     let avail = if running(i) {
-        "running"
+        tr("running")
     } else if a & 1 == 0 {
-        "unchecked"
+        tr("unchecked")
     } else if a & 2 == 0 {
-        "not in game files"
+        tr("not in game files")
     } else if a & 4 != 0 {
-        "loaded"
+        tr("loaded")
     } else {
-        "not loaded"
+        tr("not loaded")
     };
     let cd = cooldown_left(i, t);
     let r = runs()[i];
-    let last = if r.last_try == 0 { "never".to_string() } else { format!("{} {} ago", if r.ok { "ok" } else { "failed" }, ago(t.saturating_sub(r.last_try))) };
-    if cd > 0 { format!("{avail}, cooldown {}, last {last}", ago(cd)) } else { format!("{avail}, ready, last {last}") }
+    let last = if r.last_try == 0 { tr("never").to_string() } else { format!("{} {}", if r.ok { tr("ok") } else { tr("failed") }, tr("{time} ago").replacen("{time}", &ago(t.saturating_sub(r.last_try)), 1)) };
+    if cd > 0 { format!("{avail}, {} {}, {} {last}", tr("cooldown"), ago(cd), tr("last")) } else { format!("{avail}, {}, {} {last}", tr("ready"), tr("last")) }
 }
 
 /// Script thread: which robbery programs exist and are loaded; also prunes ended threads.
@@ -217,9 +237,9 @@ pub fn refresh() -> String {
                 a.store(*b, Ordering::Relaxed);
             }
             let (e, l) = (v.iter().filter(|b| *b & 2 != 0).count(), v.iter().filter(|b| *b & 4 != 0).count());
-            format!("{e} of {} robbery programs in the game files, {l} loaded, {} running", TARGETS.len(), started().len())
+            tr("{n} of {total} robbery programs in the game files, {loaded} loaded, {running} running").replacen("{n}", &e.to_string(), 1).replacen("{total}", &TARGETS.len().to_string(), 1).replacen("{loaded}", &l.to_string(), 1).replacen("{running}", &started().len().to_string(), 1)
         }
-        None => "script thread busy".into(),
+        None => tr("script thread busy").into(),
     }
 }
 
@@ -229,19 +249,19 @@ pub fn reset_cooldown(i: Option<usize>) -> String {
     match i {
         Some(i) => {
             r[i].last_ok = 0;
-            format!("cooldown reset: {}", TARGETS[i].1)
+            format!("{}: {}", tr("cooldown reset"), TARGETS[i].1)
         }
         None => {
             for x in r.iter_mut() {
                 x.last_ok = 0;
             }
-            "robbery cooldowns reset".into()
+            tr("robbery cooldowns reset").into()
         }
     }
 }
 
 pub fn set_mode(m: usize) -> String {
-    MODE.store(m % MODES.len(), Ordering::Relaxed);
+    MODE.store(m % MODES_N, Ordering::Relaxed);
     SCHED_LAST.store(now(), Ordering::Relaxed);
     PREV_HOUR.store(99, Ordering::Relaxed);
     label(SCHED)
@@ -249,8 +269,8 @@ pub fn set_mode(m: usize) -> String {
 
 fn pick_name(k: usize) -> String {
     match k {
-        0 => "next free-roam in turn".into(),
-        1 => "random free-roam".into(),
+        0 => tr("next free-roam in turn").into(),
+        1 => tr("random free-roam").into(),
         k => TARGETS[(k - 2) % TARGETS.len()].1.into(),
     }
 }
@@ -265,7 +285,7 @@ fn cycle(v: u64, list: &[u64], up: bool) -> u64 {
 pub fn slider(t: usize) -> Option<(Option<usize>, usize)> {
     let pos = |v: u64, l: &[u64]| l.iter().position(|&x| x == v);
     match t {
-        SCHED => Some((Some(MODE.load(Ordering::Relaxed) % MODES.len()), MODES.len())),
+        SCHED => Some((Some(MODE.load(Ordering::Relaxed) % MODES_N), MODES_N)),
         EVERY => Some((pos(EVERY_MIN.load(Ordering::Relaxed), &EVERYS), EVERYS.len())),
         HOUR => Some((Some(HOUR_AT.load(Ordering::Relaxed) as usize % 24), 24)),
         PICK => Some((Some(PICK_I.load(Ordering::Relaxed) % (TARGETS.len() + 2)), TARGETS.len() + 2)),
@@ -277,7 +297,7 @@ pub fn slider(t: usize) -> Option<(Option<usize>, usize)> {
 pub fn step(t: usize, up: bool) -> String {
     let d = |n: usize, v: usize| if up { (v + 1) % n } else { (v + n - 1) % n };
     match t {
-        SCHED => return set_mode(d(MODES.len(), MODE.load(Ordering::Relaxed))),
+        SCHED => return set_mode(d(MODES_N, MODE.load(Ordering::Relaxed))),
         EVERY => {
             EVERY_MIN.store(cycle(EVERY_MIN.load(Ordering::Relaxed), &EVERYS, up), Ordering::Relaxed);
             SCHED_LAST.store(now(), Ordering::Relaxed);
@@ -308,7 +328,7 @@ pub fn from_settings(get: &dyn Fn(&str) -> Option<String>) {
     if let Some(v) = get("robbery") {
         let p: Vec<u64> = v.split(',').map(|s| s.trim().parse().unwrap_or(u64::MAX)).collect();
         let at = |k: usize| p.get(k).copied().filter(|&x| x != u64::MAX);
-        if let Some(m) = at(0).filter(|&m| (m as usize) < MODES.len()) {
+        if let Some(m) = at(0).filter(|&m| (m as usize) < MODES_N) {
             MODE.store(m as usize, Ordering::Relaxed);
         }
         if let Some(m) = at(1).filter(|m| (1..=1440).contains(m)) {
@@ -359,14 +379,14 @@ fn choose(at: u64) -> Option<usize> {
 
 /// Scheduler fire: loads and starts the chosen robbery off the worker (loading takes seconds).
 fn fire(g: &Game, at: u64) -> String {
-    let Some(i) = choose(at) else { return "scheduler: nothing ready (running, on cooldown or missing)".into() };
-    let Some(c) = crate::events::claim(hash(i)) else { return format!("scheduler: {} already starting", TARGETS[i].1) };
+    let Some(i) = choose(at) else { return format!("{}: {}", tr("scheduler"), tr("nothing ready (running, on cooldown or missing)")) };
+    let Some(c) = crate::events::claim(hash(i)) else { return format!("{}: {}", tr("scheduler"), tr("{name} already starting").replacen("{name}", TARGETS[i].1, 1)) };
     let g = *g;
     let queued = crate::background(move || {
         let _c = c;
         log!("robbery: scheduled: {}", start(Some(&g), i, DEFAULT_STACK));
     });
-    if queued { format!("scheduler: starting {}", TARGETS[i].1) } else { "scheduler: unloading".into() }
+    if queued { format!("{}: {}", tr("scheduler"), tr("starting {name}").replacen("{name}", TARGETS[i].1, 1)) } else { format!("{}: {}", tr("scheduler"), tr("unloading")) }
 }
 
 fn sched_tick(g: &Game) {
@@ -421,10 +441,10 @@ pub fn index(name: &str) -> Option<usize> {
 /// With a Game, loads the program first through the events loader (pinned async request);
 /// without one (the keep-running tick) it only starts programs that are already resident.
 pub fn start(g: Option<&Game>, i: usize, stack: u64) -> String {
-    let (kind, name) = TARGETS[i];
+    let (kind, name) = (kind_name(TARGETS[i].0), TARGETS[i].1);
     let h = hash(i);
     if crate::stopping() {
-        return format!("{kind} {name}: unloading, not started");
+        return format!("{kind} {name}: {}", tr("unloading, not started"));
     }
     if let Some(g) = g
         && let Err(e) = crate::events::ensure_loaded(g, h)
@@ -435,13 +455,13 @@ pub fn start(g: Option<&Game>, i: usize, stack: u64) -> String {
     let r = on_thread(move || {
         let exists = native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0);
         if exists != Some(true) {
-            return Err(if exists.is_none() { "command not bound" } else { "program not in the game files" });
+            return Err(if exists.is_none() { tr("command not bound") } else { tr("program not in the game files") });
         }
         if crate::stopping() {
-            return Err("unloading");
+            return Err(tr("unloading"));
         }
         let args = [0u64; 4];
-        let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, args.as_ptr() as u64, stack, 0]).map(|r| r[0] as u32 as u64).ok_or("start command not bound")?;
+        let t = native(START_NEW_SCRIPT_WITH_NAME_HASH, &[h, args.as_ptr() as u64, stack, 0]).map(|r| r[0] as u32 as u64).ok_or_else(|| tr("start command not bound"))?;
         if t != 0 {
             started().push((i, t));
         }
@@ -450,18 +470,18 @@ pub fn start(g: Option<&Game>, i: usize, stack: u64) -> String {
     match r {
         Some(Ok(0)) => {
             record(i, false);
-            format!("{kind} {name}: not started (program not loaded; go near one first)")
+            format!("{kind} {name}: {}", tr("not started (program not loaded; go near one first)"))
         }
         Some(Ok(t)) => {
             record(i, true);
             log!("robbery: started {name} ({h:#x}) thread {t}");
-            format!("{kind} {name} started (thread {t})")
+            format!("{kind} {name} {}", tr("started (thread {n})").replacen("{n}", &t.to_string(), 1))
         }
         Some(Err(e)) => {
             record(i, false);
             format!("{kind} {name}: {e}")
         }
-        None => "script thread busy".into(),
+        None => tr("script thread busy").into(),
     }
 }
 
@@ -489,8 +509,8 @@ pub fn stop_all() -> String {
         ids.len()
     });
     match r {
-        Some(n) => format!("stopped {n} started robberies"),
-        None => format!("robberies not stopped, script thread busy ({} kept)", started().len()),
+        Some(n) => tr("stopped {n} started robberies").replacen("{n}", &n.to_string(), 1),
+        None => tr("robberies not stopped, script thread busy ({n} kept)").replacen("{n}", &started().len().to_string(), 1),
     }
 }
 
@@ -500,7 +520,7 @@ pub fn pending() -> usize {
 }
 
 pub fn keep_label() -> String {
-    format!("Keep robberies running: {}", KEEP_N.load(Ordering::Relaxed))
+    format!("{}: {}", tr("Keep robberies running"), KEEP_N.load(Ordering::Relaxed))
 }
 
 pub fn set_keep(n: usize) -> String {
@@ -510,17 +530,17 @@ pub fn set_keep(n: usize) -> String {
 
 pub fn label(t: usize) -> String {
     match t {
-        CHECK => "Check robbery programs".into(),
+        CHECK => tr("Check robbery programs").into(),
         KEEP => keep_label(),
-        STOP => "Stop robberies I started".into(),
-        SCHED => format!("{}: {}", tr("Robbery schedule"), MODES[MODE.load(Ordering::Relaxed) % MODES.len()]),
-        EVERY => format!("{}: {} min", tr("Schedule every"), EVERY_MIN.load(Ordering::Relaxed)),
+        STOP => tr("Stop robberies I started").into(),
+        SCHED => format!("{}: {}", tr("Robbery schedule"), mode_name(MODE.load(Ordering::Relaxed) % MODES_N)),
+        EVERY => format!("{}: {}", tr("Schedule every"), tr("{n} min").replacen("{n}", &EVERY_MIN.load(Ordering::Relaxed).to_string(), 1)),
         HOUR => format!("{}: {:02}:00", tr("Schedule at game hour"), HOUR_AT.load(Ordering::Relaxed)),
         PICK => format!("{}: {}", tr("Scheduled robbery"), pick_name(PICK_I.load(Ordering::Relaxed))),
-        COOL => format!("{}: {} min", tr("Robbery cooldown"), COOL_MIN.load(Ordering::Relaxed)),
+        COOL => format!("{}: {}", tr("Robbery cooldown"), tr("{n} min").replacen("{n}", &COOL_MIN.load(Ordering::Relaxed).to_string(), 1)),
         RESET_CD => tr("Reset robbery cooldowns").into(),
         STATUS => tr("Refresh robbery status").into(),
-        t @ FIRST..END => format!("Start {}: {} ({})", TARGETS[t - FIRST].0, TARGETS[t - FIRST].1, state(t - FIRST)),
+        t @ FIRST..END => format!("{} {}: {} ({})", tr("Start"), kind_name(TARGETS[t - FIRST].0), TARGETS[t - FIRST].1, state(t - FIRST)),
         _ => String::new(),
     }
 }
@@ -550,13 +570,13 @@ pub fn activate(g: &Game, t: usize) -> String {
         RESET_CD => reset_cooldown(None),
         STATUS => refresh(),
         t @ FIRST..END => {
-            let Some(c) = crate::events::claim(hash(t - FIRST)) else { return format!("{} is already starting", TARGETS[t - FIRST].1) };
+            let Some(c) = crate::events::claim(hash(t - FIRST)) else { return tr("{name} is already starting").replacen("{name}", TARGETS[t - FIRST].1, 1) };
             let g = *g;
             crate::background(move || {
                 let _c = c;
                 log!("robbery: {}", start(Some(&g), t - FIRST, DEFAULT_STACK));
             });
-            format!("starting {}...", TARGETS[t - FIRST].1)
+            tr("starting {name}...").replacen("{name}", TARGETS[t - FIRST].1, 1)
         }
         _ => String::new(),
     }
@@ -615,7 +635,7 @@ fn keep_tick() {
         if started().iter().any(|s| s.0 == i) {
             continue;
         }
-        if start(None, i, DEFAULT_STACK).contains("started (") {
+        if crate::lang::english(|| start(None, i, DEFAULT_STACK)).contains("started (") {
             have += 1;
         }
     }
