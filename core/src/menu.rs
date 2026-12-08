@@ -100,6 +100,15 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
 }
 
 unsafe fn keyboard_inner(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // Altify M.A.P first: its key opens it, and while open it takes every key
+    if code == HC_ACTION as i32 && crate::game_focused() {
+        let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
+        let down = wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize;
+        if crate::altmap::on_key(k.vkCode as u16, down, k.flags & LLKHF_ALTDOWN != 0) {
+            wake(false);
+            return 1;
+        }
+    }
     // the chat box (chat.rs) first: while it is open it takes every key down
     if code == HC_ACTION as i32 && !OPEN.load(Ordering::Relaxed) && crate::game_focused() {
         let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
@@ -262,7 +271,7 @@ const SECTIONS: [(&str, &str, &[usize]); 50] = [
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards (formation, weapons), nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, crate::guardx::IDS[0], crate::guardx::IDS[1], crate::guardx::IDS[2], crate::guardx::IDS[3], crate::guardx::IDS[4], crate::guardx::IDS[5], 48, 61, 54]),
     ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, crate::worldx::TIME_LOCK, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT, crate::trainerx::TIME_SCALE, crate::trainerx::SNOW, crate::trainerx::LIGHTNING, crate::trainerfx::TIMECYCLE, crate::trainerfx::POSTFX, crate::trainerfx::WAVE]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
-    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, crate::teleports::TYPE, crate::trainerx::INTO_NEAREST]),
+    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, crate::teleports::TYPE, crate::trainerx::INTO_NEAREST, crate::tpx::SKY, crate::tpx::SKY_CAR, crate::tpx::WAYPOINT_CAR, crate::tpx::NEAREST, crate::tpx::MAP, crate::tpx::MAP_KEY]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip checkpoint, pass mission, auto-skip on fail, skip cutscenes, reveal map, max skills, block saves", &[62, crate::storyx::PASS, TOGGLE + 28, TOGGLE + 27, crate::storyx::MAP, crate::storyx::SKILLS, crate::storyx::BLOCK_SAVES, SUB + 42]),
     ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + crate::toggles::HIDE_PROMPTS, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE]),
@@ -2727,6 +2736,10 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
 unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
     unsafe {
         let open = MENU.lock().unwrap().open;
+        if !open && let Some((w, hh, pixels)) = crate::altmap::render(client_w, client_h) {
+            let dst = POINT { x: origin.x + (client_w - w) / 2, y: origin.y + (client_h - hh) / 2 };
+            return upload(h, dst, w, hh, pixels);
+        }
         let banner = if open { None } else { closed_banner() };
         let gauge = (!open && banner.is_none()).then(crate::toggles::gauge).flatten();
         let hud_only = !open && banner.is_none() && gauge.is_none();
@@ -2745,6 +2758,13 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let c = CORNER.load(Ordering::Relaxed) % 4;
         let c = if chat { 2 } else if gauge.is_some() { 3 } else if hud_only { 0 } else { c };
         let dst = POINT { x: if c & 1 == 1 { origin.x + client_w - w - m } else { origin.x + m }, y: if c & 2 == 2 { origin.y + client_h - hh - m } else { origin.y + m } };
+        upload(h, dst, w, hh, pixels);
+    }
+}
+
+/// Gives the layered window a new picture or place (nothing when both are what it has).
+unsafe fn upload(h: HWND, dst: POINT, w: i32, hh: i32, pixels: Arc<Vec<u32>>) {
+    unsafe {
         let size = SIZE { cx: w, cy: hh };
         // A layered window keeps the picture it was given: upload a new one or a new place only.
         let mut uploaded = UPLOADED.lock().unwrap();
@@ -2906,12 +2926,16 @@ static FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 
 /// Whether the overlay window has anything to show: the menu, a prompt or the speedometer.
 fn showing(open: bool) -> bool {
-    open || crate::chat::visible() || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()
+    open || crate::altmap::is_open() || crate::chat::visible() || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()
 }
 
 /// Wakes the overlay window the moment there is something to show: at [`IDLE_TICK`] it would
 /// notice an opened menu or a new prompt up to that late, which is too slow for a key press.
 /// Posted once per stretch of having something to show, not on every tick.
+pub(crate) fn poke() {
+    wake(false);
+}
+
 fn wake(open: bool) {
     static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !showing(open) {

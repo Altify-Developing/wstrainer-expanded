@@ -1,0 +1,190 @@
+// worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
+
+//! More teleports (Teleport section, chat, devcmd):
+//! - `tpv x y z`: go there in the car you are in; passengers stay in their seats.
+//! - `sky`: 300 m straight up on foot, with a parachute if the game has one to give, and opens it.
+//! - `skyv`: the car (or plane, helicopter) you are in 300 m up, moving forward.
+//! - `tpwpv`: to the map waypoint, only in a vehicle (the car and passengers come along).
+//! - `tpnear <category>`: the nearest place of a category of locations.json (Altify M.A.P's data).
+//! Menu rows also open Altify M.A.P (altmap.rs) and choose its key.
+
+use crate::lang::tr;
+use crate::locate::Game;
+use crate::log;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const TASK_PARACHUTE: u64 = 0x6811_7E54_2D0E_3AC3;
+const SET_VEHICLE_FORWARD_SPEED: u64 = 0x60ED_0918_0606_D50B;
+/// How far `sky` and `skyv` lift you.
+pub const SKY_UP: f32 = 300.0;
+
+pub const BASE: usize = 4391;
+pub const SKY: usize = BASE;
+pub const SKY_CAR: usize = BASE + 1;
+pub const WAYPOINT_CAR: usize = BASE + 2;
+pub const NEAREST: usize = BASE + 3;
+pub const MAP: usize = BASE + 4;
+pub const MAP_KEY: usize = BASE + 5;
+pub const END: usize = BASE + 6;
+pub const IDS: [usize; 6] = [SKY, SKY_CAR, WAYPOINT_CAR, NEAREST, MAP, MAP_KEY];
+
+/// Teleport > Nearest of: the category picked with Left / Right (index into altmap::categories()).
+static NEAR_CAT: AtomicUsize = AtomicUsize::new(0);
+
+fn cats() -> Vec<String> {
+    crate::altmap::categories()
+}
+
+fn near_cat() -> Option<String> {
+    let c = cats();
+    (!c.is_empty()).then(|| c[NEAR_CAT.load(Ordering::Relaxed) % c.len()].clone())
+}
+
+pub fn label(i: usize) -> String {
+    match i {
+        SKY => tr("Sky: 300 m up with a parachute").into(),
+        SKY_CAR => tr("Sky in vehicle: 300 m up").into(),
+        WAYPOINT_CAR => tr("Waypoint in vehicle").into(),
+        NEAREST => format!("{}: {}", tr("Nearest of"), near_cat().unwrap_or_else(|| "-".into())),
+        MAP => "Altify M.A.P".into(),
+        MAP_KEY => format!("{}: {}", tr("Altify M.A.P key"), crate::altmap::key_label()),
+        _ => String::new(),
+    }
+}
+
+pub fn help(i: usize) -> &'static str {
+    match i {
+        SKY => tr("Lifts you 300 m straight up, gives a parachute if the game has one and opens it (chat /sky)"),
+        SKY_CAR => tr("Lifts the vehicle you are in 300 m up, moving forward: for planes and skydives (chat /skyv)"),
+        WAYPOINT_CAR => tr("Goes to the map waypoint with your vehicle and its passengers (chat /tpv)"),
+        NEAREST => tr("Left: next category of the map data; Enter / Right: go to the nearest one (chat /tpnear <category>)"),
+        MAP => tr("Opens the map overlay: layers, search, pins, teleports (chat /map)"),
+        MAP_KEY => tr("Enter / Right: the next free F key for the map; Left: off"),
+        _ => "",
+    }
+}
+
+pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
+    match i {
+        NEAREST => {
+            let n = cats().len().max(1);
+            Some((Some(NEAR_CAT.load(Ordering::Relaxed) % n), n))
+        }
+        MAP_KEY => Some((None, 1)),
+        _ => None,
+    }
+}
+
+pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
+    match (i, fwd) {
+        (SKY, _) => sky(g, false),
+        (SKY_CAR, _) => sky(g, true),
+        (WAYPOINT_CAR, _) => waypoint_car(g),
+        (NEAREST, true) => match near_cat() {
+            Some(c) => nearest(g, &c),
+            None => tr("no map data: locations.json beside the log").into(),
+        },
+        (NEAREST, false) => {
+            let n = cats().len().max(1);
+            NEAR_CAT.store((NEAR_CAT.load(Ordering::Relaxed) + n - 1) % n, Ordering::Relaxed);
+            label(i)
+        }
+        (MAP, _) => crate::altmap::toggle(),
+        (MAP_KEY, fwd) => {
+            crate::altmap::cycle_key(fwd);
+            label(i)
+        }
+        _ => String::new(),
+    }
+}
+
+/// `tpv x y z`: to a point in the vehicle you are in (passengers stay seated).
+pub fn tpv(g: &Game, p: [f32; 3], what: &str) -> String {
+    if crate::vehx::my_vehicle(g).is_none() {
+        return tr("not in a vehicle").into();
+    }
+    crate::teleports::to_point(g, p, what)
+}
+
+/// `sky` / `skyv`: 300 m up from where you are.
+pub fn sky(g: &Game, car: bool) -> String {
+    let Ok(ped) = crate::game::player_ped(g) else { return "no player".into() };
+    let veh = crate::vehx::my_vehicle(g);
+    if car && veh.is_none() {
+        return tr("not in a vehicle").into();
+    }
+    let e = if car { veh.unwrap_or(ped) } else { ped };
+    let Some(p) = crate::game::world_position(e) else { return "no player".into() };
+    let to = [p[0], p[1], p[2] + SKY_UP];
+    if !crate::spawn::teleport(g, e, to) {
+        return tr("teleport failed").into();
+    }
+    if car {
+        crate::scriptthread::entity_cmd(g.base, e, SET_VEHICLE_FORWARD_SPEED, &[u64::from(45.0f32.to_bits()), 0]);
+        log!("tpx: skyv to {:.0}, {:.0}, {:.0}", to[0], to[1], to[2]);
+        return tr("300 m up in your vehicle").into();
+    }
+    let chute = give_parachute(g);
+    crate::scriptthread::call(|| {
+        if let Some(p) = crate::scriptthread::native(crate::scriptthread::PLAYER_PED_ID, &[]) {
+            crate::scriptthread::native(TASK_PARACHUTE, &[p[0], p[1], 1, 0]);
+        }
+    });
+    log!("tpx: sky to {:.0}, {:.0}, {:.0} (parachute given {chute})", to[0], to[1], to[2]);
+    if chute { tr("300 m up, parachute given").into() } else { tr("300 m up").into() }
+}
+
+/// The parachute gadget, if the game knows it (best effort: false if not given).
+fn give_parachute(g: &Game) -> bool {
+    let w = crate::garage::joaat("gadget_parachute");
+    crate::people::give_one(g, w, 0, 2 << 32).is_some_and(|r| r != 0)
+}
+
+/// To the map waypoint in the vehicle you are in.
+pub fn waypoint_car(g: &Game) -> String {
+    let Ok(ped) = crate::game::player_ped(g) else { return "no player".into() };
+    if crate::vehx::my_vehicle(g).is_none() {
+        return tr("not in a vehicle").into();
+    }
+    crate::menu::teleport_waypoint(g, ped)
+}
+
+/// The nearest location of a category (name match: exact, then prefix).
+pub fn nearest(g: &Game, cat: &str) -> String {
+    let Some(me) = crate::game::player_ped(g).ok().and_then(crate::game::world_position) else { return "no player".into() };
+    let Some(cat) = crate::altmap::match_category(cat) else {
+        return format!("{}: {}", tr("categories"), cats().join(", "));
+    };
+    match crate::altmap::nearest(&cat, [me[0], me[1]]) {
+        Some((name, p)) => crate::teleports::to_point(g, p, &name),
+        None => format!("{} {cat}", tr("nothing in")),
+    }
+}
+
+/// devcmd and chat words: tpv x y z | sky | skyv | tpwpv | tpnear <category> | map.
+pub fn run_line(g: &Game, w: &[&str]) -> String {
+    match w {
+        ["tpv"] | ["tpwpv"] => waypoint_car(g),
+        ["tpv", rest @ ..] => match crate::teleports::parse_coords(&rest.join(" ")) {
+            Some(p) => tpv(g, p, &format!("{:.1}, {:.1}, {:.1}", p[0], p[1], p[2])),
+            None => tr("type three numbers: tpv x y z").into(),
+        },
+        ["sky", ..] => sky(g, false),
+        ["skyv", ..] => sky(g, true),
+        ["tpnear"] => format!("{}: {}", tr("categories"), cats().join(", ")),
+        ["tpnear", c, ..] => nearest(g, c),
+        ["map", ..] => crate::altmap::toggle(),
+        _ => "unknown".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rows_have_labels_and_help() {
+        for i in super::IDS {
+            assert!(!super::label(i).is_empty() && !super::help(i).is_empty(), "{i}");
+        }
+        assert_eq!(super::END - super::BASE, super::IDS.len());
+    }
+}

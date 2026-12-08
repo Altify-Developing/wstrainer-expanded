@@ -49,14 +49,14 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 73] = [
+const COMMANDS: [&str; 78] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
-    "size", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey",
+    "size", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
     // dev verbs (bodyscale::run_line, director, moves, ...)
     "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate",
 ];
 
-const HELP: [&str; 8] = [
+const HELP: [&str; 9] = [
     "/passmission, /skipobj, /unlock map|skills, /maxskills, /nosave (game saves blocked during story actions)",
     "/e <emote> (/e list [filter], /e stop), /dance, /pose, /scene, /walk <style>, /mood <x>",
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /dv, /fix, /clean, /flip",
@@ -64,6 +64,7 @@ const HELP: [&str; 8] = [
     "/size <part> <k>, /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
     "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
     "/flip auto, /loadout save|load <n>, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /gears [list|set <i> <r>|preset close|long|stock], /plate [text]",
+    "/sky, /skyv (300 m up; in vehicle), /tpv [x y z] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /map (Altify M.A.P)",
     "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
 ];
 
@@ -227,6 +228,11 @@ pub fn say(text: &str) {
 }
 
 /// The overlay should draw the box: open, or output newer than SHOW.
+/// The box is open for typing.
+pub fn typing() -> bool {
+    chat().open
+}
+
 pub fn visible() -> bool {
     let c = chat();
     c.open || c.log.back().is_some_and(|l| l.1.elapsed() < SHOW)
@@ -528,6 +534,7 @@ fn run(g: &Game, line: &str) -> String {
         ("pose", _) => pick_and_run(g, &crate::moves::pose_cmd(g, &["list"]), &args, "pose", crate::moves::pose_cmd),
         ("scene", _) => pick_and_run(g, &crate::scene::run_by_name(g, &["list"]), &args, "scene", crate::scene::run_by_name),
         ("tp" | "teleport", _) => teleport(g, &args),
+        ("sky" | "skyv" | "tpv" | "tpnear" | "map", _) => crate::tpx::run_line(g, &std::iter::once(cmd.as_str()).chain(args.iter().copied()).collect::<Vec<_>>()),
         ("car" | "spawn" | "veh", _) => spawn_car(g, rest, false),
         ("givecar", _) => spawn_car(g, rest, true),
         ("dv" | "delveh", _) => delete_vehicle(g),

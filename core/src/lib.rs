@@ -15,6 +15,7 @@ pub(crate) fn guard<R: Default>(what: &'static str, f: impl FnOnce() -> R) -> R 
 }
 
 mod actions;
+mod altmap;
 mod body;
 mod bodyscale;
 mod build;
@@ -88,6 +89,7 @@ mod phone;
 mod posetune;
 mod trainerx;
 mod trainerfx;
+mod tpx;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -283,6 +285,7 @@ fn run() {
         }
     }
     settings::load(&g);
+    guard("altmap load", altmap::load);
     props::load();
     // spawned.txt: drop records earlier sessions left and those already deleted
     guard("spawned.txt trim", || spawn::trim_at_load(&g));
@@ -293,6 +296,7 @@ fn run() {
     while nap(Duration::from_millis(50)) {
         guard("worker tick", || {
             menu::tick(&g);
+            altmap::tick(&g);
             chat::tick(&g);
             esp::tick(&g);
             garage::tick(&g);
