@@ -147,12 +147,16 @@ pub fn run_task(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: impl FnOn
         Some((Err(e), _)) => { log!("scriptspawn: {e}"); return None }
         None => { log!("scriptspawn: no script thread with task type {ty:x} ran the call"); return None }
     };
+    // Set on the script thread just before the holder is released, so the timeout release below
+    // never runs twice even if a poll job ran after its call_in gave up waiting.
+    let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     for _ in 0..300 {
+        let rel = released.clone();
         let done = st::call_in(thread, want, Duration::from_secs(5), move || {
             let at = resolve(holder[0] as u32);
             let q = crate::mem::read_bytes(at, 0x40)?;
             LAST.store(u64::from(q[0x12]) | (at << 8), std::sync::atomic::Ordering::Relaxed);
-            if q[0x12] != 5 {
+            if q[0x12] != 5 || rel.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 return None;
             }
             let mut h = holder;
@@ -175,6 +179,23 @@ pub fn run_task(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: impl FnOn
     }
     let l = LAST.load(std::sync::atomic::Ordering::Relaxed);
     log!("scriptspawn: {id:x} not done in time (task {:#x} status {})", l >> 8, l & 0xff);
+    // Drop our hold on the unfinished task with the same UNPIN the success path uses, on the
+    // same script thread that pinned it (UNPIN only releases our holder; it does not cancel the
+    // task, which the game may still finish). If that thread no longer runs jobs (or unload
+    // closed the queue) the hold is left, as before.
+    let rel = released.clone();
+    let freed = st::call_in(thread, want, Duration::from_secs(1), move || {
+        if rel.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        let mut h = holder;
+        let unpin: unsafe extern "system" fn(*mut u64) = unsafe { std::mem::transmute(base + UNPIN) };
+        unsafe { unpin(h.as_mut_ptr()) };
+        true
+    });
+    if freed.is_none() {
+        log!("scriptspawn: {id:x} task hold not released (script thread {thread} ran no job)");
+    }
     None
 }
 
