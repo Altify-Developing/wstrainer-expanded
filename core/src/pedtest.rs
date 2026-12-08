@@ -478,7 +478,7 @@ fn step(r: &mut Run) -> bool {
         }
         Stage::Pose => {
             let Some(c) = r.cur.as_mut() else { return next_model(r) };
-            crate::actions::stop_on(&g, c.ent);
+            crate::actions::stop_on(&g, c.ent, true);
             match crate::moves::pose_start(&g, c.ent, POSE, 1.0) {
                 Ok(()) if crate::moves::pose_of(c.ent).is_some() => {
                     c.posed = true;
@@ -515,7 +515,7 @@ fn step(r: &mut Run) -> bool {
                 crate::scene::stop();
                 c.scene = false;
             }
-            crate::actions::stop_on(&g, c.ent);
+            crate::actions::stop_on(&g, c.ent, true);
             let out = crate::bodyscale::skin_on(&g, c.ent, &["wet", "1"]);
             if out.contains("ok=true") {
                 c.row.set("skin", "pass wet");

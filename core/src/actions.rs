@@ -474,6 +474,12 @@ mod tests {
     }
 
     #[test]
+    fn director_actions_keep_the_stop_list() {
+        assert!(replaces_last(Owner::Last));
+        assert!(!replaces_last(Owner::Ped(7)));
+    }
+
+    #[test]
     fn gone_director_peds_release_their_dicts() {
         let mut h = Vec::new();
         hold_in(&mut h, Owner::Last, &[1]);
@@ -618,6 +624,10 @@ fn drop_gone(held: &mut Vec<(u32, Owner)>, alive: impl Fn(u64) -> bool) -> Vec<u
     old.dedup();
     old.retain(|d| !held.iter().any(|h| h.0 == *d));
     old
+}
+
+fn replaces_last(owner: Owner) -> bool {
+    owner == Owner::Last
 }
 
 fn ped_alive(p: u64) -> bool {
@@ -818,12 +828,18 @@ pub fn forget_ped(ped: u64) {
     hold(Owner::Ped(ped), &[]);
 }
 
-/// Director: clears the tasks of one ped.
-pub fn stop_on(g: &Game, ped: u64) -> String {
+/// Director: clears the tasks of one ped; `unfreeze` also lets go of a ped a ground clip froze
+/// (false when the director froze it on purpose).
+pub fn stop_on(g: &Game, ped: u64, unfreeze: bool) -> String {
     let base = g.base;
     let r = st::call(move || {
         let p = st::handle_of(base, ped);
-        native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]).is_some()
+        let ok = native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]).is_some();
+        // a ground clip (lie_up, lie_down, sit_ground_clip) froze the ped on the floor
+        if unfreeze {
+            native(FREEZE_ENTITY_POSITION, &[p[0], p[1], 0]);
+        }
+        ok
     });
     hold(Owner::Ped(ped), &[]);
     if r == Some(true) { "stopped".into() } else { "the script thread did not answer".into() }
@@ -909,7 +925,11 @@ fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool, owner: Owner) -> S
     match done {
         Some(peds) => {
             let n = peds.len();
-            *LAST.lock().unwrap() = peds;
+            // Only your own actions become what Stop actions undoes: a director action on one ped
+            // must not replace that list (its people would stay frozen / blocking events).
+            if replaces_last(owner) {
+                *LAST.lock().unwrap() = peds;
+            }
             if all { format!("{name}: {n} people") } else { name.to_string() }
         }
         None => "the script thread did not answer".into(),

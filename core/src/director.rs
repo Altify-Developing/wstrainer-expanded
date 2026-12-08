@@ -1437,7 +1437,7 @@ fn stop(g: &Game) -> String {
         crate::moves::pose_stop(g, it.ent);
     }
     update(it.ent, |i| i.task.clear());
-    crate::actions::stop_on(g, it.ent)
+    crate::actions::stop_on(g, it.ent, !it.frozen)
 }
 
 fn run_task(g: &Game, task: &str) -> String {
