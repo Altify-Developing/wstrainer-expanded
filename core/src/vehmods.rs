@@ -1,7 +1,7 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
-//! Per-vehicle looks and tuning memory (HANDLING.md section 17). Static map only: nothing here was
-//! checked in a live round yet.
+//! Per-vehicle looks and tuning memory (HANDLING.md sections 17 and 18). Static map only: nothing
+//! here was checked in a live round yet.
 //!
 //!   vehicle mods dump            log every field below, the paint layers, neon and catalog items
 //!   vehicle mods fields          list the fields, their confidence and whether they are writable
@@ -110,12 +110,14 @@ pub const FIELDS: &[Field] = &[
     Field { name: "mod_kit", base: Base::Look, off: 0x518, ty: Ty::I8, conf: Conf::Medium, range: (-1.0, 3.0), writable: true, evidence: "SET_VEHICLE_MOD_KIT body 0x144A9CCF0 -> 0x143D45FF0 stores the kit byte; -1 path 0x143D46040 stores 0xFF" },
     Field { name: "mod_kit_value", base: Base::Look, off: 0x51c, ty: Ty::F32, conf: Conf::Medium, range: (-1.0, 1.0e6), writable: false, evidence: "0x143D45FF0: u32 [[look+0x298]+0x28+kit*4] - 1.0; -1.0 with no kit (derived, never written)" },
     Field { name: "look_items", base: Base::Look, off: 0x304, ty: Ty::U32, conf: Conf::High, range: (0.0, 512.0), writable: false, evidence: "count of installed catalog items (+0x308 array); spawn.rs install/paint paths use it live" },
-    Field { name: "power_mult", base: Base::Control, off: 0xb8, ty: Ty::F32, conf: Conf::Medium, range: (0.0, 10.0), writable: true, evidence: "CHEAT_POWER_INCREASE body 0x144A9E620: settings at comp+0x78, 0x1410488A0 copies 32 bytes to +0x78+0x40, float 0 = the value; sets +0xD9 = 1" },
+    Field { name: "power_mult", base: Base::Control, off: 0xb8, ty: Ty::F32, conf: Conf::Medium, range: (0.0, 10.0), writable: true, evidence: "CHEAT_POWER_INCREASE body 0x144A9E620: settings at comp+0x78, 0x1410488A0 copies 32 bytes to +0x78+0x40, float 0 = the value; sets +0xD9 = 1. Other writers of float 0: 0x1449CA2F0 (1 + 4 x clamp, so 1..5) and 0x144997D40 (0.3): a multiplier with 1 = stock" },
+    Field { name: "ctrl_f1", base: Base::Control, off: 0xbc, ty: Ty::F32, conf: Conf::Low, range: (0.0, 5.0), writable: false, evidence: "float 1 of the same 7-float block (0x14515DA80 adds 7 floats + a flag byte); 0x144996A10 writes 0.2 x a speed-change term clamped 0..5, with float 3; not a torque multiplier" },
+    Field { name: "ctrl_f3", base: Base::Control, off: 0xc4, ty: Ty::F32, conf: Conf::Low, range: (0.0, 5.0), writable: false, evidence: "float 3 of the block; 0x144996A10 writes the speed-change term clamped 0..5; 0x144997760 writes 1.0" },
     Field { name: "top_speed_factor", base: Base::Drive, off: 0x8c, ty: Ty::F32, conf: Conf::Medium, range: (0.0, 5.0), writable: true, evidence: "GET_VEHICLE_ESTIMATED_MAX_SPEED 0x144AABD90: [comp+0x8C] x Drivetrain+0x9C (HANDLING.md 11.1)" },
     Field { name: "interior_r", base: Base::Effect, off: 0x154, ty: Ty::F32, conf: Conf::High, range: (0.0, 1.0), writable: true, evidence: "_SET_INTERIOR_COLOUR body 0x144AA19C0: effect+0x154 = r/255, then 0x1450B6BD0 (dirty)" },
     Field { name: "interior_g", base: Base::Effect, off: 0x158, ty: Ty::F32, conf: Conf::High, range: (0.0, 1.0), writable: true, evidence: "same, g/255" },
     Field { name: "interior_b", base: Base::Effect, off: 0x15c, ty: Ty::F32, conf: Conf::High, range: (0.0, 1.0), writable: true, evidence: "same, b/255" },
-    Field { name: "flags_1900", base: Base::Flags, off: 0x10, ty: Ty::Bits(0x1900), conf: Conf::Low, range: (0.0, 0.0), writable: false, evidence: "the table's SET_VEHICLE_LIVERY body 0x144AA5710 sets bits 0x100/0x800/0x1000 from arg bits 0..2; not a livery index" },
+    Field { name: "flags_1900", base: Base::Flags, off: 0x10, ty: Ty::Bits(0x1900), conf: Conf::Low, range: (0.0, 0.0), writable: false, evidence: "the table's SET_VEHICLE_LIVERY body 0x144AA5710 sets bits 0x100/0x800/0x1000 from arg bits 0..2; _SET_VEHICLE_ALLOW_DUMMY_CONVERSION sets bit 0x100 of the same word, so these are physics/dummy flags, not a livery (the livery is a catalog item: see `livery_index`)" },
 ];
 
 /// Fields confirmed in a live round. Writes to anything else are refused.
@@ -130,8 +132,22 @@ pub fn field(name: &str) -> Option<&'static Field> {
 }
 
 /// Paint layer value slots in priority order (0x141620860 maps them to 0, 1, 2; 0x14377B870 picks the
-/// first one present as the car's main colour).
-pub const PAINT_SLOTS: &[(u32, &str, Conf)] = &[(0x7ed7_6b9f, "primary", Conf::Medium), (0x4c44_0679, "secondary", Conf::Low), (0xa161_30b6, "third (pearl or wheel?)", Conf::Low)];
+/// first one present as the car's main colour). The paint build 0x141620590 fills its three colour
+/// records from items in the catalog slots `paint1_colour` / `paint2_colour` / `paint3_colour`
+/// (`COLOUR_SLOTS`, in that order), so layer k is the game's "paint(k+1)". GTA VI has three paint
+/// colours, and each painted part picks one of them (`PART_LAYER_SLOTS`); there is no fixed
+/// secondary / pearl / wheel colour as in the previous game.
+pub const PAINT_SLOTS: &[(u32, &str, Conf)] = &[(0x7ed7_6b9f, "primary", Conf::Medium), (0x4c44_0679, "paint2", Conf::Medium), (0xa161_30b6, "paint3", Conf::Medium)];
+/// Catalog slots of the colour items per layer (joaat "paint1_colour", "paint2_colour",
+/// "paint3_colour"; 0x141620590 stores them at accumulator +0x00 / +0x0C / +0x18).
+pub const COLOUR_SLOTS: [u32; 3] = [0xfdb5_08cb, 0x9685_3611, 0x5a3d_8325];
+/// Catalog slots whose item carries a "layer" value record (type 0x5FB63802, +0x10 = a paint layer
+/// slot): the part of the car that slot paints uses that layer. 0x141620590 stores the layer index at
+/// accumulator +0x28 .. +0x3C (body is +0x24, always layer 0); 0x141620B30 counts them per layer.
+/// Only `d418625e` has a name ("chassis"); the wheel colour, if any, is one of the unnamed five.
+pub const PART_LAYER_SLOTS: &[(u32, &str)] = &[(0xad04_b881, "part ad04b881"), (0x8de6_4860, "part 8de64860"), (0x138d_ff3f, "part 138dff3f"), (0x6de8_311a, "part 6de8311a"), (0xe68e_11f7, "part e68e11f7"), (0xd418_625e, "chassis")];
+/// Catalog slot of liveries (names-text.tsv "livery"; same as `spawn::LIVERY_SLOT`).
+pub const LIVERY_SLOT: u32 = 0x805d_8f10;
 /// Colour record strides: paint (0x38) and finish (0x20) tables, as spawn.rs respray tells them apart.
 pub const PAINT_STRIDE: u64 = 0x38;
 pub const FINISH_STRIDE: u64 = 0x20;
@@ -272,12 +288,39 @@ pub fn colour_rgba(m: &impl Mem, base: u64, hash: u32) -> Option<[u8; 4]> {
 }
 
 /// (item hash, slot hash) of each installed item; `slot_of` maps an item to its catalog slot.
-pub fn items(m: &impl Mem, look: u64, slot_of: impl Fn(u32) -> Option<u32>) -> Vec<(u32, u32)> {
+pub fn items(m: &impl Mem, look: u64, slot_of: &impl Fn(u32) -> Option<u32>) -> Vec<(u32, u32)> {
     look_defs(m, look).into_iter().filter_map(|d| m.u32(d + 0x20)).map(|it| (it, slot_of(it).unwrap_or(0))).collect()
 }
 
-/// Every dump line for one vehicle.
-pub fn dump(m: &impl Mem, base: u64, vehicle: u64, slot_of: impl Fn(u32) -> Option<u32>) -> Vec<String> {
+/// Which paint layer each painted part uses: for every installed item in a `PART_LAYER_SLOTS` slot,
+/// the first value record whose +0x10 is a paint layer slot. (slot, item, layer index or None).
+pub fn part_layers(m: &impl Mem, look: u64, slot_of: impl Fn(u32) -> Option<u32>) -> Vec<(u32, u32, Option<usize>)> {
+    let mut out = Vec::new();
+    for d in look_defs(m, look) {
+        let Some(item) = m.u32(d + 0x20) else { continue };
+        let Some(slot) = slot_of(item).filter(|s| PART_LAYER_SLOTS.iter().any(|p| p.0 == *s)) else { continue };
+        let layer = values(m, d).into_iter().find_map(|v| m.u32(v + 0x10).and_then(|h| PAINT_SLOTS.iter().position(|p| p.0 == h)));
+        out.push((slot, item, layer));
+    }
+    out
+}
+
+/// The livery as the previous game's index: the installed item in the livery slot and its 1-based
+/// position in the model's livery list (`spawn::liveries` order). None when no livery item is fitted.
+pub fn livery_index(items: &[(u32, u32)], model_liveries: &[u32]) -> Option<(u32, Option<usize>)> {
+    let it = items.iter().find(|x| x.1 == LIVERY_SLOT)?.0;
+    Some((it, model_liveries.iter().position(|&l| l == it).map(|i| i + 1)))
+}
+
+fn layer_name(layer: Option<usize>) -> &'static str {
+    match layer.and_then(|l| PAINT_SLOTS.get(l)) {
+        Some(p) => p.1,
+        None => "no layer record",
+    }
+}
+
+/// Every dump line for one vehicle. `model_liveries` is the model's livery item list (may be empty).
+pub fn dump(m: &impl Mem, base: u64, vehicle: u64, slot_of: impl Fn(u32) -> Option<u32>, model_liveries: &[u32]) -> Vec<String> {
     let mut out = read_fields(m, base, vehicle);
     let Some(look) = base_of(m, base, vehicle, Base::Look) else {
         out.push("look component not found: no paint, neon or items".into());
@@ -294,12 +337,35 @@ pub fn dump(m: &impl Mem, base: u64, vehicle: u64, slot_of: impl Fn(u32) -> Opti
             out.push(format!("{} {name} ({slot:08x}) = {:08x} {rgb} item {:08x} [{}]", p.kind, p.colour, p.item, conf.name()));
         }
     }
-    out.push("paint wheel = not mapped (no separate wheel layer found) [low]".into());
-    let its = items(m, look, slot_of);
-    let neon: Vec<String> = its.iter().filter(|x| x.1 == NEON_SLOT).map(|x| format!("{:08x}", x.0)).collect();
-    out.push(format!("neon = {} [medium]{}", if neon.is_empty() { "off" } else { "on" }, if neon.is_empty() { String::new() } else { format!(" items {}", neon.join(",")) }));
-    out.push("neon colour = not mapped (the neon item itself; no colour field found) [low]".into());
-    out.push("livery = not mapped (no index stored; see flags_1900) [low]".into());
+    let its = items(m, look, &slot_of);
+    for (k, cs) in COLOUR_SLOTS.iter().enumerate() {
+        let here: Vec<String> = its.iter().filter(|x| x.1 == *cs).map(|x| format!("{:08x}", x.0)).collect();
+        out.push(format!("colour item {} ({cs:08x}) = {} [medium]", PAINT_SLOTS[k].1, if here.is_empty() { "none".to_string() } else { here.join(",") }));
+    }
+    let pl = part_layers(m, look, &slot_of);
+    for (slot, name) in PART_LAYER_SLOTS {
+        let here: Vec<String> = pl.iter().filter(|x| x.0 == *slot).map(|x| format!("{} item {:08x}", layer_name(x.2), x.1)).collect();
+        out.push(format!("part layer {name} ({slot:08x}) = {} [low]", if here.is_empty() { "default".to_string() } else { here.join(", ") }));
+    }
+    out.push("paint wheel = not mapped (one of the part layer slots above; which one is not known) [low]".into());
+    let neon: Vec<(u32, u64)> = look_defs(m, look).into_iter().filter_map(|d| Some((m.u32(d + 0x20)?, d))).filter(|x| slot_of(x.0) == Some(NEON_SLOT)).collect();
+    out.push(format!("neon = {} [medium]{}", if neon.is_empty() { "off" } else { "on" }, if neon.is_empty() { String::new() } else { format!(" items {}", neon.iter().map(|x| format!("{:08x}", x.0)).collect::<Vec<_>>().join(",")) }));
+    for (it, d) in &neon {
+        // a neon item's colour, if it carries a colour value record like paint items do (+0x14)
+        let c = values(m, *d).into_iter().find_map(|v| {
+            let h = m.u32(v + 0x14)?;
+            colour_rgba(m, base, h).map(|c| (h, c))
+        });
+        out.push(match c {
+            Some((h, c)) => format!("neon colour {it:08x} = {h:08x} rgb {},{},{} [low]", c[0], c[1], c[2]),
+            None => format!("neon colour {it:08x} = not mapped (no colour record on the item) [low]"),
+        });
+    }
+    out.push(match livery_index(&its, model_liveries) {
+        None => format!("livery = none of {} [medium]", model_liveries.len()),
+        Some((it, Some(i))) => format!("livery = {i} of {} item {it:08x} [medium]", model_liveries.len()),
+        Some((it, None)) => format!("livery = item {it:08x}, not in the model's list of {} [medium]", model_liveries.len()),
+    });
     let mut slots: Vec<(u32, Vec<u32>)> = Vec::new();
     for (it, sl) in its {
         match slots.iter_mut().find(|s| s.0 == sl) {
@@ -442,8 +508,9 @@ pub fn devcmd(g: &Game, args: &[&str]) -> String {
         ["dump"] => {
             let Some(v) = crate::vehx::mine_or_nearest(g, 3.0) else { return "no vehicle within 3 m".into() };
             let slots = crate::spawn::item_slots(g);
+            let liv: Vec<u32> = crate::spawn::vehicle_model_hash(v).map(|mh| crate::spawn::liveries(g, mh).into_iter().map(|x| x.0).collect()).unwrap_or_default();
             let base = g.base;
-            let lines = crate::gamethread::call(move || dump(&vi::Live, base, v, |it| slots.get(&it).copied())).unwrap_or_else(|| vec!["game thread not available".into()]);
+            let lines = crate::gamethread::call(move || dump(&vi::Live, base, v, |it| slots.get(&it).copied(), &liv)).unwrap_or_else(|| vec!["game thread not available".into()]);
             for l in &lines {
                 crate::log!("vehicle mods {v:#x}: {l}");
             }
@@ -604,6 +671,73 @@ mod tests {
         assert!(lines.contains(&"interior_r = 0.25 [high] @Effect+0x154".to_string()));
         assert!(lines.contains(&"interior_b = 2 OUT OF RANGE [high] @Effect+0x15c".to_string()));
         assert!(lines.contains(&"flags_1900 = 0x900 [low] @Flags+0x10".to_string()));
+        assert!(lines.contains(&"ctrl_f1 = 0 [low] @Control+0xbc".to_string()));
+    }
+
+    #[test]
+    fn slot_names_are_the_joaat_of_their_names() {
+        let j = |s: &str| crate::garage::joaat(s);
+        assert_eq!(COLOUR_SLOTS, [j("paint1_colour"), j("paint2_colour"), j("paint3_colour")]);
+        assert_eq!(LIVERY_SLOT, j("livery"));
+        assert_eq!(LIVERY_SLOT, crate::spawn::LIVERY_SLOT);
+        assert_eq!(NEON_SLOT, j("neon"));
+        assert_eq!(PART_LAYER_SLOTS.iter().find(|p| p.1 == "chassis").map(|p| p.0), Some(j("chassis")));
+    }
+
+    #[test]
+    fn part_layers_colour_items_livery_and_neon_colour() {
+        let (mut m, look) = car();
+        // layer records: a part item pointing at layer slot paint2, a chassis item at the primary layer
+        m.put(0x60_0000, &[0u8; 0x18]);
+        m.d(0x60_0010, 0x4c44_0679);
+        m.put(0x61_0000, &[0u8; 0x18]);
+        m.d(0x61_0010, 0x7ed7_6b9f);
+        def(&mut m, 0x70_0000, 0xa1, Some(0x60_0000)); // part 6de8311a -> paint2
+        def(&mut m, 0x71_0000, 0xa2, Some(0x61_0000)); // chassis -> primary
+        def(&mut m, 0x72_0000, 0xa3, None); // paint1_colour item
+        def(&mut m, 0x73_0000, 0xa4, None); // livery item
+        // neon item with a colour record whose +0x14 resolves in the colour registry
+        m.put(0x62_0000, &[0u8; 0x18]);
+        m.d(0x62_0014, 0x103);
+        def(&mut m, 0x74_0000, 0xa5, Some(0x62_0000));
+        let (reg, pool, arr) = (0x80_0000u64, 0x81_0000u64, 0x82_0000u64);
+        m.q(BASE + COLOUR_REG, reg);
+        m.q(BASE + ITEM_POOL, pool);
+        let mut r = vec![0u8; 0x20];
+        r[0x14..0x18].copy_from_slice(&1u32.to_le_bytes());
+        r[0x18..0x20].copy_from_slice(&arr.to_le_bytes());
+        m.put(reg, &r);
+        m.put(arr, &[0x40, 0, 0, 0]);
+        let mut p = vec![0u8; 0x100];
+        p[0x60..0x64].copy_from_slice(&0x103u32.to_le_bytes());
+        p[0x6c..0x70].copy_from_slice(&[200, 0, 50, 255]);
+        m.put(pool, &p);
+        with_items(&mut m, look, &[0x70_0000, 0x71_0000, 0x72_0000, 0x73_0000, 0x74_0000]);
+        let slot = |it: u32| match it {
+            0xa1 => Some(0x6de8_311a),
+            0xa2 => Some(0xd418_625e),
+            0xa3 => Some(0xfdb5_08cb),
+            0xa4 => Some(LIVERY_SLOT),
+            0xa5 => Some(NEON_SLOT),
+            _ => None,
+        };
+        assert_eq!(part_layers(&m, look, slot), vec![(0x6de8_311a, 0xa1, Some(1)), (0xd418_625e, 0xa2, Some(0))]);
+        let lines = dump(&m, BASE, VEH, slot, &[0xa0, 0xa4, 0xa9]);
+        let has = |want: &str| assert!(lines.iter().any(|l| l == want), "missing {want:?} in {lines:?}");
+        has("part layer part 6de8311a (6de8311a) = paint2 item 000000a1 [low]");
+        has("part layer chassis (d418625e) = primary item 000000a2 [low]");
+        has("part layer part ad04b881 (ad04b881) = default [low]");
+        has("colour item primary (fdb508cb) = 000000a3 [medium]");
+        has("colour item paint2 (96853611) = none [medium]");
+        has("livery = 2 of 3 item 000000a4 [medium]");
+        has("neon = on [medium] items 000000a5");
+        has("neon colour 000000a5 = 00000103 rgb 200,0,50 [low]");
+        // a fitted livery the model list does not know, and no livery at all
+        assert_eq!(livery_index(&[(0xa4, LIVERY_SLOT)], &[0xa0]), Some((0xa4, None)));
+        assert_eq!(livery_index(&[(0xa4, 0x1234)], &[0xa4]), None);
+        let none = dump(&m, BASE, VEH, |_| None, &[0xa4]);
+        assert!(none.iter().any(|l| l == "livery = none of 1 [medium]"), "{none:?}");
+        assert!(none.iter().all(|l| !l.contains("not found")), "the verify script fails on 'not found': {none:?}");
     }
 
     #[test]
@@ -613,7 +747,7 @@ mod tests {
         let mut vb = m.bytes(VEH, 0x100).unwrap();
         vb[0x28..0x30].copy_from_slice(&0u64.to_le_bytes());
         m.put(VEH, &vb);
-        let lines = dump(&m, BASE, VEH, |_| None);
+        let lines = dump(&m, BASE, VEH, |_| None, &[]);
         assert!(lines.iter().all(|l| l.contains("not found") || l.contains("? (")), "{lines:?}");
     }
 
@@ -651,9 +785,9 @@ mod tests {
             0xeeee => Some(0x1234),
             _ => None,
         };
-        let lines = dump(&m, BASE, VEH, slot);
+        let lines = dump(&m, BASE, VEH, slot, &[]);
         assert!(lines.iter().any(|l| l.starts_with("paint primary (7ed76b9f) = 00000103 rgb ? item 0000aaaa")), "{lines:?}");
-        assert!(lines.iter().any(|l| l.starts_with("finish secondary (4c440679) = 00000105")));
+        assert!(lines.iter().any(|l| l.starts_with("finish paint2 (4c440679) = 00000105")));
         assert!(lines.iter().any(|l| l == "neon = on [medium] items 0000dddd"));
         assert!(lines.iter().any(|l| l.starts_with("mod slots (3):") && l.contains("91ca96ee=0000dddd") && l.contains("00001234=0000eeee")));
     }
@@ -669,7 +803,7 @@ mod tests {
         def(&mut m, 0x70_0000, 0xaaaa, Some(0x60_0000 + 0x38));
         with_items(&mut m, look, &[0x70_0000]);
         assert!(paints(&m, look).is_empty());
-        assert!(dump(&m, BASE, VEH, |_| None).iter().any(|l| l == "neon = off [medium]"));
+        assert!(dump(&m, BASE, VEH, |_| None, &[]).iter().any(|l| l == "neon = off [medium]"));
     }
 
     #[test]
@@ -736,6 +870,8 @@ mod tests {
             assert!(f.writable, "{n} is validated but read-only");
         }
         assert_eq!(PAINT_SLOTS.len(), 3);
+        assert_eq!(COLOUR_SLOTS.len(), PAINT_SLOTS.len());
+        assert_eq!(PART_LAYER_SLOTS.len(), 6, "0x141620590 has six layer-record slots");
     }
 
     #[test]
