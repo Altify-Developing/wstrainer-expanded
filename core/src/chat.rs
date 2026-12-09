@@ -413,19 +413,41 @@ fn delete_vehicle(g: &Game) -> String {
     tr("vehicle deleted").into()
 }
 
-fn teleport(g: &Game, args: &[&str]) -> String {
-    let Some((ped, ..)) = me(g) else { return tr("no player").into() };
+/// Where `/tp <words>` goes.
+#[derive(Debug, PartialEq)]
+enum Tp {
+    Waypoint,
+    Objective,
+    Coords([f32; 3]),
+    /// Index into teleports::PLACES.
+    Place(usize),
+    Unknown,
+}
+
+/// Three numbers are a point however they were typed (`1 2 3`, `1,2,3`, `1, 2, 3`): only the
+/// three-word form used to count, so `/tp 1,2,3` looked for a landmark called "1,2,3".
+fn tp_target(args: &[&str]) -> Tp {
     match args {
-        [] | ["waypoint" | "wp" | "marker" | "map"] => crate::menu::teleport_waypoint(g, ped),
-        ["objective" | "mission"] => row(g, "To mission objective"),
-        [_, _, _] if crate::teleports::parse_coords(&args.join(" ")).is_some() => crate::teleports::to_coords(g, &args.join(" ")),
+        [] | ["waypoint" | "wp" | "marker" | "map"] => Tp::Waypoint,
+        ["objective" | "mission"] => Tp::Objective,
         _ => {
             let q = args.join(" ");
-            match best_match(&crate::teleports::PLACES, &q) {
-                Some(i) => crate::teleports::go(g, crate::teleports::IDS[i]),
-                None => format!("no landmark like {q}: {}", crate::teleports::PLACES.join(", ")),
+            match crate::teleports::parse_coords(&q) {
+                Some(p) => Tp::Coords(p),
+                None => best_match(&crate::teleports::PLACES, &q).map_or(Tp::Unknown, Tp::Place),
             }
         }
+    }
+}
+
+fn teleport(g: &Game, args: &[&str]) -> String {
+    let Some((ped, ..)) = me(g) else { return tr("no player").into() };
+    match tp_target(args) {
+        Tp::Waypoint => crate::menu::teleport_waypoint(g, ped),
+        Tp::Objective => row(g, "To mission objective"),
+        Tp::Coords(p) => crate::teleports::to_point(g, p, &format!("{:.1}, {:.1}, {:.1}", p[0], p[1], p[2])),
+        Tp::Place(i) => crate::teleports::go(g, crate::teleports::IDS[i]),
+        Tp::Unknown => format!("no landmark like {}: {}", args.join(" "), crate::teleports::PLACES.join(", ")),
     }
 }
 
@@ -838,6 +860,20 @@ mod tests {
         assert_eq!(loadout_slot("4"), None, "was slot 1");
         assert_eq!(loadout_slot("x"), None);
         assert_eq!(loadout_slot("-1"), None);
+    }
+
+    #[test]
+    fn tp_reads_points_however_they_are_typed() {
+        assert_eq!(tp_target(&[]), Tp::Waypoint);
+        assert_eq!(tp_target(&["wp"]), Tp::Waypoint);
+        assert_eq!(tp_target(&["mission"]), Tp::Objective);
+        assert_eq!(tp_target(&["100", "-200.5", "30"]), Tp::Coords([100.0, -200.5, 30.0]));
+        assert_eq!(tp_target(&["100,-200.5,30"]), Tp::Coords([100.0, -200.5, 30.0]), "one word with commas");
+        assert_eq!(tp_target(&["100,", "-200.5,", "30"]), Tp::Coords([100.0, -200.5, 30.0]));
+        assert_eq!(tp_target(&["100,-200.5", "30"]), Tp::Coords([100.0, -200.5, 30.0]));
+        assert_eq!(tp_target(&["strip", "club"]), Tp::Place(crate::teleports::PLACES.iter().position(|p| *p == "Strip club").unwrap()));
+        assert_eq!(tp_target(&["1,2"]), Tp::Unknown);
+        assert_eq!(tp_target(&["zzzzzz"]), Tp::Unknown);
     }
 
     #[test]
