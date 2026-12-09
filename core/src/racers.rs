@@ -28,6 +28,7 @@ pub const IDS: [usize; 5] = [SPAWN, MODE_ROW, COUNT_ROW, DIST_ROW, CLEAR];
 
 const GET_CLOSEST_VEHICLE_NODE_WITH_HEADING: u64 = 0x34DB_CCAB_DC30_02B3;
 const SET_PED_INTO_VEHICLE: u64 = 0x61E3_F9C2_08A4_F29D;
+const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
 const SET_DRIVER_ABILITY: u64 = 0xFBD0_3A3C_4E6A_0057;
 const SET_DRIVER_AGGRESSIVENESS: u64 = 0x35EF_B1C3_58CE_09F7;
 const TASK_VEHICLE_DRIVE_WANDER: u64 = 0x62CC_82FF_B7FE_BD6A;
@@ -223,7 +224,11 @@ fn spawn_all(g: &Game, n: usize, mode: Mode, dist: f32, cars: &[(String, u64)]) 
         };
         let base = g.base;
         let tasked = crate::people::on_ped_thread(thread, move || {
+            // the car can be gone by now (handle_of gives [0, 0] for a freed slot): no tasks on it
             let v = crate::scriptthread::handle_of(base, car);
+            if v[0] == 0 || native(DOES_ENTITY_EXIST, &ped).is_none_or(|r| r[0] & 0xff == 0) {
+                return false;
+            }
             let me = native(PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]);
             native(SET_PED_INTO_VEHICLE, &[ped[0], ped[1], v[0], v[1], u64::from(u32::MAX)]);
             native(SET_DRIVER_ABILITY, &[ped[0], ped[1], f(1.0)]);
@@ -241,8 +246,9 @@ fn spawn_all(g: &Game, n: usize, mode: Mode, dist: f32, cars: &[(String, u64)]) 
                 }
             }
             native(SET_VEHICLE_FORWARD_SPEED, &[v[0], v[1], f(15.0)]);
+            true
         });
-        log!("racers: {name} car {car:#x} driver {ped:x?} tasked {}", tasked.is_some());
+        log!("racers: {name} car {car:#x} driver {ped:x?} tasked {}", tasked == Some(true));
         let mut r = RACERS.lock().unwrap();
         r.0 = Some(*g);
         r.1.push(Racer { ped, thread, car, born: Instant::now() });
@@ -276,7 +282,14 @@ pub fn tick(g: &Game) {
 fn remove(g: &Game, list: Vec<Racer>) {
     for x in &list {
         let ped = x.ped;
+        // a driver the game already removed (streamed out, killed and cleaned up) gets no native
+        if !crate::people::handle_ok(ped) {
+            continue;
+        }
         crate::people::on_ped_thread(x.thread, move || {
+            if native(DOES_ENTITY_EXIST, &ped).is_none_or(|r| r[0] & 0xff == 0) {
+                return;
+            }
             let mut e = ped;
             native(0x066C_9A3A_33F1_0EBF, &[e.as_mut_ptr() as u64]);
         });

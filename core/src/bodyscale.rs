@@ -572,6 +572,8 @@ struct Bone {
 
 struct Cache {
     tracks: u64,
+    /// Which ped (index into TARGET) this pose pool belongs to.
+    who: usize,
     age: u32,
     parts: Vec<Vec<Bone>>,
     face: Vec<FaceBone>,
@@ -580,7 +582,9 @@ struct Cache {
 #[derive(Default)]
 struct Hook {
     cache: HashMap<u64, Cache>,
-    wrote: HashMap<u64, ([u32; 3], [u32; 3])>,
+    /// Recorded (original, written) lanes per ped (index into TARGET), so one ped's clothes
+    /// change undoes only that ped's writes.
+    wrote: [HashMap<u64, ([u32; 3], [u32; 3])>; 2],
     springs: HashMap<(usize, u64), Spring>,
     /// Last (original, written) scale and shift per (ped, bone hash, lane kind), whatever the pool
     /// address: a lane that holds exactly what was last written for that bone was copied from a
@@ -802,6 +806,7 @@ fn tick_now(g: &Game) {
             }
         }
     }
+    refresh_sex(g, &peds);
     publish();
     if has_store && any_scaled() {
         ensure_hook(g);
@@ -984,6 +989,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
         ["act", n] => crate::actions::run_by_name(g, n, false),
         ["act", n, "all"] => crate::actions::run_by_name(g, n, true),
         ["scene", rest @ ..] => crate::scene::run_by_name(g, rest),
+        ["scenespot", rest @ ..] => crate::scenespot::devcmd(g, rest),
         ["move", rest @ ..] => crate::moves::devcmd(g, rest),
         ["pose", rest @ ..] => crate::moves::pose_cmd(g, rest),
         ["group", rest @ ..] => crate::moves::group_cmd(g, rest),
@@ -1206,7 +1212,12 @@ fn partner(g: &Game, me: u64, my_model: u32) -> Option<(u64, u32)> {
     let base = g.base;
     crate::scriptthread::call(move || {
         near.into_iter().find_map(|e| {
-            let m = crate::scriptthread::native(GET_ENTITY_MODEL, &crate::scriptthread::handle_of(base, e))?[0] as u32;
+            // handle_of gives [0, 0] for a ped freed since the scan (streamed out, deleted)
+            let h = crate::scriptthread::handle_of(base, e);
+            if h[0] == 0 {
+                return None;
+            }
+            let m = crate::scriptthread::native(GET_ENTITY_MODEL, &h)?[0] as u32;
             (crate::character::LEADS.contains(&m) && e != me).then_some(e)
         })
     })
@@ -1344,7 +1355,7 @@ pub fn remove() {
     // Scale lanes are refilled every frame, but shift and turn lanes persist: write every
     // recorded original back so a reload or unload does not leave (and later compound) offsets.
     if let Some(mut h) = HOOK.lock().unwrap().take() {
-        restore_all(&mut h.wrote);
+        h.wrote.iter_mut().for_each(restore_all);
     }
 }
 
@@ -1383,7 +1394,8 @@ fn before(ctx: u64, args: [u64; 3]) {
     // moves.rs: workout moves and poses on any ped's skeleton
     crate::moves::on_pose(ctx, mat);
     crate::height::on_pose(ctx, mat);
-    if mat == PT_MAT.load(Ordering::Relaxed) {
+    let pt = PT_MAT.load(Ordering::Relaxed);
+    if pt != 0 && probe_match(mat, pt) {
         probe_ped(ctx);
     }
     let Some(who) = TARGET.iter().position(|t| t.load(Ordering::Relaxed) == mat) else { return };
@@ -1399,23 +1411,19 @@ fn before(ctx: u64, args: [u64; 3]) {
     let ff: [f32; NF] = std::array::from_fn(|p| f32::from_bits(FFACTOR[who][p].load(Ordering::Relaxed)));
     let Ok(mut h) = HOOK.try_lock() else { return };
     let h = h.get_or_insert_with(Hook::default);
-    if outfit_due() {
-        // clothes changed: the kit set (and with it the pose pool and the natural sizes read from
-        // it) may be new. Undo every write, forget the bone maps and measured sizes, start over.
-        restore_all(&mut h.wrote);
-        h.cache.clear();
-        h.springs.clear();
-        h.last.clear();
-        for w in &NATURAL {
-            for n in w {
-                n.store(f32::NAN.to_bits(), Ordering::Relaxed);
-            }
+    if outfit_due(mat.wrapping_sub(0x40)) {
+        // this ped's clothes changed: the kit set (and with it the pose pool and the natural sizes
+        // read from it) may be new. Undo this ped's writes, forget its bone maps and measured
+        // sizes, start over. The other ped keeps its cache.
+        forget_ped(h, who);
+        for n in &NATURAL[who] {
+            n.store(f32::NAN.to_bits(), Ordering::Relaxed);
         }
-        later("body sizes: clothes changed, bone cache and natural sizes reset".into());
+        later(format!("body sizes: {} clothes changed, bone cache and natural sizes reset", WHO[who]));
     }
     if f.iter().all(|&x| x == 1.0) && ff.iter().all(|&x| x == 1.0) {
         // back to the game's sizes (Reset): undo shifts and turns too, which lift() skips at 1x
-        restore_all(&mut h.wrote);
+        h.wrote.iter_mut().for_each(restore_all);
         h.last.clear();
         return;
     }
@@ -1441,7 +1449,7 @@ fn before(ctx: u64, args: [u64; 3]) {
                     let per: Vec<usize> = (0..NF).map(|p| c.face.iter().filter(|b| b.uses.iter().any(|u| u.0 == p)).count()).collect();
                     later(format!("body sizes: {} face bones per part {per:?}: {}", WHO[who], if fl.is_empty() { "none".into() } else { fl.join(", ") }));
                 }
-                h.cache.insert(slot_key, Cache { tracks, ..c });
+                h.cache.insert(slot_key, Cache { tracks, who, ..c });
             }
             None => {
                 if h.cache.remove(&slot_key).is_some() || TARGET_HITS.load(Ordering::Relaxed) < 4 {
@@ -1454,11 +1462,15 @@ fn before(ctx: u64, args: [u64; 3]) {
     }
     let mat = read::<[f32; 16]>(read::<u64>(ctx + 0xd0).unwrap_or(0)).filter(|m| m.iter().all(|x| x.is_finite()));
     let Hook { cache, wrote, springs, last } = h;
+    let wrote = &mut wrote[who];
     if springs.len() > 64 {
         springs.clear();
     }
     let Some(c) = cache.get_mut(&slot_key) else { return };
     let probing = PROBE_ONCE.load(Ordering::Relaxed);
+    // breast shaping (projection, medial flattening, lower pole, lift, sag, inward push) is for
+    // female bodies only; a male chest gets the plain size scale
+    let fem = female_now(who);
     for p in [0usize, 2] {
         // chest: the main breast bones; butt: the outer hip helpers (the cheek lanes stay at the
         // default on every body, the hip helpers carry the body's heaviness)
@@ -1481,12 +1493,12 @@ fn before(ctx: u64, args: [u64; 3]) {
                     restore_all(wrote);
                 }
                 let mut a = axes(f[p], bone);
-                if p == 0 && !bone.soft {
+                if p == 0 && fem && !bone.soft {
                     let (from, pg, _, _) = chest_shape(f[CSHAPE]);
                     a[1] *= 1.0 + PROJ_SCALE * pg * chest_damp(who) * (f[0] - 1.0 - from).max(0.0);
                     a[2] *= med_flat((f[0] - 1.0).max(0.0));
                 }
-                if p == 0 && bone.lower {
+                if p == 0 && fem && bone.lower {
                     // natural shape: fuller lower pole (teardrop); implant: less below, round
                     let lp = chest_shape(f[CSHAPE]).3;
                     // on large natural chests a fuller lower pole is what hangs below a top's hem
@@ -1499,7 +1511,7 @@ fn before(ctx: u64, args: [u64; 3]) {
                 if iso != 0 && ISO_BONES[iso].1.contains(&bone.hash) || iso2 != 0 && ISO_BUTT[iso2].1.contains(&bone.hash) {
                     a = [0.5; 3];
                 }
-                if p == 0 && bone.lower && !OFFSETS {
+                if p == 0 && fem && bone.lower && !OFFSETS {
                     let l = (1.0 - LIFT_LOWER * (f[LIFT] - 1.0)).clamp(0.6, 1.4);
                     a = a.map(|x| x * l);
                 }
@@ -1508,7 +1520,7 @@ fn before(ctx: u64, args: [u64; 3]) {
                 }
                 apply(slot, bone.def, a, wrote, last.entry((who, bone.hash, 0)));
             }
-            if OFFSETS && (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
+            if OFFSETS && (fem || p != 0) && (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
                 let steps = if p == 0 && !bone.soft { f[LIFT] - 1.0 } else { 0.0 };
                 let (d, r) = if bone.soft { ([0.0; 3], QI) } else { mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, f[CSHAPE], chest_damp(who), heavy_motion(MODEL[who].load(Ordering::Relaxed)), &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() }))) };
                 lift(pool, bone, p, f[p], steps, d, r, wrote, last.entry((who, bone.hash, 1)));
@@ -1560,9 +1572,58 @@ static PT_WRITE: Mutex<Option<(u64, u64, [u32; 3], [u32; 3])>> = Mutex::new(None
 pub fn probe_start(g: &Game, ent: u64) -> bool {
     *PT_OUT.lock().unwrap() = None;
     *PT_WRITE.lock().unwrap() = None;
+    PT_NEAR.store(f32::INFINITY.to_bits(), Ordering::SeqCst);
+    PT_BY.store(0, Ordering::SeqCst);
     PT_MAT.store(if ent != 0 { ent + 0x40 } else { 0 }, Ordering::SeqCst);
     ensure_hook(g);
     hooked()
+}
+
+/// Closest other skeleton (m) seen while probing; 1 = matched by address, 2 = by matrix.
+static PT_NEAR: AtomicU32 = AtomicU32::new(0x7f80_0000);
+static PT_BY: AtomicU32 = AtomicU32::new(0);
+
+/// Same 4x4 entity matrix within `tol` per element (translation included).
+fn same_matrix(a: &[f32; 16], b: &[f32; 16], tol: f32) -> bool {
+    a.iter().chain(b).all(|x| x.is_finite()) && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol)
+}
+
+/// The pose block belongs to the probed ped: its matrix pointer is the ped's (ent + 0x40), or
+/// it points at a copy of that matrix (NPC pose blocks do not always point into the entity;
+/// the player's does). Records the closest miss for the timeout message.
+fn probe_match(mat: u64, pt: u64) -> bool {
+    if mat == pt {
+        PT_BY.store(1, Ordering::Relaxed);
+        return true;
+    }
+    let (Some(a), Some(b)) = (read::<[f32; 16]>(mat), read::<[f32; 16]>(pt)) else { return false };
+    if same_matrix(&a, &b, 1e-3) {
+        PT_BY.store(2, Ordering::Relaxed);
+        return true;
+    }
+    let d = ((a[12] - b[12]).powi(2) + (a[13] - b[13]).powi(2) + (a[14] - b[14]).powi(2)).sqrt();
+    if d.is_finite() && d < f32::from_bits(PT_NEAR.load(Ordering::Relaxed)) {
+        PT_NEAR.store(d.to_bits(), Ordering::Relaxed);
+    }
+    false
+}
+
+/// Why the probe has no result yet, for the pedtest timeout message.
+pub fn probe_miss() -> String {
+    if PT_OUT.lock().unwrap().as_ref().is_some_and(|p| p.write == "pending") {
+        return "skeleton seen, scale write never checked (update did not finish)".into();
+    }
+    let d = f32::from_bits(PT_NEAR.load(Ordering::Relaxed));
+    if d.is_finite() { format!("no skeleton update seen for this person (closest other skeleton {d:.2} m)") } else { "no skeleton update seen for this person (no other skeleton updated)".into() }
+}
+
+/// How the probed ped's skeleton was found: "address", "matrix" or "-".
+pub fn probe_by() -> &'static str {
+    match PT_BY.load(Ordering::Relaxed) {
+        1 => "address",
+        2 => "matrix",
+        _ => "-",
+    }
 }
 
 /// The finished probe, once its scale write has been checked.
@@ -1622,7 +1683,13 @@ fn probe_ped(ctx: u64) {
 }
 
 fn probe_after(ctx: u64) {
-    let Ok(mut w) = PT_WRITE.try_lock() else { return };
+    // skip the lock entirely when nothing is pending (every skeleton update runs this)
+    if PT_MAT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    // lock, not try_lock: a parallel update holding it for a moment must not leave the write
+    // "pending" for good (the pose block may never be updated again)
+    let mut w = PT_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some((c, slot, orig, new)) = *w else { return };
     if c != ctx {
         return;
@@ -1999,8 +2066,102 @@ fn natural_cap(who: usize, part: usize, eff: f32) -> f32 {
 /// fired on them. These models read as HEAVY_GAUGE for the cap, and their butt motion (cheek
 /// yaw, spring offset, game physics gain) is scaled by HEAVY_MOTION. Model hashes from
 /// matrix.log: trailerpark_casual_xxl_low, fitness_sport_xxl_mid, tourist_swim_xxl_low / _mid.
+/// The other female XXL archetypes in ped-models.tsv (genpoprural_casual_xxl_low / _mid,
+/// tourist_casual_xxl_low, touristbeachwear_casual_xxl_low) share the build and are included too.
+/// The 7 male XXL models (a_m_x_aa_*_xxl_*) follow (newpeds3): genpoprural_casual low / mid,
+/// tourist_casual low, tourist_swim low / mid, touristbeachwear_casual low, trailerpark_casual low.
 /// Every other model (Lucia, Vicki, Mandy, ...) is untouched.
-const HEAVY_MODELS: [u32; 4] = [0x1bca_28f9, 0xa398_811d, 0x1d75_bd33, 0xb17b_57d3];
+const HEAVY_MODELS: [u32; 15] = [
+    0x1bca_28f9, 0xa398_811d, 0x1d75_bd33, 0xb17b_57d3, 0xf995_db8f, 0x70d6_8690, 0xae62_6db4, 0xfac3_9e80,
+    0x5e72_f637, 0xb836_f2d0, 0x5110_1d8f, 0x666b_1b82, 0xdaa0_50c1, 0xa3cc_5cbd, 0x09d9_4618,
+];
+
+/// Male models (joaat) from ped-models.tsv, by name: a sex token "m" after the first name part
+/// (a_m_*, s_m_*, g_m_*, ag_beu_player01_m_00). Unknown models count as female, so Lucia and every
+/// female body keep the breast shaping unchanged.
+fn is_male_model(model: u32) -> bool {
+    static MALE: std::sync::OnceLock<std::collections::HashSet<u32>> = std::sync::OnceLock::new();
+    model != 0 && MALE.get_or_init(|| crate::props::data_text("ped-models.tsv").map(|t| male_models(&t)).unwrap_or_default()).contains(&model)
+}
+
+const IS_PED_MALE: u64 = 0x8B77_45B9_9260_A055;
+/// Body sex per slot, set on the game side by `refresh_sex`: 0 not known yet, 1 female, 2 male.
+static SEX: [std::sync::atomic::AtomicU8; 2] = [const { std::sync::atomic::AtomicU8::new(0) }; 2];
+/// (ped, model, when) the sex in SEX was read for; read again when the ped or model changes,
+/// and every 3 s while it is still unknown.
+static SEX_KEY: Mutex<[(u64, u32, Option<std::time::Instant>); 2]> = Mutex::new([(0, 0, None); 2]);
+
+/// The breast shaping gate for a slot: the sex `refresh_sex` read, else the name pattern.
+fn female_now(who: usize) -> bool {
+    match SEX[who].load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => !is_male_model(MODEL[who].load(Ordering::Relaxed)),
+    }
+}
+
+/// newpeds4: the body's sex. Lucia's model is always female and Jason's always male (story
+/// characters whose names carry no sex token); otherwise IS_PED_MALE when the native answered,
+/// else the ped-models.tsv name pattern, else female.
+fn sex_female(ent_model: u32, native_male: Option<bool>, name_male: bool) -> bool {
+    if ent_model == crate::character::LEADS[1] {
+        return true;
+    }
+    if ent_model == crate::character::LEADS[0] {
+        return false;
+    }
+    native_male.map_or(!name_male, |m| !m)
+}
+
+fn refresh_sex(g: &Game, peds: &[(u64, u64); 2]) {
+    let mut keys = SEX_KEY.lock().unwrap();
+    for who in 0..2 {
+        let (ped, model) = (peds[who].0, MODEL[who].load(Ordering::Relaxed));
+        let k = &mut keys[who];
+        if ped == 0 {
+            *k = (0, 0, None);
+            SEX[who].store(0, Ordering::Relaxed);
+            continue;
+        }
+        let changed = k.0 != ped || k.1 != model;
+        let retry = SEX[who].load(Ordering::Relaxed) == 0 && k.2.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3));
+        if !changed && !retry {
+            continue;
+        }
+        *k = (ped, model, Some(std::time::Instant::now()));
+        let base = g.base;
+        let got = crate::scriptthread::call(move || {
+            let h = crate::scriptthread::handle_of(base, ped);
+            let ent = crate::scriptthread::native(GET_ENTITY_MODEL, &h).map_or(0, |r| r[0] as u32);
+            let male = crate::scriptthread::native(IS_PED_MALE, &h).map(|r| r[0] & 0xff != 0);
+            (ent, male)
+        });
+        let (ent, male) = got.unwrap_or((0, None));
+        if ent == 0 && male.is_none() {
+            // nothing answered: keep the name pattern for now, try again later
+            SEX[who].store(0, Ordering::Relaxed);
+            continue;
+        }
+        let fem = sex_female(ent, male, is_male_model(model));
+        SEX[who].store(if fem { 1 } else { 2 }, Ordering::Relaxed);
+    }
+}
+
+fn male_models(tsv: &str) -> std::collections::HashSet<u32> {
+    tsv.lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut w = l.split('\t').skip(1);
+            let j = u32::from_str_radix(w.next()?, 16).ok()?;
+            male_name(w.next()?).then_some(j)
+        })
+        .collect()
+}
+
+fn male_name(name: &str) -> bool {
+    let t: Vec<&str> = name.split('_').skip(1).collect();
+    t.contains(&"m") && !t.contains(&"f")
+}
 const HEAVY_GAUGE: f32 = 1.40;
 const HEAVY_MOTION: f32 = 0.5;
 
@@ -2198,23 +2359,39 @@ fn remember(e: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>, orig: [u32; 3]
     }
 }
 
-/// Clothes changed on someone (outfit.rs): the next pose update resets the bone maps and the
-/// measured natural sizes, once soon and once after the new kits have streamed in.
-pub fn outfit_changed() {
+/// Clothes changed on the ped at entity address `ped` (outfit.rs): that ped's next pose update
+/// resets its bone maps and measured natural sizes, once soon and once after the new kits have
+/// streamed in. Other peds (the player, when an NPC is undressed) are left alone. 0 does nothing.
+pub fn outfit_changed(ped: u64) {
+    if ped == 0 {
+        return;
+    }
     let now = std::time::Instant::now();
     if let Ok(mut p) = OUTFIT_AT.lock() {
-        p.extend([now + std::time::Duration::from_millis(300), now + std::time::Duration::from_millis(1500)]);
+        if p.len() > 256 {
+            p.retain(|&(_, t)| t > now);
+        }
+        p.extend([(ped, now + std::time::Duration::from_millis(300)), (ped, now + std::time::Duration::from_millis(1500))]);
     }
 }
 
-static OUTFIT_AT: Mutex<Vec<std::time::Instant>> = Mutex::new(Vec::new());
+static OUTFIT_AT: Mutex<Vec<(u64, std::time::Instant)>> = Mutex::new(Vec::new());
 
-fn outfit_due() -> bool {
+/// Whether a reset for the ped at `ped` fell due since the last call for it.
+fn outfit_due(ped: u64) -> bool {
     let Ok(mut p) = OUTFIT_AT.try_lock() else { return false };
     let now = std::time::Instant::now();
     let n = p.len();
-    p.retain(|&t| t > now);
+    p.retain(|&(e, t)| e != ped || t > now);
     p.len() != n
+}
+
+/// Undo one ped's writes and forget its bone maps, springs and last-written lanes.
+fn forget_ped(h: &mut Hook, who: usize) {
+    restore_all(&mut h.wrote[who]);
+    h.cache.retain(|_, c| c.who != who);
+    h.springs.retain(|k, _| k.0 != who);
+    h.last.retain(|k, _| k.0 != who);
 }
 
 fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>, mut seen: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>) {
@@ -2469,7 +2646,7 @@ fn build(ctx: u64) -> Option<Cache> {
         let sh = tuck(spec.shift, &probe);
         b.uses.push((spec.part, e, sh));
     }
-    Some(Cache { tracks, age: 0, parts, face })
+    Some(Cache { tracks, who: 0, age: 0, parts, face })
 }
 
 fn bone_count(s: u64) -> Option<u32> {
@@ -2521,6 +2698,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn probe_matrix_match() {
+        let mut a = [0.0f32; 16];
+        a[0] = 1.0;
+        a[5] = 1.0;
+        a[10] = 1.0;
+        a[12] = 100.0;
+        a[15] = 1.0;
+        let mut b = a;
+        assert!(same_matrix(&a, &b, 1e-3));
+        b[12] += 0.5;
+        assert!(!same_matrix(&a, &b, 1e-3));
+        b = a;
+        b[3] = f32::NAN;
+        assert!(!same_matrix(&a, &b, 1e-3));
+    }
+
+    #[test]
     fn joaat_matches_known_bones() {
         assert_eq!(joaat("MH_L_Butt"), 0x3082_960E);
         assert_eq!(joaat("jason"), crate::garage::joaat("jason"));
@@ -2545,14 +2739,35 @@ mod tests {
 
     #[test]
     fn outfit_change_is_due_twice() {
-        outfit_changed();
-        assert!(!outfit_due());
+        let (npc, me) = (0x7000_1000u64, 0x7000_2000u64);
+        outfit_changed(npc);
+        outfit_changed(0);
+        assert!(!outfit_due(npc));
         std::thread::sleep(std::time::Duration::from_millis(350));
-        assert!(outfit_due());
-        assert!(!outfit_due());
+        assert!(!outfit_due(me), "an NPC's clothes change must not reset the player");
+        assert!(!outfit_due(0));
+        assert!(outfit_due(npc));
+        assert!(!outfit_due(npc));
         std::thread::sleep(std::time::Duration::from_millis(1200));
-        assert!(outfit_due());
-        assert!(!outfit_due());
+        assert!(!outfit_due(me));
+        assert!(outfit_due(npc));
+        assert!(!outfit_due(npc));
+    }
+
+    #[test]
+    fn forget_ped_keeps_the_other_ped() {
+        let mut h = Hook::default();
+        let c = |who| Cache { tracks: 1, who, age: 0, parts: Vec::new(), face: Vec::new() };
+        h.cache.insert(1, c(0));
+        h.cache.insert(2, c(1));
+        h.last.insert((0, 7, 0), ([1; 3], [2; 3]));
+        h.last.insert((1, 7, 0), ([1; 3], [2; 3]));
+        h.springs.insert((0, 5), Spring { p: [0.0; 3], v: [0.0; 3], at: std::time::Instant::now() });
+        h.springs.insert((1, 5), Spring { p: [0.0; 3], v: [0.0; 3], at: std::time::Instant::now() });
+        forget_ped(&mut h, 1);
+        assert!(h.cache.contains_key(&1) && !h.cache.contains_key(&2));
+        assert!(h.last.contains_key(&(0, 7, 0)) && !h.last.contains_key(&(1, 7, 0)));
+        assert!(h.springs.contains_key(&(0, 5)) && !h.springs.contains_key(&(1, 5)));
     }
 
     #[test]
@@ -2589,6 +2804,104 @@ mod tests {
         assert!(butt_cap(heavy_gauge(1.0042802, t), 1.5) <= BUTT_TOTAL_MAX / HEAVY_GAUGE + 1e-4);
         assert_eq!(heavy_motion(t), HEAVY_MOTION);
         assert_eq!(heavy_gauge(f32::NAN, t), HEAVY_GAUGE);
+    }
+
+    #[test]
+    fn every_female_xxl_model_is_heavy() {
+        // joaat of each a_f_*_xxl_* name in ped-models.tsv (build 1.0.2.1)
+        for n in ["a_f_x_aa_fitness_sport_xxl_mid_00", "a_f_x_aa_genpoprural_casual_xxl_low_00", "a_f_x_aa_genpoprural_casual_xxl_mid_00", "a_f_x_aa_tourist_casual_xxl_low_00", "a_f_x_aa_tourist_swim_xxl_low_00", "a_f_x_aa_tourist_swim_xxl_mid_00", "a_f_x_aa_touristbeachwear_casual_xxl_low_00", "a_f_x_aa_trailerpark_casual_xxl_low_00"] {
+            assert_eq!(heavy_motion(joaat(n)), HEAVY_MOTION, "{n}");
+        }
+    }
+
+    #[test]
+    fn every_male_xxl_model_is_heavy() {
+        for n in ["a_m_x_aa_genpoprural_casual_xxl_low_00", "a_m_x_aa_genpoprural_casual_xxl_mid_00", "a_m_x_aa_tourist_casual_xxl_low_00", "a_m_x_aa_tourist_swim_xxl_low_00", "a_m_x_aa_tourist_swim_xxl_mid_00", "a_m_x_aa_touristbeachwear_casual_xxl_low_00", "a_m_x_aa_trailerpark_casual_xxl_low_00"] {
+            assert_eq!(heavy_motion(joaat(n)), HEAVY_MOTION, "{n}");
+        }
+        // non-XXL stays untouched
+        assert_eq!(heavy_motion(joaat("a_m_y_aa_localsexy_swim_athletic_mid_00")), 1.0);
+    }
+
+    #[test]
+    fn male_names() {
+        assert!(male_name("a_m_x_aa_trailerpark_casual_xxl_low_00"));
+        assert!(male_name("s_m_y_cop_01"));
+        assert!(male_name("ag_beu_player01_m_00"));
+        assert!(!male_name("a_f_x_aa_trailerpark_casual_xxl_low_00"));
+        assert!(!male_name("ag_beu_player02_f_00"));
+        assert!(!male_name("m_bil_x_00"));
+        assert!(!male_name("player_story000_01"));
+        let t = "# h\tj\tname\n3425175ea74efae5\t1bca28f9\ta_f_x_aa_trailerpark_casual_xxl_low_00\tx\nc7b77bd15cc17384\t09d94618\ta_m_x_aa_trailerpark_casual_xxl_low_00\tx\n";
+        let m = male_models(t);
+        assert!(m.contains(&0x09d9_4618) && !m.contains(&0x1bca_28f9) && m.len() == 1);
+    }
+
+    #[test]
+    fn sex_sources() {
+        let (jason, lucia) = (crate::character::LEADS[0], crate::character::LEADS[1]);
+        // Lucia: female whatever the native or the name says (her shaping stays bit-identical)
+        assert!(sex_female(lucia, Some(true), true));
+        assert!(sex_female(lucia, None, false));
+        // Jason: male even with no native answer and a name without a sex token
+        assert!(!sex_female(jason, None, false));
+        assert!(!sex_female(jason, Some(false), false));
+        // other models: the native wins over the name
+        assert!(!sex_female(0x1234, Some(true), false));
+        assert!(sex_female(0x1234, Some(false), true));
+        // no native: the name pattern, else female
+        assert!(!sex_female(0x1234, None, true));
+        assert!(sex_female(0x1234, None, false));
+        assert!(sex_female(0, None, male_name("player_story000_01")));
+    }
+
+    #[test]
+    fn sex_slot_falls_back_to_name() {
+        SEX[1].store(0, Ordering::Relaxed);
+        MODEL[1].store(0, Ordering::Relaxed);
+        assert!(female_now(1));
+        SEX[1].store(2, Ordering::Relaxed);
+        assert!(!female_now(1));
+        SEX[1].store(1, Ordering::Relaxed);
+        assert!(female_now(1));
+        SEX[1].store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn real_tsv_sexes() {
+        // the shipped list: female XXL models are never male, the male ones are
+        let Ok(t) = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lists-extract/out/ped-models.tsv")) else { return };
+        let m = male_models(&t);
+        for &h in &HEAVY_MODELS[..8] {
+            assert!(!m.contains(&h), "{h:08x}");
+        }
+        for &h in &HEAVY_MODELS[8..] {
+            assert!(m.contains(&h), "{h:08x}");
+        }
+    }
+
+    #[test]
+    fn every_ambient_xxl_is_heavy_and_heavy_builds_are_reviewed() {
+        // newpeds5: every a_*_xxl_* model is in HEAVY_MODELS. The "heavy" build is not (their
+        // gauge already reads high, e.g. touristglam 1.34); the four of them are listed here so a
+        // new xxl / heavy model in the data fails this test and gets a decision.
+        let Ok(t) = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lists-extract/out/ped-models.tsv")) else { return };
+        const HEAVY_BUILD: [u32; 4] = [0x5110_428c, 0x7a13_f53f, 0xd55e_5d8c, 0x52b8_f360];
+        let mut xxl = 0;
+        for l in t.lines().filter(|l| !l.starts_with('#')) {
+            let w: Vec<&str> = l.split('\t').collect();
+            let (Some(j), Some(n)) = (w.get(1).and_then(|j| u32::from_str_radix(j, 16).ok()), w.get(2)) else { continue };
+            if !n.starts_with("a_") {
+                continue;
+            }
+            if n.contains("_xxl_") {
+                xxl += 1;
+                assert!(HEAVY_MODELS.contains(&j), "{n}");
+            } else if n.contains("_heavy_") {
+                assert!(HEAVY_BUILD.contains(&j) && !HEAVY_MODELS.contains(&j), "{n}");
+            }
+        }
+        assert_eq!(xxl, HEAVY_MODELS.len());
     }
 
     #[test]

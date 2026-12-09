@@ -101,6 +101,65 @@ static FACE: AtomicUsize = AtomicUsize::new(0);
 static FACE_ON: Mutex<Option<[u64; 2]>> = Mutex::new(None);
 /// The other person: (handle, style).
 static OTHER: Mutex<Option<([u64; 2], usize)>> = Mutex::new(None);
+/// director6: Director people with their own walk: (entity, handle, style). Kept per person, so
+/// picking a style for one Director person no longer resets the one before.
+static DIRECTED: Mutex<Vec<(u64, [u64; 2], usize)>> = Mutex::new(Vec::new());
+
+/// Stable words for each style (Director scene files store these, not the index).
+const KEYS: [&str; N] = [
+    "game", "stroll", "brisk", "hurried", "walk_only", "drunk", "injured", "normal", "relaxed", "slow", "sad", "nervous", "scared", "angry", "dazed", "tired", "exhausted", "brave", "cautious", "drugged", "anxious", "low_stamina",
+    "injured_left_leg", "injured_right_leg", "default_sad", "default_angry", "default_scared", "default_nervous", "default_anxious", "default_furious", "default_excited", "default_shocked",
+    "default_agitated", "default_curious", "default_panic", "drunk_tipsy", "drunk_medium", "drunk_extreme", "angry_injured",
+];
+
+/// Number of styles (0 = the game's own walk).
+pub const COUNT: usize = N;
+
+pub fn key(k: usize) -> &'static str {
+    KEYS.get(k).copied().unwrap_or("game")
+}
+
+/// Style index of a saved / typed word (also the menu label, any case; `-` and spaces as `_`).
+pub fn parse_key(w: &str) -> Option<usize> {
+    let w = w.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    KEYS.iter().position(|k| *k == w).or_else(|| (0..N).find(|&k| name_en(k).to_ascii_lowercase().replace(' ', "_") == w))
+}
+
+/// Untranslated label (for parse_key).
+fn name_en(k: usize) -> &'static str {
+    match k {
+        STROLL => "Slow stroll",
+        WALK_ONLY => "Walk only",
+        21 => "Low stamina",
+        _ => key(k),
+    }
+}
+
+/// Style label in the menu language.
+pub fn label_of(k: usize) -> &'static str {
+    name(k)
+}
+
+/// Director: gives entity `ent` walk style `k` (GAME clears it) and keeps it applied every
+/// frame while the person exists. Queues the natives on the script thread.
+pub fn set_directed(base: u64, ent: u64, k: usize) {
+    let k = if k < N { k } else { GAME };
+    let h = crate::scriptthread::call(move || {
+        let h = crate::scriptthread::handle_of(base, ent);
+        apply_once(h, k);
+        h
+    });
+    let mut v = DIRECTED.lock().unwrap();
+    v.retain(|e| e.0 != ent);
+    if let Some(h) = h.filter(|_| k != GAME) {
+        v.push((ent, h, k));
+    }
+}
+
+/// Director: the person is deleted / released; stop driving it (no natives).
+pub fn forget_directed(ent: u64) {
+    DIRECTED.lock().unwrap().retain(|e| e.0 != ent);
+}
 
 fn f(x: f32) -> u64 {
     u64::from(x.to_bits())
@@ -322,6 +381,12 @@ pub fn step(g: &Game, i: usize, fwd: bool) -> String {
     }
     let Some(e) = target(g) else { return tr("no person selected or within 15 m").into() };
     cell.store(k, Ordering::Relaxed);
+    // director6: a Director person keeps its own style (saved with the scene)
+    if crate::director::selected_ped() == Some(e) {
+        set_directed(g.base, e, k);
+        crate::director::note_walk(e, k);
+        return label(i);
+    }
     let (base, old) = (g.base, OTHER.lock().unwrap().take());
     let h = crate::scriptthread::call(move || {
         let h = crate::scriptthread::handle_of(base, e);
@@ -351,7 +416,8 @@ pub fn reset() {
     let mine = MINE.swap(GAME, Ordering::Relaxed);
     THEIRS.store(GAME, Ordering::Relaxed);
     let other = OTHER.lock().unwrap().take();
-    if mine == GAME && other.is_none() {
+    let directed = std::mem::take(&mut *DIRECTED.lock().unwrap());
+    if mine == GAME && other.is_none() && directed.is_empty() {
         return;
     }
     crate::scriptthread::run(move || {
@@ -362,6 +428,11 @@ pub fn reset() {
         }
         if let Some((h, _)) = other.filter(|o| exists(o.0)) {
             apply_once(h, GAME);
+        }
+        for (_, h, _) in directed {
+            if exists(h) {
+                apply_once(h, GAME);
+            }
         }
     });
 }
@@ -394,6 +465,21 @@ pub fn frame() {
             THEIRS.store(GAME, Ordering::Relaxed);
         }
     }
+    let directed = DIRECTED.lock().unwrap().clone();
+    if directed.is_empty() {
+        return;
+    }
+    let mut gone = Vec::new();
+    for (e, h, k) in directed {
+        if exists(h) {
+            apply_frame(h, k);
+        } else {
+            gone.push(e);
+        }
+    }
+    if !gone.is_empty() {
+        DIRECTED.lock().unwrap().retain(|e| !gone.contains(&e.0));
+    }
 }
 
 #[cfg(test)]
@@ -413,5 +499,27 @@ mod tests {
         assert_eq!(preset_hash(26), Some(0x8ABF_53AE));
         assert_eq!(preset_hash(37), Some(0xE1F7_C699));
         assert!((1..N).all(|k| name(k) != "game"));
+    }
+
+    #[test]
+    fn director6_keys_round_trip() {
+        for k in 0..N {
+            assert_eq!(parse_key(key(k)), Some(k), "{}", key(k));
+            assert!(KEYS[..k].iter().all(|o| *o != key(k)), "duplicate key {}", key(k));
+            assert!(!key(k).contains(char::is_whitespace));
+        }
+        assert_eq!(parse_key("Slow stroll"), Some(STROLL));
+        assert_eq!(parse_key("LOW-STAMINA"), Some(21));
+        assert_eq!(parse_key("tired"), Some(15));
+        assert_eq!(parse_key("moonwalk"), None);
+        assert_eq!(key(99), "game");
+        // KEYS agree with the hash tables' names
+        for (k, n) in LOCO {
+            assert_eq!(key(k), n);
+        }
+        for (k, n) in PRESET {
+            // director6 keys (15..=18) drop the default_ prefix; later presets keep the full name
+            assert!(n == key(k) || n == format!("default_{}", key(k)), "{k}: {n}");
+        }
     }
 }

@@ -1601,18 +1601,112 @@ pub fn delete_vehicles(g: &Game, cars: &[u64]) -> usize {
     n
 }
 
-pub fn seat_driver(g: &Game, ped: u64, veh: u64) -> bool {
-    let base = g.base;
-    let by_cmd = crate::scriptthread::call(move || {
-        let (p, v) = (crate::scriptthread::handle_of(base, ped), crate::scriptthread::handle_of(base, veh));
-        crate::scriptthread::native(0x61E3_F9C2_08A4_F29D, &[p[0], p[1], v[0], v[1], u64::from(u32::MAX)])
+// seating (natives-gta6-merged.json; cells: entity = 2, then the rest)
+const SET_PED_INTO_VEHICLE: u64 = 0x61E3_F9C2_08A4_F29D;
+const TASK_WARP_PED_INTO_VEHICLE: u64 = 0xEE3A_097B_6582_F6EB;
+const IS_PED_IN_VEHICLE: u64 = 0xD864_4624_5C11_B5F8;
+const IS_VEHICLE_SEAT_FREE: u64 = 0x355B_131B_1FAD_3E4E;
+const IS_ENTITY_A_VEHICLE: u64 = 0xA033_13B3_3C26_950B;
+const IS_ENTITY_A_PED: u64 = 0xD225_B15A_307E_896E;
+const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
+/// Seat -1 (driver) and -2 (any free seat) as the int cell.
+pub const SEAT_DRIVER: u64 = 0xffff_ffff;
+pub const SEAT_ANY: u64 = 0xffff_fffe;
+/// SET_PED_INTO_VEHICLE can apply on a later frame: how long each way gets before the next.
+const SEAT_WAIT: std::time::Duration = std::time::Duration::from_millis(800);
+
+/// How the ped ended up (seat_ped).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seated {
+    /// In the vehicle (by the native, the warp task or the engine call).
+    Yes,
+    /// The ped or vehicle no longer exists (or is not a ped / vehicle): nothing was called.
+    Gone,
+    /// Every way was tried and the ped is still not in it.
+    No,
+}
+
+/// Handles of a live ped and a live vehicle, checked on the script thread right before use, or None.
+fn seat_handles(base: u64, ped: u64, veh: u64) -> Option<([u64; 2], [u64; 2])> {
+    let yes = |id: u64, a: &[u64]| crate::scriptthread::native(id, a).is_some_and(|r| r[0] & 0xff != 0);
+    let (p, v) = (crate::scriptthread::handle_of(base, ped), crate::scriptthread::handle_of(base, veh));
+    let ok = |h: [u64; 2]| h[0] != 0 && h[0] as u32 != u32::MAX && yes(DOES_ENTITY_EXIST, &h);
+    (ok(p) && ok(v) && yes(IS_ENTITY_A_PED, &p) && yes(IS_ENTITY_A_VEHICLE, &v)).then_some((p, v))
+}
+
+/// Script thread: Some(in it) for a live pair, None when either is gone.
+fn ped_in(base: u64, ped: u64, veh: u64) -> Option<bool> {
+    crate::scriptthread::call(move || {
+        let (p, v) = seat_handles(base, ped, veh)?;
+        Some(crate::scriptthread::native(IS_PED_IN_VEHICLE, &[p[0], p[1], v[0], v[1], 0, 0, 0]).is_some_and(|r| r[0] & 0xff != 0))
     })
-    .flatten();
-    if by_cmd.is_some() {
-        return true;
+    .flatten()
+}
+
+/// Polls ped_in for up to SEAT_WAIT. Off the script thread only (on it, one check).
+fn wait_in(base: u64, ped: u64, veh: u64) -> Option<bool> {
+    let end = std::time::Instant::now() + SEAT_WAIT;
+    loop {
+        match ped_in(base, ped, veh) {
+            Some(false) if !crate::scriptthread::on_script_thread() && std::time::Instant::now() < end => {
+                if !crate::nap(std::time::Duration::from_millis(100)) {
+                    return Some(false);
+                }
+            }
+            r => return r,
+        }
+    }
+}
+
+/// Which seat to ask for: the driver's when free (or when `driver` insists), else any free seat.
+pub fn seat_for(driver_free: bool, driver: bool) -> u64 {
+    if driver_free || driver { SEAT_DRIVER } else { SEAT_ANY }
+}
+
+/// Puts the ped at `ped` into the vehicle at `veh`, checking both still exist before every native
+/// and checking afterwards that it worked. Tries SET_PED_INTO_VEHICLE, then TASK_WARP_PED_INTO_VEHICLE,
+/// then the engine's seat call. `driver` = driver's seat only (spawned cars), else any free seat
+/// when the driver's is taken.
+pub fn seat_ped(g: &Game, ped: u64, veh: u64, driver: bool) -> Seated {
+    let base = g.base;
+    for warp in [false, true] {
+        let asked = crate::scriptthread::call(move || {
+            let (p, v) = seat_handles(base, ped, veh)?;
+            if crate::scriptthread::native(IS_PED_IN_VEHICLE, &[p[0], p[1], v[0], v[1], 0, 0, 0]).is_some_and(|r| r[0] & 0xff != 0) {
+                return Some(true);
+            }
+            let free = crate::scriptthread::native(IS_VEHICLE_SEAT_FREE, &[v[0], v[1], SEAT_DRIVER]).is_some_and(|r| r[0] & 0xff != 0);
+            let seat = seat_for(free, driver);
+            let id = if warp { TASK_WARP_PED_INTO_VEHICLE } else { SET_PED_INTO_VEHICLE };
+            crate::scriptthread::native(id, &[p[0], p[1], v[0], v[1], seat]);
+            Some(false)
+        })
+        .flatten();
+        match asked {
+            None => {
+                // the script thread did not run it (closed) or an entity is gone
+                if !crate::scriptthread::slot_live(ped) || !crate::scriptthread::slot_live(veh) {
+                    return Seated::Gone;
+                }
+                break;
+            }
+            Some(true) => return Seated::Yes,
+            Some(false) => match wait_in(base, ped, veh) {
+                Some(true) => return Seated::Yes,
+                None => return Seated::Gone,
+                Some(false) => log!("seat: {} did not put {ped:#x} in {veh:#x}", if warp { "TASK_WARP_PED_INTO_VEHICLE" } else { "SET_PED_INTO_VEHICLE" }),
+            },
+        }
+    }
+    // last resort: the engine call the old seat_driver used, only on live pool slots
+    if !crate::scriptthread::slot_live(ped) || !crate::scriptthread::slot_live(veh) {
+        return Seated::Gone;
     }
     let g = *g;
-    crate::gamethread::call(move || unsafe {
+    let called = crate::gamethread::call(move || unsafe {
+        if !crate::scriptthread::slot_live(ped) || !crate::scriptthread::slot_live(veh) {
+            return false;
+        }
         let comp_of: unsafe extern "system" fn(u64) -> u64 = std::mem::transmute(g.base + 0x01b6_1240);
         let seat: unsafe extern "system" fn(u64, u64, u32, u64, f32) = std::mem::transmute(g.base + 0x0162_8870);
         let c = comp_of(ped);
@@ -1621,7 +1715,20 @@ pub fn seat_driver(g: &Game, ped: u64, veh: u64) -> bool {
         }
         c != 0
     })
-    .unwrap_or(false)
+    .unwrap_or(false);
+    match (called, wait_in(base, ped, veh)) {
+        (_, Some(true)) => Seated::Yes,
+        (_, None) => Seated::Gone,
+        _ => {
+            log!("seat: {ped:#x} is still not in {veh:#x} after every way");
+            Seated::No
+        }
+    }
+}
+
+/// The ped in the driver's seat of `veh` (spawned cars); true once it is really in.
+pub fn seat_driver(g: &Game, ped: u64, veh: u64) -> bool {
+    seat_ped(g, ped, veh, true) == Seated::Yes
 }
 
 pub fn set_dirt_colour(g: &Game, veh: u64, rgb: [f32; 3]) -> bool {

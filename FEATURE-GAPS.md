@@ -11,7 +11,7 @@ Legend: **present** / **partial** / **missing**
 | Player | god mode, never wanted, heal/armor, stamina, fast run/swim, super jump, noclip, ragdoll off, model change, invisibility, alpha | **partial** | God mode, proofs, stamina, fast run, strength, no ragdoll, noclip, fly, heal, armor and model swap are present. Missing: super jump, fast swim, invisibility toggle, player alpha, explosive melee. |
 | Vehicle | spawn by list or name, spawn inside, god mode, repair/flip, boost, mods/LSC, colours, neon, plates, doors, seat belt, drive on water, handling editor, persistent vehicles | **partial** | Spawn, bring, repair, flip, max out, boost, invincible, paint, dirt, doors, engine, lights, handling sliders and own-car garage are present. Missing: neon, plate text, wheel and tyre types, drift and seat-belt toggles, drive on water, horn boost, rainbow paint, vehicle weapons, saved vehicle presets. |
 | Weapons | give all, infinite ammo, no reload, explosive/fire ammo, one-hit kill, attachments and tints, gravity gun, weapon in vehicle | **partial** | Give all, infinite ammo, no reload, fire and explosive bullets, weapons anywhere are present. Missing: attachments and tints, one-hit kill, damage multiplier, gravity or delete gun, rapid fire. |
-| World / time / weather | time set or freeze, time scale, weather, wind, snow, blackout, gravity, clear area, peds and traffic density, riot | **partial** | Time, weather, slow motion, traffic and people density, riot, clear area are present. Missing: time freeze or lock, wind, blackout, moon gravity, water and wave height. |
+| World / time / weather | time set or freeze, time scale, weather, wind, snow, blackout, gravity, clear area, peds and traffic density, riot | **partial** | Time, weather, slow motion, traffic and people density, riot, clear area are present. Missing: water height. Low gravity (playerx) and Calm water (wave scale) added in gaps7, untested in game. |
 | Teleports | waypoint, objective, saved locations, preset location list, interiors and IPLs, coordinates entry | **partial** | Waypoint, objective, forward, up and 10 saved positions are present. Missing: a preset list of landmarks, interiors and IPL loading, typing coordinates. |
 | Peds / bodyguards | spawn ped by model, bodyguards with weapons and formation, ped tasks, clone, enemies, ped god mode | **present** | People section: spawn, enemies, copy, saved people, bodyguards, nearby actions. Missing: bodyguard formation and per-bodyguard weapon choice. |
 | Object spooner (Menyoo) | place, move, rotate, freeze, attach objects, save and load maps (XML), entity database | **partial** | Director places people, props, buildings and vehicles, moves, rotates, freezes, saves and loads. Missing: attach entity to entity or bone, Menyoo XML import, multi-select group move. |
@@ -178,6 +178,60 @@ Needs live testing:
 - Spawn placement: new guards stand in the chosen shape, on the ground, facing your way.
 - Weapons: a fresh guard holds the chosen weapon; a guard already out gets the new loadout added, but may keep holding an older weapon if the game rates it better (spawn again to be sure). "Heavy weapon" (lo_air_final_kordell_heavy) and "Sniper rifle" (lo_coa_ship_sniper) are named from the loadout names only.
 - Phone off: the phone button does nothing with it on, and during Play as with it off (label shows the auto state); the menu and its pad keys still work; a story call still rings (expected; look for the log line).
+
+## Added (gaps6) 2026-12-08 (branch gaps6 from main 18e340b; experimental, not tested in game)
+
+Every hash below is in `openrage/assets/gta6_script_names/natives-gta6-merged.json` (object = 2 cells, hash or array pointer = 1 cell).
+
+| Row | Where | How | Natives (hash, cells, confidence) |
+|---|---|---|---|
+| Weapon part (slider) | Weapons, id 4222 (`weaponmods::PART`) | Reads the parts on the weapon in your hand, adds the ones taken off here, Left / Right picks one (shown as `k / n 0xHASH (on/off)`) | GET_CURRENT_PED_WEAPON_ENTITY_INDEX (already used); 0xA090BB4E508ADB54 (3, ret 1, unnamed, estimate "_GET_MODIFIER_KEYS_OF_OBJECT" low, fills a script array) |
+| Take the picked part off / put it back | Weapons, id 4223 (`weaponmods::PART_TOGGLE`) | Enter: part on -> removed with the one-hash native; part taken off here -> added back as a one-element array; result re-checked and logged | _IS_WEAPON_MOD_ON_WEAPON_OBJECT 0x0BBE7D0D80981DB3 (3, ret 1, exe-behaviour-medium); _REMOVE_WEAPON_OBJECT_COMPONENT 0x097C22FBD51D88D4 (3, ret 1, exe-behaviour-medium); _ADD_WEAPON_OBJECT_COMPONENTS 0x7EB4D8252084C7E1 (3, ret 1, exe-ghidra-medium) |
+| Tyres (catalog cycle) | Vehicle looks, id 4204 (`vehlooks`, 5th kind) | Like Wheels, but only the catalog slots tyres 0x85BE39BE, tyre 0x6D3A1CE5, tire 0xE8A4BB1E (joaat checked in `vehlooks::tests`) | No new native (spawn::install_item, as the other vehlooks rows) |
+
+Safety for the part natives: the VI script-array layout is still unverified. Arrays are passed GTA V style (cell 0 = count, one 8-byte cell per hash) inside a 512-cell zeroed buffer; a read that writes past 32 parts, gives a count over 32, a zero hash or a value over 32 bits switches the parts rows off for the session (label "off (see log)", raw head of the buffer logged). `PARTS_ENABLED` in weaponmods.rs turns them off at build time. No devcmds were added (weaponmods has none).
+
+Still missing:
+- **Adding new attachments** (scope on a bare gun): no list of VI part hashes exists (no item names for scopes / suppressors / grips in names-text.tsv; VI uses weaponpreset_ / weaponkit_ items). Only parts the weapon already has can be taken off and put back. Once the part read works in game, its logged hashes are the start of such a list.
+- **Wheel type, custom tyres, tyre smoke**: the table has no wheel-type, custom-tyre or tyre-smoke native (searched WHEEL, TYRE, TIRE, RIM, SMOKE, MOD_KIT). Tyre-related natives that exist are damage / burst ones (SET_VEHICLE_TYRES_CAN_BURST is already Bulletproof in toggles.rs) and the unnamed low-confidence _SET_TYRE_TRACTION_MODE 0x26C8AB6462ED073B (only three model hashes; not used). Tyre and rim looks are catalog items: Wheels (all wheel slots) and the new Tyres row.
+
+Translations: 9 new strings in ru, tr and zh-CN, **translated by Claude** (AI, not checked by a native speaker).
+
+Tests: 241 passed, 1 ignored (new: weaponmods array parsing, merge and cycling, ids; vehlooks tyre slot hashes).
+
+Needs live testing:
+- Weapon part with a gun that has a visible part (scope or suppressor, e.g. a mission weapon): the list is not empty, the row is not switched off, and the log line "weaponmods: weapon ... parts on [...]" shows plausible 32-bit hashes. With a bare pistol: "this weapon has none", no crash.
+- Take off: the part vanishes from the model (and a suppressor stops suppressing); Enter again puts it back. "no change" means the call did nothing.
+- Switch weapons between picks: the list resets for the new weapon; a stale pick does not touch the new weapon.
+- If the game crashes on the first pick, set `PARTS_ENABLED = false` and note it here (array layout wrong).
+- Tyres on a few cars: some models have none ("this model has none"); the ones with items change the tyre look.
+
+## Added (gaps7) 2026-12-08 (branch gaps7 from integrate15 758dd1f; experimental, not tested in game)
+
+Hashes are in `openrage/assets/gta6_script_names/natives-gta6-merged.json` under the name given (cells, confidence).
+
+| Row | Where | How | Natives (hash, cells, confidence) |
+|---|---|---|---|
+| Low gravity (slider: game, half, Mars, Moon) | Player, id 4245 (`playerx::MOON`) | No gravity-scale native exists (SET_PED_GRAVITY and SET_VEHICLE_GRAVITY only take on/off), so it is rebuilt: each script frame while you are on foot and in the air (not noclip / jetpack), (1 - k) of that frame's fall speed (9.81 * dt, dt clamped to 0.1 s) is given back as upward velocity. Switches itself off for the session (label "off (see log)", log line "playerx: low gravity switched off: ...") on a non-finite or over-150 m/s velocity read, or after 20 s in the air; moving the slider clears that | IS_ENTITY_IN_AIR 0xB68DFF497791C813 (2, ret 1, listing, 343 calls); GET/SET_ENTITY_VELOCITY (already used by Super jump) |
+| Calm water (slider: game, flat, low waves) | World, id 4004 (`worldx::WAVES`) | Every 2 s (worldx tick, like Wind) sets the wave scale 0.0 / 0.4; game / Reset everything / unload set 1.0 (GTA V's default) back. If the call does not run the row switches off ("off (see log)") | SET_CALMED_WAVE_HEIGHT_SCALER 0x72311B09CC69CACF (1 float, context+layout, 2 script calls) |
+
+Skipped (no credible native):
+- **Vehicle weapons**: GET/SET_CURRENT_PED_VEHICLE_WEAPON (listing) only pick a weapon the vehicle already has; there is no native to add one. Shooting from the car could reuse SHOOT_SINGLE_BULLET_BETWEEN_COORDS (listing, combat.rs), but no VI rocket / heavy weapon hash is known in the repo or mod-src, and no vehicle horn / fire input hash is checked.
+- **IPLs / interiors**: REQUEST_IPL_HASH 0x85651925A68983A5, REMOVE_IPL_HASH 0x4BFEB469A5C1A308, IS_IPL_ACTIVE_HASH 0xEF42C48328864646 are all listing, but no IPL hash or name list exists in the repo or mod-src (only the native entries; no decompiled call sites were found), so a menu would have nothing to load.
+- **Robbery cooldown reset**: _SET_COOLDOWN_EXPIRY_TIME 0x558F3B7015323155 / _TRY_START_COOLDOWN (exe-behaviour-medium) take cooldown ids nobody has named; _FORCE_RESET_ROBBERY_SITE 0xEF59D745E01C1081 is unnamed with a low-confidence estimate. Writing guessed cooldowns could corrupt saved progress.
+- **Map blips, mobile radio, radar-only toggle**: unchanged since gaps3 / gaps5 (see those Skipped lists); the native search found nothing new.
+
+Translations: 9 new strings and the Player / World section descriptions in ru, tr and zh-CN, **translated by Claude** (AI, not checked by a native speaker).
+
+Tests: 250 passed, 1 ignored (new: playerx low-gravity math, odd-read check and slider/auto-off; worldx calm-water slider and auto-off; apply keeps the calm-water undo bit).
+
+In-game check list:
+- [ ] Low gravity Moon: a normal jump goes much higher and lands slowly; a fall from a roof is slow. Half / Mars feel in between.
+- [ ] Low gravity does nothing in a car, in noclip or with the jetpack; game puts normal falling back at once.
+- [ ] Low gravity: ragdoll / parachute / falling off a cliff do not fling you or stick you in the air; no "low gravity switched off" line in worldsmith.log unless something was odd.
+- [ ] Calm water flat: open-sea waves go flat within 2 s (check from a boat and the shore); low waves are visibly smaller; game brings normal waves back.
+- [ ] Calm water: if nothing changes, the scaler may only apply in "calmed" areas or need a different value range; note it here. If the row shows "off (see log)", the native did not run.
+- [ ] Reset everything and unload put normal gravity and waves back.
 
 ## Walk style: more named loco types and presets (2026-12-08, experimental, not tested in game)
 

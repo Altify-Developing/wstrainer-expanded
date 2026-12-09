@@ -239,3 +239,53 @@ Check live:
 6. Group roles: `[kneel_team]` with `lift = -0.5`, `group team_photo`.
 Risks: none new on the game side (only the existing pose path). A file with big angles can still look wrong (limits only keep it
 inside what the hook already accepts).
+
+## director6 (branch director6 off integrate16, worktree worldsmith-director6, commit b2047f1; not run in game)
+Picked from the open items: a walk style per Director person that is saved with the scene, two more group arrangements
+(pairs facing each other, half circle), and everyday sitting / crouching poses that cannot sink a limb into the ground.
+Nothing sexual; no new natives (walk.rs's existing loco / pace natives only); no new animations; existing poses and their
+poses.toml tuning are unchanged.
+
+Walk style per person (core/src/walk.rs, director.rs):
+- New Director row "Walk style" (id 761, after Pose): Left/Right picks any of walk.rs's 22 styles, Enter gives it to the
+  selected person, or to every marked person when "Move mode moves the marked group" is on. The label shows the selected
+  person's current style. The old People > Walk style (selected person) row now keeps a separate style per Director
+  person instead of resetting the previous one; it still works as before for non-Director people.
+- Saved in `director-<name>.txt` as extra lines after the attach lines: `walk <item#> <style word>` (words: game stroll
+  brisk hurried walk_only drunk injured normal relaxed slow sad nervous scared angry dazed tired exhausted brave cautious
+  drugged anxious low_stamina). `dir load` re-applies them; `dir dup` copies them. Older builds count walk lines as
+  failed and load everything else. Menyoo export / import and presets do not carry walk styles.
+- Deleting a person, Clear and Reset everything stop driving its walk (Reset clears every Director walk).
+- devcmd: `dir walk` (lists styles), `dir walk <style>`, `dir group walk <style>`.
+
+Arrange (Director > Arrange the marked group, `dir arrange pairs|arc [size] [ground]`):
+- pairs: two rows face to face across the selected item's facing, 1 m apart along a row, rows 1.2 m apart (size =
+  row distance); each person faces the partner opposite. Odd count: the extra one ends row one.
+- arc (half circle): everyone on a 120 degree arc behind a focus point ahead of the group, facing it (audience, photo
+  crowd, someone giving a talk at the focus). Radius from the count (at least 2 m); size = radius. Undo works as before.
+
+Poses (core/src/moves.rs, `pose <name>`, Director Pose row): sit_ledge (seat about 0.45 m), sit_hug_knees,
+sit_lean_back (on the hands), crouch, lean_rail (rail about 1.1 m), phone_ear, hands_back, beckon. Data in SPECS like
+poses4, tunable in poses.toml. New floor model (`lowest`, `floor_clamp`): an upright stick figure (hip 0.97 m, thigh /
+shin 0.45, sole, kneecap, buttocks, hands); every tick these director6 poses are raised so no modelled point is below the
+ground (never lowered; lying / pitched poses are not modelled). Only director6 poses are clamped.
+
+Tests: moves director6_floor_model_basics, director6_no_limb_through_the_ground (every new pose at intensities
+-1..9 and NaN stays above ground; ground poses rest within 6 cm of it; the ledge seat is 0.38..0.52 m; standing poses
+keep the root), director6_clamp_leaves_older_poses_alone; director director6_pairs_face_each_other,
+director6_arc_faces_the_focus, director6_walk_lines_round_trip; walk director6_keys_round_trip.
+cargo test --release --workspace: 265 + 2 passed, 0 failed, 1 ignored. New strings in en / ru / tr / zh-CN.
+
+Check live:
+1. Spawn two people, select one, Director > Walk style: Injured, Enter; select the other, Drunk, Enter. Send both
+   walking (an action that moves, or push them): each keeps its own walk. `dir save w1`, `dir clear`, `dir load w1`:
+   log "N walk styles", both walk the same again. Open director-w1.txt: two `walk` lines.
+2. Mark both, Move mode moves the marked group on, Walk style: Brisk, Enter: both change.
+3. Four people marked: `dir arrange pairs`, `dir arrange pairs 2`, `dir arrange arc`, `dir arrange arc 4 ground`,
+   then `dir undo`. Partners should look at each other; the arc should all look at one point.
+4. `pose sit_ledge` by a bench (buttocks on the seat, feet on the ground), `pose sit_hug_knees`, `pose sit_lean_back`,
+   `pose crouch` on open ground (nothing under the ground, not floating more than a few cm), `pose lean_rail` at a
+   railing, `pose phone_ear`, `pose hands_back`, `pose beckon`. Try `pose crouch 0.5` and `1.5`: still on the ground.
+Risks: the floor model's lengths are guesses (if poses float or sink by a constant, tune HIP_Z); SET_PED_* pace
+overrides on a ped running an action may be ignored by the task; forearm signs for hands_back / phone_ear are first
+guesses as in poses4.

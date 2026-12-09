@@ -211,6 +211,7 @@ pub fn reset_all(g: &Game) -> String {
     crate::handling::restore_all();
     crate::handling_lab::restore_all();
     crate::vehmods::restore_all();
+    crate::weaponmods::reset();
     crate::robbery::set_keep(0);
     crate::robbery::reset_sched();
     crate::events::reset_auto();

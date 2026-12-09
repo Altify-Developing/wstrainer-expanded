@@ -26,8 +26,7 @@ use crate::log;
 use crate::scriptthread::native;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const START_NEW_SCRIPT_WITH_NAME_HASH: u64 = 0x5ACC_C56D_14E3_983C;
 const SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED: u64 = 0x9837_C9E1_AF8D_C5EA;
@@ -146,6 +145,20 @@ const COOLS: [u64; 7] = [0, 5, 10, 20, 30, 60, 120];
 static SCHED_LAST: AtomicU64 = AtomicU64::new(0);
 /// Game hour seen at the last tick (hour mode fires on the change to HOUR_AT); 99 = not read yet.
 static PREV_HOUR: AtomicU64 = AtomicU64::new(99);
+/// Unix seconds of the last game-clock read (hour mode): the worker ticks every 50 ms, and a
+/// blocking script-thread call each tick for the whole session is not needed to see an hour change.
+static HOUR_READ: AtomicU64 = AtomicU64::new(0);
+const HOUR_EVERY: u64 = 5;
+
+/// Hour mode: is it time to read the game clock again (and note the read)?
+fn hour_read_due(at: u64) -> bool {
+    let last = HOUR_READ.load(Ordering::Relaxed);
+    if last != 0 && at.saturating_sub(last) < HOUR_EVERY && at >= last {
+        return false;
+    }
+    HOUR_READ.store(at, Ordering::Relaxed);
+    true
+}
 /// Unix seconds of the last availability refresh.
 static AVAIL_AT: AtomicU64 = AtomicU64::new(0);
 /// Per target: bit 0 checked, bit 1 in the game files, bit 2 loaded.
@@ -269,6 +282,7 @@ pub fn set_mode(m: usize) -> String {
     MODE.store(m % MODES_N, Ordering::Relaxed);
     SCHED_LAST.store(now(), Ordering::Relaxed);
     PREV_HOUR.store(99, Ordering::Relaxed);
+    HOUR_READ.store(0, Ordering::Relaxed);
     label(SCHED)
 }
 
@@ -404,6 +418,9 @@ fn sched_tick(g: &Game) {
             SCHED_LAST.store(at, Ordering::Relaxed);
         }
         2 => {
+            if !hour_read_due(at) {
+                return;
+            }
             let Some(h) = on_thread(|| native(GET_CLOCK_HOURS, &[]).map(|r| r[0] & 0xffff_ffff)).flatten() else { return };
             let prev = PREV_HOUR.swap(h, Ordering::Relaxed);
             if h != HOUR_AT.load(Ordering::Relaxed) || prev == h || prev == 99 {
@@ -420,8 +437,6 @@ fn sched_tick(g: &Game) {
 
 /// (target index, thread id) of what we started.
 static STARTED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
-/// Our own menu start threads (off the menu thread), joined on unload.
-static THREADS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
 fn hash(i: usize) -> u64 {
     u64::from(joaat(TARGETS[i].1))
@@ -562,17 +577,17 @@ pub fn label(t: usize) -> String {
 
 pub fn help(t: usize) -> &'static str {
     match t {
-        CHECK => "Counts which robbery programs the game has",
-        KEEP => "0 to 5: restarts free-roam stickups, smash and grabs, store and illegal jobs every 30 s (experimental)",
-        STOP => "Ends every robbery program worldsmith started",
-        SCHED => "Left / Right: off, every N real minutes, or when the game clock reaches the hour below (saved)",
-        EVERY => "Left / Right: minutes between scheduled robberies (real time, saved)",
-        HOUR => "Left / Right: game hour at which the scheduler starts one robbery (saved)",
-        PICK => "Left / Right: what the scheduler starts: free-roam in turn, a random one, or one robbery (saved)",
-        COOL => "Left / Right: worldsmith's own wait before the scheduler starts the same robbery again (the game's cooldown was not found)",
-        RESET_CD => "Clears worldsmith's cooldown on every robbery (the game's own state is untouched)",
-        STATUS => "Checks which robbery programs the game has and has loaded; rows show it with cooldown and last start",
-        _ => "Starts this robbery program now if the game has it loaded (experimental, no teleport: locations unknown)",
+        CHECK => tr("Counts which robbery programs the game has"),
+        KEEP => tr("0 to 5: restarts free-roam stickups, smash and grabs, store and illegal jobs every 30 s (experimental)"),
+        STOP => tr("Ends every robbery program worldsmith started"),
+        SCHED => tr("Left / Right: off, every N real minutes, or when the game clock reaches the hour below (saved)"),
+        EVERY => tr("Left / Right: minutes between scheduled robberies (real time, saved)"),
+        HOUR => tr("Left / Right: game hour at which the scheduler starts one robbery (saved)"),
+        PICK => tr("Left / Right: what the scheduler starts: free-roam in turn, a random one, or one robbery (saved)"),
+        COOL => tr("Left / Right: worldsmith's own wait before the scheduler starts the same robbery again (the game's cooldown was not found)"),
+        RESET_CD => tr("Clears worldsmith's cooldown on every robbery (the game's own state is untouched)"),
+        STATUS => tr("Checks which robbery programs the game has and has loaded; rows show it with cooldown and last start"),
+        _ => tr("Starts this robbery program now if the game has it loaded (experimental, no teleport: locations unknown)"),
     }
 }
 
@@ -594,31 +609,6 @@ pub fn activate(g: &Game, t: usize) -> String {
             tr("starting {name}...").replacen("{name}", TARGETS[t - FIRST].1, 1)
         }
         _ => String::new(),
-    }
-}
-
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
-
-/// On unload, after lib's STOP is set and scriptthread::remove has closed the queue (pending
-/// calls return at once, request_and_start and run_task stop waiting on `stopping`/`nap`): wait up to
-/// SHUTDOWN_WAIT for our start threads, the same as events::shutdown. A thread still running
-/// when the DLL goes crashes the game.
-pub fn shutdown() {
-    let v = std::mem::take(&mut *THREADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-    let end = Instant::now() + SHUTDOWN_WAIT;
-    while v.iter().any(|h| !h.is_finished()) && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mut left = 0;
-    for h in v {
-        if h.is_finished() {
-            let _ = h.join();
-        } else {
-            left += 1;
-        }
-    }
-    if left != 0 {
-        log!("robbery: {left} start thread(s) still running at unload");
     }
 }
 
@@ -772,6 +762,33 @@ mod tests {
         assert!(state(3).contains("last ok"));
         reset_cooldown(None);
         assert_eq!(cooldown_left(3, now()), 0);
+    }
+
+    /// Every robbery and event row's help, and the slider values shown, has a translation in every locale.
+    #[test]
+    fn robbery_and_event_rows_are_translated() {
+        use super::*;
+        let mut keys: Vec<&str> = IDS.iter().map(|&t| crate::lang::english(|| help(t))).collect();
+        keys.extend((1..MODES_N).map(mode_name));
+        keys.extend(["next free-roam in turn", "random free-roam", "Stop event", "start here", "teleport to event spot", "teleport, then start"]);
+        keys.extend(crate::events::IDS.iter().map(|&t| crate::lang::english(|| crate::events::help(t))));
+        for l in crate::lang::LANGS {
+            for k in &keys {
+                assert!(l.strings.iter().any(|e| e.0 == *k), "{}: no translation for {k:?}", l.code);
+            }
+        }
+    }
+
+    #[test]
+    fn hour_mode_reads_the_clock_at_most_every_few_seconds() {
+        use super::*;
+        HOUR_READ.store(0, Ordering::Relaxed);
+        assert!(hour_read_due(1000));
+        assert!(!hour_read_due(1000));
+        assert!(!hour_read_due(1000 + HOUR_EVERY - 1));
+        assert!(hour_read_due(1000 + HOUR_EVERY));
+        // a clock that went back does not stall the reads
+        assert!(hour_read_due(10));
     }
 
     #[test]

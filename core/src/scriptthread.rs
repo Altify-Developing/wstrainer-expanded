@@ -201,6 +201,7 @@ fn trampoline(back: u64) -> Vec<u8> {
 
 pub fn install(g: &Game) {
     GAME_BASE.store(g.base, Ordering::SeqCst);
+    POOL_TABLE.store(g.base + g.build.offsets.entity_pools, Ordering::SeqCst);
     let h = HANDLERS.get_or_init(|| scan(g.base));
     let Some(&site) = h.get(&PLAYER_PED_ID) else { return log!("scriptthread: {} commands bound, PLAYER_PED_ID not among them", h.len()) };
     if crate::vmhook::patch(site, EXPECT, trampoline, 2) {
@@ -329,6 +330,9 @@ pub fn entity_cmd(base: u64, ent: u64, id: u64, rest: &[u64]) -> Option<[u64; 4]
     let rest = rest.to_vec();
     call(move || {
         let h = handle_of(base, ent);
+        if h[0] == 0 {
+            return None;
+        }
         native(id, &[&h[..], &rest].concat())
     })
     .flatten()
@@ -342,7 +346,61 @@ pub fn to_v3(r: &[u64]) -> [f32; 3] {
     [f32::from_bits(r[0] as u32), f32::from_bits((r[0] >> 32) as u32), f32::from_bits(r[1] as u32)]
 }
 
+/// Address of the game's entity pool table (entity_pools[0]); 0 until install.
+static POOL_TABLE: AtomicU64 = AtomicU64::new(0);
+/// The vehicle (2), ped (3) and object (4) pools: same header layout (people::PedPool).
+const CHECKED_POOLS: [u64; 3] = [2, 3, 4];
+/// Stale addresses refused by handle_of (logged for the first few).
+static REFUSED: AtomicUsize = AtomicUsize::new(0);
+
+/// Where `ent` falls in a pool of `cap` slots of `stride` bytes at `storage`: None = outside the
+/// pool, Some(None) = inside but not on a slot start, Some(Some(i)) = slot i.
+fn slot_index(storage: u64, stride: u64, cap: u32, ent: u64) -> Option<Option<u64>> {
+    if storage == 0 || stride == 0 || ent < storage || ent >= storage + stride * u64::from(cap) {
+        return None;
+    }
+    let off = ent - storage;
+    Some((off % stride == 0).then_some(off / stride))
+}
+
+/// False when `ent` lies in the vehicle, ped or object pool's storage but its slot is free (the
+/// entity was deleted or streamed out) or it is not a slot start. True otherwise, including
+/// addresses outside every pool (the check only refuses what it can prove stale).
+pub fn slot_live(ent: u64) -> bool {
+    let table = POOL_TABLE.load(Ordering::Relaxed);
+    if table == 0 {
+        return true;
+    }
+    let ptr = |a: u64| read::<u64>(a).filter(|&v| crate::mem::ptr_ok(v)).unwrap_or(0);
+    for n in CHECKED_POOLS {
+        let pool = ptr(table + n * 8);
+        if pool == 0 {
+            continue;
+        }
+        let (storage, stride, cap) = (ptr(pool), u64::from(read::<u32>(pool + 8).unwrap_or(0)), read::<u32>(pool + 0xc).unwrap_or(0));
+        match slot_index(storage, stride, cap, ent) {
+            None => continue,
+            Some(None) => return false,
+            Some(Some(i)) => {
+                let (flags, occ) = (ptr(pool + 0x28), read::<u32>(pool + 0x30).unwrap_or(0));
+                return flags != 0 && occ != 0 && read::<u32>(flags + i * 4).is_some_and(|f| f & occ == occ);
+            }
+        }
+    }
+    true
+}
+
+/// Script handle of the entity at `ent`, or [0, 0] when the address is 0 or names a freed pool
+/// slot. A stale address made the game's handle lookup return a dead object, and the next native
+/// on it (GET_ENTITY_MODEL in the partner scans) crashed in its type check at larp-image+0xc5169d.
 pub fn handle_of(base: u64, ent: u64) -> [u64; 2] {
+    if ent == 0 || !slot_live(ent) {
+        let n = REFUSED.fetch_add(1, Ordering::Relaxed);
+        if ent != 0 && (n < 10 || n % 500 == 0) {
+            log!("scriptthread: handle_of({ent:#x}) refused, the entity is gone (stale address #{})", n + 1);
+        }
+        return [0, 0];
+    }
     let mut h = [0u64; 2];
     let f: unsafe extern "system" fn(u64, *mut [u64; 2], i32) = unsafe { std::mem::transmute(base + 0x002a_6520) };
     unsafe { f(ent, &mut h, 2) };
@@ -359,6 +417,22 @@ pub const IS_PED_SITTING_IN_ANY_VEHICLE: u64 = 0x1246_0107_7D95_5A79;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slot_index_finds_slot_starts_only() {
+        assert_eq!(slot_index(0x1000, 0x100, 4, 0x0fff), None);
+        assert_eq!(slot_index(0x1000, 0x100, 4, 0x1400), None, "one past the last slot");
+        assert_eq!(slot_index(0x1000, 0x100, 4, 0x1000), Some(Some(0)));
+        assert_eq!(slot_index(0x1000, 0x100, 4, 0x1300), Some(Some(3)));
+        assert_eq!(slot_index(0x1000, 0x100, 4, 0x1340), Some(None));
+        assert_eq!(slot_index(0, 0x100, 4, 0x40), None);
+        assert_eq!(slot_index(0x1000, 0, 4, 0x1000), None);
+    }
+
+    #[test]
+    fn handle_of_refuses_null() {
+        assert_eq!(handle_of(0, 0), [0, 0]);
+    }
 
     #[test]
     fn run_on_the_script_thread_does_not_queue() {
