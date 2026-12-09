@@ -51,11 +51,11 @@ pub fn label(t: usize) -> String {
 
 pub fn help(t: usize) -> &'static str {
     match t {
-        PASS => "Skips stage after stage to the end (max 30). Game saves are blocked meanwhile and 5 min after; the next save you make keeps it. Back up your save first",
-        MAP => "Hides the map fog for this session. Saves are blocked 1 min; scripts may bring the fog back",
-        SKILLS => "Stamina never drains, best aim and driving for this session (not saved, reset on death or switch)",
-        BLOCK_SAVES => "On: every game save and autosave is refused until you turn it off. Progress is then lost on quit",
-        FREEROAM => "Open world only: holds back story missions, their markers and story calls, skips cutscenes. Game saves are blocked while on, so progress is lost on quit",
+        PASS => tr("Skips stage after stage to the end (max 30). Game saves are blocked meanwhile and 5 min after; the next save you make keeps it. Back up your save first"),
+        MAP => tr("Hides the map fog for this session. Saves are blocked 1 min; scripts may bring the fog back"),
+        SKILLS => tr("Stamina never drains, best aim and driving for this session (not saved, reset on death or switch)"),
+        BLOCK_SAVES => tr("On: every game save and autosave is refused until you turn it off. Progress is then lost on quit"),
+        FREEROAM => tr("Open world only: holds back story missions, their markers and story calls, skips cutscenes. Game saves are blocked while on, so progress is lost on quit"),
         _ => "",
     }
 }
