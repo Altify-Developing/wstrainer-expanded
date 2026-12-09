@@ -1274,6 +1274,9 @@ unsafe extern "C" fn api_delete_entity(h: *mut c_void, e0: u64, e1: u64) -> i32 
         !crate::people::delete([e0, e1]).contains("still there")
     };
     lock(&PEDS).retain(|&(p, e, _)| !(p == plugin && e == [e0, e1]));
+    // nothing still waits for it or remembers it: the game hands the handle out again, and the
+    // next ped with it must not come out armed, aiming or with an old order
+    forget_entity([e0, e1]);
     i32::from(gone)
 }
 
@@ -1604,14 +1607,22 @@ fn live(h: *mut c_void) -> Option<usize> {
     index_of(h).filter(|&i| lock(&PLUGINS).get(i).is_some_and(|p| !p.dead))
 }
 
+/// Drops every order and note about a plugin ped or vehicle that is gone.
+fn forget_entity(e: [u64; 2]) {
+    lock(&PED_MOVES).retain(|m| m.0 != e);
+    lock(&PED_WEAPONS).retain(|m| m.0 != e);
+    lock(&ARMED).retain(|m| *m != e);
+    lock(&PED_SEATS).retain(|m| m.0 != e && m.1 != e);
+    lock(&AIMS).retain(|m| m.0 != e);
+    lock(&PED_AIM_Q).retain(|m| *m != e);
+    lock(&PED_LEAVES).retain(|m| *m != e);
+}
+
 fn forget(index: usize) {
     let gone: Vec<[u64; 2]> = lock(&PEDS).iter().filter(|e| e.0 == index).map(|e| e.1).collect();
-    lock(&PED_MOVES).retain(|m| !gone.contains(&m.0));
-    lock(&PED_WEAPONS).retain(|m| !gone.contains(&m.0));
-    lock(&PED_SEATS).retain(|m| !gone.contains(&m.0) && !gone.contains(&m.1));
-    lock(&AIMS).retain(|m| !gone.contains(&m.0));
-    lock(&PED_AIM_Q).retain(|m| !gone.contains(m));
-    lock(&PED_LEAVES).retain(|m| !gone.contains(m));
+    for e in gone {
+        forget_entity(e);
+    }
     lock(&PEDS).retain(|e| e.0 != index);
     lock(&TICKS).retain(|c| c.plugin != index);
     lock(&KEYS).retain(|c| c.plugin != index);
@@ -1647,6 +1658,7 @@ pub fn unload_all() {
     lock(&PED_MOVES).clear();
     lock(&PED_SEATS).clear();
     lock(&PED_WEAPONS).clear();
+    lock(&ARMED).clear();
     lock(&AIMS).clear();
     lock(&PED_AIM_Q).clear();
     lock(&PED_LEAVES).clear();
@@ -2214,6 +2226,29 @@ mod tests {
         unsafe { (a.overlay_layer)(a.handle, OVERLAY_HIDDEN) };
         kill(index);
         OPEN.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_deleted_ped_leaves_no_order_or_note_behind() {
+        let (ped, car, other) = ([7u64, 1], [8u64, 1], [9u64, 1]);
+        queue_move((ped, [0.0; 3], 1.0, 0.0));
+        queue_move((other, [0.0; 3], 1.0, 0.0));
+        lock(&PED_WEAPONS).push((ped, 5));
+        lock(&ARMED).push(ped);
+        lock(&PED_SEATS).push((ped, car, 0));
+        lock(&PED_SEATS).push((other, car, 1));
+        lock(&AIMS).push((ped, [1.0; 3], true));
+        lock(&PED_AIM_Q).push(ped);
+        lock(&PED_LEAVES).push(ped);
+        forget_entity(ped);
+        assert!(lock(&PED_MOVES).iter().all(|m| m.0 != ped) && lock(&PED_MOVES).iter().any(|m| m.0 == other), "the others keep theirs");
+        assert!(!lock(&PED_WEAPONS).iter().any(|m| m.0 == ped) && !lock(&ARMED).contains(&ped), "a new ped with the handle is not taken for armed");
+        assert!(!lock(&AIMS).iter().any(|m| m.0 == ped) && !lock(&PED_AIM_Q).contains(&ped) && !lock(&PED_LEAVES).contains(&ped));
+        assert_eq!(lock(&PED_SEATS).len(), 1);
+        // the car goes: nobody is still told to sit in it
+        forget_entity(car);
+        assert!(lock(&PED_SEATS).is_empty());
+        forget_entity(other);
     }
 
     #[test]
