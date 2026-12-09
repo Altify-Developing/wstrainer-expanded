@@ -22,7 +22,7 @@ pub mod abi {
 
     /// Major changes break plugins; minor ones only add fields at the end of `Api`.
     pub const ABI_MAJOR: u32 = 1;
-    pub const ABI_MINOR: u32 = 3;
+    pub const ABI_MINOR: u32 = 4;
     pub const ABI_VERSION: u32 = ABI_MAJOR << 16 | ABI_MINOR;
     pub const INIT_SYMBOL: &str = "worldsmith_plugin_init";
 
@@ -212,6 +212,16 @@ pub mod abi {
         /// to `heading`. The game moves it (its own animation, gravity, collision). Queued: the
         /// latest order per ped is applied on the thread that owns the ped within a frame or two.
         pub ped_move: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, pos: *const f32, blend: f32, heading: f32) -> i32,
+
+        // ---- 1.4 ----
+        /// Not on the script thread: the paint (the game's paint hash, 0 if unknown) of a vehicle
+        /// within 300 m of the player.
+        pub vehicle_paint: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64) -> u32,
+        /// Not on the script thread: resprays a vehicle this plugin spawned with that paint hash.
+        pub set_vehicle_paint: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, paint: u32) -> i32,
+        /// Any thread: seats a ped this plugin spawned in a vehicle it spawned (`seat` -1 the
+        /// driver, 0.. passengers). Queued to the ped's own thread, like `ped_move`.
+        pub ped_seat: unsafe extern "C" fn(h: *mut c_void, p0: u64, p1: u64, v0: u64, v1: u64, seat: i32) -> i32,
     }
 
     pub const OVERLAY_HIDDEN: u32 = 0;
@@ -304,6 +314,8 @@ const MAX_PLUGIN_PEDS: usize = 64;
 type PedMove = ([u64; 2], [f32; 3], f32, f32);
 static PED_MOVES: Mutex<Vec<PedMove>> = Mutex::new(Vec::new());
 static PED_MOVES_BUSY: AtomicBool = AtomicBool::new(false);
+/// Seat orders: (ped, vehicle, seat).
+static PED_SEATS: Mutex<Vec<([u64; 2], [u64; 2], i32)>> = Mutex::new(Vec::new());
 
 /// Vehicles from the trainer's spawn: (handle, address), for its delete by address.
 static VEH_ADDR: Mutex<Vec<([u64; 2], u64)>> = Mutex::new(Vec::new());
@@ -809,10 +821,11 @@ fn queue_move(m: PedMove) {
 /// Worker tick: the waiting move orders, on the ped thread, from a thread of their own so a slow
 /// ped thread never holds the worker.
 fn run_ped_moves() {
-    if lock(&PED_MOVES).is_empty() || PED_MOVES_BUSY.swap(true, Ordering::SeqCst) {
+    if (lock(&PED_MOVES).is_empty() && lock(&PED_SEATS).is_empty()) || PED_MOVES_BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
     let moves = std::mem::take(&mut *lock(&PED_MOVES));
+    let seats = std::mem::take(&mut *lock(&PED_SEATS));
     let spawned = std::thread::Builder::new().name("plugin ped moves".into()).spawn(move || {
         static BATCHES: AtomicUsize = AtomicUsize::new(0);
         let k = BATCHES.fetch_add(1, Ordering::Relaxed);
@@ -837,6 +850,12 @@ fn run_ped_moves() {
                     n(TASK_ACHIEVE_HEADING, &[e[0], e[1], f(heading), 2000]);
                 }
             }
+            const SET_PED_INTO_VEHICLE: u64 = 0x61E3_F9C2_08A4_F29D;
+            for (ped, veh, seat) in seats {
+                if n(DOES_ENTITY_EXIST, &ped).is_some_and(|r| r[0] & 0xff != 0) && n(DOES_ENTITY_EXIST, &veh).is_some_and(|r| r[0] & 0xff != 0) {
+                    n(SET_PED_INTO_VEHICLE, &[ped[0], ped[1], veh[0], veh[1], seat as i64 as u64]);
+                }
+            }
             alive
         });
         if k < 5 || k % 200 == 0 {
@@ -847,6 +866,53 @@ fn run_ped_moves() {
     if spawned.is_err() {
         PED_MOVES_BUSY.store(false, Ordering::SeqCst);
     }
+}
+
+/// The address of a vehicle by its handle: the vehicles near the player, matched on the script
+/// thread.
+fn vehicle_address(g: &Game, h: [u64; 2]) -> Option<u64> {
+    if let Some(a) = lock(&VEH_ADDR).iter().find(|v| v.0 == h).map(|v| v.1) {
+        return Some(a);
+    }
+    let me = crate::game::player_ped(g).ok()?;
+    let p = crate::game::world_position(me)?;
+    let near = crate::spawn::vehicles_near(g, [p[0], p[1]], 300.0);
+    let base = g.base;
+    crate::scriptthread::call(move || near.into_iter().find(|&a| crate::scriptthread::handle_of(base, a) == h)).flatten()
+}
+
+unsafe extern "C" fn api_vehicle_paint(h: *mut c_void, e0: u64, e1: u64) -> u32 {
+    if index_of(h).is_none() || crate::scriptthread::on_script_thread() {
+        return 0;
+    }
+    let Some(g) = game() else { return 0 };
+    vehicle_address(&g, [e0, e1]).and_then(|a| crate::spawn::paint_now(&g, a, 0x38)).unwrap_or(0)
+}
+
+unsafe extern "C" fn api_set_vehicle_paint(h: *mut c_void, e0: u64, e1: u64, paint: u32) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    if paint == 0 || owned_kind(plugin, [e0, e1]) != Some(true) {
+        return ERR_BAD_ARGS;
+    }
+    if crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    let Some(g) = game() else { return ERR_NOT_READY };
+    match vehicle_address(&g, [e0, e1]).and_then(|a| crate::spawn::set_paint(&g, a, Some(paint))) {
+        Some(_) => OK,
+        None => 0,
+    }
+}
+
+unsafe extern "C" fn api_ped_seat(h: *mut c_void, p0: u64, p1: u64, v0: u64, v1: u64, seat: i32) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    if owned_kind(plugin, [p0, p1]) != Some(false) || owned_kind(plugin, [v0, v1]) != Some(true) || !(-1..=8).contains(&seat) {
+        return ERR_BAD_ARGS;
+    }
+    let mut q = lock(&PED_SEATS);
+    q.retain(|o| o.0 != [p0, p1]);
+    q.push(([p0, p1], [v0, v1], seat));
+    OK
 }
 
 unsafe extern "C" fn api_delete_entity(h: *mut c_void, e0: u64, e1: u64) -> i32 {
@@ -998,6 +1064,9 @@ fn new_api(handle: *mut c_void) -> Box<Api> {
         nearby: api_nearby,
         overlay_layer: api_overlay_layer,
         ped_move: api_ped_move,
+        vehicle_paint: api_vehicle_paint,
+        set_vehicle_paint: api_set_vehicle_paint,
+        ped_seat: api_ped_seat,
     })
 }
 
@@ -1171,6 +1240,7 @@ fn live(h: *mut c_void) -> Option<usize> {
 fn forget(index: usize) {
     let gone: Vec<[u64; 2]> = lock(&PEDS).iter().filter(|e| e.0 == index).map(|e| e.1).collect();
     lock(&PED_MOVES).retain(|m| !gone.contains(&m.0));
+    lock(&PED_SEATS).retain(|m| !gone.contains(&m.0) && !gone.contains(&m.1));
     lock(&PEDS).retain(|e| e.0 != index);
     lock(&TICKS).retain(|c| c.plugin != index);
     lock(&KEYS).retain(|c| c.plugin != index);
@@ -1204,6 +1274,7 @@ pub fn unload_all() {
     lock(&PEDS).clear();
     lock(&VEH_ADDR).clear();
     lock(&PED_MOVES).clear();
+    lock(&PED_SEATS).clear();
     let plugins = std::mem::take(&mut *lock(&PLUGINS));
     lock(&LISTED).clear();
     if stuck {
@@ -1621,14 +1692,15 @@ mod tests {
 
     #[test]
     fn abi_1_1_keeps_1_0_plugins() {
-        assert_eq!(ABI_VERSION, 1 << 16 | 3);
+        assert_eq!(ABI_VERSION, 1 << 16 | 4);
         assert!(compatible(1 << 16), "a 1.0 plugin still loads");
         assert!(compatible(1 << 16 | 1));
         // 1.1 fields come after every 1.0 field: a 1.0 plugin's smaller table is a prefix
         assert!(std::mem::offset_of!(Api, spawn_ped) > std::mem::offset_of!(Api, ground_z));
         assert!(std::mem::offset_of!(Api, overlay_layer) > std::mem::offset_of!(Api, nearby), "1.2 after 1.1");
         assert!(std::mem::offset_of!(Api, ped_move) > std::mem::offset_of!(Api, overlay_layer), "1.3 after 1.2");
-        assert_eq!(std::mem::offset_of!(Api, ped_move) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
+        assert!(std::mem::offset_of!(Api, vehicle_paint) > std::mem::offset_of!(Api, ped_move), "1.4 after 1.3");
+        assert_eq!(std::mem::offset_of!(Api, ped_seat) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
         assert_eq!(std::mem::size_of::<Nearby>(), 40);
     }
 
@@ -1677,6 +1749,11 @@ mod tests {
             assert_eq!((a.ped_move)(a.handle, 5, 6, std::ptr::null(), 1.0, 0.0), ERR_BAD_ARGS, "no target");
             assert_eq!((a.ped_move)(a.handle, 5, 6, pos.as_ptr(), 1.0, 90.0), OK);
             assert_eq!((a.ped_move)(a.handle, 5, 6, pos.as_ptr(), 2.0, 90.0), OK);
+            assert_eq!((a.ped_seat)(a.handle, 8, 9, 5, 6, -1), ERR_BAD_ARGS, "ped and vehicle swapped");
+            assert_eq!((a.ped_seat)(a.handle, 5, 6, 8, 9, 9), ERR_BAD_ARGS, "no such seat");
+            assert_eq!((a.ped_seat)(a.handle, 5, 6, 8, 9, -1), OK);
+            assert_eq!((a.set_vehicle_paint)(a.handle, 5, 6, 7), ERR_BAD_ARGS, "a ped has no paint");
+            assert_eq!((a.set_vehicle_paint)(a.handle, 8, 9, 0), ERR_BAD_ARGS, "no paint given");
         }
         assert_eq!(lock(&PED_MOVES).iter().filter(|m| m.0 == [5, 6]).map(|m| m.2).collect::<Vec<_>>(), [2.0], "the latest order replaces the waiting one");
         unsafe {
