@@ -80,6 +80,7 @@ mod props;
 mod race;
 mod resume;
 mod robbery;
+mod eventlaunch;
 mod scene;
 mod scenespot;
 mod shot;
@@ -319,6 +320,7 @@ pub extern "C" fn ws_stop() {
     gamethread::remove();
     jiggle::remove();
     nosave::remove();
+    eventlaunch::remove();
     bodyscale::remove();
     height::remove();
     race::remove();

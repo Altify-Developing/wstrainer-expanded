@@ -857,6 +857,42 @@ pub fn go(g: &Game, i: usize) -> String {
     out
 }
 
+/// `event start`: the game's own trigger loop launches one definition of the program (see
+/// eventlaunch.rs), then the same read-only thread watch as `go`. `i` is the event's row when the
+/// target was given by name: its threads then go on the started list, so Stop event ends them.
+fn launch(g: &Game, i: Option<usize>, label: &str, h: u32, nth: usize) -> String {
+    let made = match crate::eventlaunch::start(g, label, h, nth) {
+        Ok(s) => s,
+        Err(e) => {
+            log!("events: start: {e}");
+            return e;
+        }
+    };
+    log!("events: start: {made}");
+    let (h, t0) = (u64::from(h), Instant::now());
+    let mut seen = None;
+    while t0.elapsed() < Duration::from_secs(20) {
+        if let Some(v) = threads_of(g, h).filter(|v| !v.is_empty()) {
+            seen = Some(v);
+            break;
+        }
+        if !crate::nap(Duration::from_millis(250)) {
+            break;
+        }
+    }
+    let out = match seen {
+        Some(v) => {
+            if let Some(i) = i {
+                started().extend(v.iter().map(|&t| (i, u64::from(t))));
+            }
+            format!("{made}; program running (thread {v:?}) after {:.1} s", t0.elapsed().as_secs_f32())
+        }
+        None => format!("{made}; no thread of the program within 20 s"),
+    };
+    log!("events: start: {out}");
+    out
+}
+
 fn go_bg(g: &Game, i: usize) -> String {
     let g = *g;
     if crate::background(move || { let out = go(&g, i); log!("events: {out}"); }) { tr("starting {name}...").replacen("{name}", EVENTS[i].0, 1) } else { tr("unloading").into() }
@@ -916,11 +952,39 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             },
             None => format!("no event {name}"),
         },
+        ["event", "defs", rest @ ..] => match crate::eventlaunch::parse_pick(rest) {
+            Ok(p) => {
+                let h = match &p {
+                    crate::eventlaunch::Pick::Hash(h) => Some(*h),
+                    crate::eventlaunch::Pick::Name(n) => index(n).map(|i| program_hash(EVENTS[i].1)),
+                    _ => None,
+                };
+                crate::eventlaunch::report(g, &p, h)
+            }
+            Err(e) => e.into(),
+        },
+        ["event", "start", name, rest @ ..] => {
+            let nth = match rest {
+                [] => Some(0),
+                [n] => n.parse::<usize>().ok().filter(|n| (1..=64).contains(n)).map(|n| n - 1),
+                _ => None,
+            };
+            let target = match crate::eventlaunch::parse_pick(&[name]) {
+                Ok(crate::eventlaunch::Pick::Hash(h)) => Some((None, format!("{h:#x}"), h)),
+                Ok(crate::eventlaunch::Pick::Name(n)) => index(&n).map(|i| (Some(i), EVENTS[i].1.to_string(), program_hash(EVENTS[i].1))),
+                _ => None,
+            };
+            match (target, nth) {
+                (Some((i, label, h)), Some(nth)) => launch(g, i, &label, h, nth),
+                (None, _) => format!("no event {name}"),
+                (_, None) => "event start <name or 0x hash> [which definition, 1 = nearest]".into(),
+            }
+        }
         ["event", name, rest @ ..] => match index(name) {
             Some(i) => start(g, i, rest.first().and_then(|s| parse_entry(s)).unwrap_or(DEFAULT_STACK)),
             None => format!("no event {name}"),
         },
-        _ => "usage: event list|stop|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|go <name>|entries <name>|<name> [entry, decimal or 0x hex]".into(),
+        _ => "usage: event list|stop|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|go <name>|entries <name>|defs [name|0x hash|near [m]]|start <name|0x hash> [which]|<name> [entry, decimal or 0x hex]".into(),
     }
 }
 
