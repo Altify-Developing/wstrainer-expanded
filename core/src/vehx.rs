@@ -402,8 +402,11 @@ pub fn tick(g: &Game) {
 }
 
 /// The car the player is in (GET_VEHICLE_PED_IS_USING), as a vehicle pointer: the script handle
-/// is matched against the cars within 6 m, nearest first. None on foot, or if the script thread
-/// does not answer in time (the next tick asks again). Also used by handling.rs (the car the
+/// is matched against the cars within 6 m, nearest first. None on foot. If the script thread
+/// does not answer in time, the last answer while it is younger than MINE_FRESH and still a live
+/// car (the next tick asks again). A miss used to answer None, and so did every call for
+/// MINE_BACKOFF after it: one late script frame made a teleport leave the car behind and the car
+/// rows say "not in a vehicle" with the player at the wheel. Also used by handling.rs (the car the
 /// editor reads) and menu.rs `carried` (teleport takes your car along), which must not pick the
 /// car beside you in traffic.
 /// Waits up to MINE_WAIT, and not at all when it answered within MINE_REUSE or did not answer
@@ -416,19 +419,29 @@ pub(crate) fn my_vehicle(g: &Game) -> Option<u64> {
     let missed = *MINE_MISSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match plan_ask(last, missed, now) {
         Ask::Reuse(v) => v.filter(|&v| crate::spawn::is_live_vehicle(g, v)),
-        Ask::Skip => None,
+        Ask::Skip => after_miss(last, now).filter(|&v| crate::spawn::is_live_vehicle(g, v)),
         Ask::Now => {
             let r = ask_my_vehicle(g);
             match r {
                 Some(v) => {
                     *MINE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((v, Instant::now()));
                     *MINE_MISSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                    v
                 }
-                None => *MINE_MISSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now()),
+                None => {
+                    *MINE_MISSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+                    after_miss(last, Instant::now()).filter(|&v| crate::spawn::is_live_vehicle(g, v))
+                }
             }
-            r.flatten()
         }
     }
+}
+
+/// my_vehicle's answer when the script thread did not say: the car of the last answer while that
+/// answer is fresh (the worker's `my_vehicle_now` rule), else not known. "On foot" as the last
+/// answer stays on foot.
+fn after_miss(last: Option<(Option<u64>, Instant)>, now: Instant) -> Option<u64> {
+    fresh_answer(last, now)
 }
 
 /// What my_vehicle does: reuse a very recent answer, skip asking while the script thread has
@@ -746,6 +759,22 @@ junk
         assert_eq!(plan_ask(Some((Some(5), t)), Some(at(300)), at(300) + MINE_BACKOFF), Ask::Now, "later: ask again");
         assert_eq!(plan_ask(None, Some(at(10)), t), Ask::Skip, "clock order does not matter");
         assert!(MINE_WAIT < crate::scriptthread::POLL && MINE_WAIT >= Duration::from_millis(100));
+    }
+
+    #[test]
+    fn a_missed_answer_keeps_the_car_you_were_just_in() {
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        // in car 5 half a second ago, then the script thread missed: still car 5
+        assert_eq!(after_miss(Some((Some(5), t)), at(500)), Some(5));
+        // also while my_vehicle is not asking again after the miss
+        assert_eq!(plan_ask(Some((Some(5), t)), Some(at(300)), at(400)), Ask::Skip);
+        assert_eq!(after_miss(Some((Some(5), t)), at(400)), Some(5));
+        // on foot stays on foot, an old answer is not trusted, no answer yet is not known
+        assert_eq!(after_miss(Some((None, t)), at(500)), None);
+        assert_eq!(after_miss(Some((Some(5), t)), t + MINE_FRESH), None);
+        assert_eq!(after_miss(None, t), None);
+        assert!(MINE_FRESH > MINE_BACKOFF, "the last answer outlives the time my_vehicle does not ask");
     }
 
     #[test]
