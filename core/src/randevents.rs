@@ -824,7 +824,7 @@ pub fn go(g: &Game, i: usize) -> String {
     let tp = match to_spot(g, i) {
         Ok(s) => s,
         Err(e) => {
-            let alt = crate::altmap::named(&[name, prog]);
+            let alt = crate::locations::named(&[name, prog]);
             if alt.is_empty() {
                 return e;
             }

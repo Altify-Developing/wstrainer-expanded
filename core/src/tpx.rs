@@ -5,8 +5,9 @@
 //! - `sky`: 300 m straight up on foot, with a parachute if the game has one to give, and opens it.
 //! - `skyv`: the car (or plane, helicopter) you are in 300 m up, moving forward.
 //! - `tpwpv`: to the map waypoint, only in a vehicle (the car and passengers come along).
-//! - `tpnear <category>`: the nearest place of a category of locations.json (Altify M.A.P's data).
-//! Menu rows also open Altify M.A.P (altmap.rs) and choose its key.
+//! - `tpnear <category>`: the nearest place of a category of locations.json (locations.rs).
+//! Menu rows also open Altify M.A.P and the Altify Lua Executor and choose their keys: both are
+//! plugins now (plugin.rs); without them installed the rows say which DLL to install.
 
 use crate::lang::tr;
 use crate::locate::Game;
@@ -39,7 +40,15 @@ pub const IDS: [usize; 8] = [SKY, SKY_CAR, WAYPOINT_CAR, NEAREST, MAP, MAP_KEY, 
 static NEAR_CAT: AtomicUsize = AtomicUsize::new(0);
 
 fn cats() -> Vec<String> {
-    crate::altmap::categories()
+    crate::locations::categories()
+}
+
+pub const MAP_DLL: &str = "altify_map.dll";
+pub const LUA_DLL: &str = "altify_lua.dll";
+
+/// A plugin's chat verb, or which DLL to install when no plugin answers it.
+pub fn via_plugin(line: &str, dll: &str) -> String {
+    crate::plugin::verb(false, line).unwrap_or_else(|| format!("{}: {dll} -> mods\\worldsmith\\plugins", tr("Install the plugin")))
 }
 
 fn near_cat() -> Option<String> {
@@ -54,9 +63,9 @@ pub fn label(i: usize) -> String {
         WAYPOINT_CAR => tr("Waypoint in vehicle").into(),
         NEAREST => format!("{}: {}", tr("Nearest of"), near_cat().unwrap_or_else(|| "-".into())),
         MAP => "Altify M.A.P".into(),
-        MAP_KEY => format!("{}: {}", tr("Altify M.A.P key"), crate::altmap::key_label()),
+        MAP_KEY => via_plugin("mapkey", MAP_DLL),
         LUA => tr("Lua console").into(),
-        LUA_KEY => format!("{}: {}", tr("Lua console key"), crate::luaconsole::key_label()),
+        LUA_KEY => via_plugin("luakey", LUA_DLL),
         _ => String::new(),
     }
 }
@@ -100,16 +109,10 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
             NEAR_CAT.store((NEAR_CAT.load(Ordering::Relaxed) + n - 1) % n, Ordering::Relaxed);
             label(i)
         }
-        (MAP, _) => crate::altmap::toggle(),
-        (MAP_KEY, fwd) => {
-            crate::altmap::cycle_key(fwd);
-            label(i)
-        }
-        (LUA, _) => crate::luaconsole::toggle(),
-        (LUA_KEY, fwd) => {
-            crate::luaconsole::cycle_key(fwd);
-            label(i)
-        }
+        (MAP, _) => via_plugin("map", MAP_DLL),
+        (MAP_KEY, fwd) => via_plugin(if fwd { "mapkey next" } else { "mapkey off" }, MAP_DLL),
+        (LUA, _) => via_plugin("luaconsole", LUA_DLL),
+        (LUA_KEY, fwd) => via_plugin(if fwd { "luakey next" } else { "luakey off" }, LUA_DLL),
         _ => String::new(),
     }
 }
@@ -181,10 +184,10 @@ pub fn waypoint_car(g: &Game) -> String {
 /// The nearest location of a category (name match: exact, then prefix).
 pub fn nearest(g: &Game, cat: &str) -> String {
     let Some(me) = crate::game::player_ped(g).ok().and_then(crate::game::world_position) else { return "no player".into() };
-    let Some(cat) = crate::altmap::match_category(cat) else {
+    let Some(cat) = crate::locations::match_category(cat) else {
         return format!("{}: {}", tr("categories"), cats().join(", "));
     };
-    match crate::altmap::nearest(&cat, [me[0], me[1]]) {
+    match crate::locations::nearest(&cat, [me[0], me[1]]) {
         Some((name, p)) => crate::teleports::to_point(g, p, &name),
         None => format!("{} {cat}", tr("nothing in")),
     }
@@ -202,7 +205,7 @@ pub fn run_line(g: &Game, w: &[&str]) -> String {
         ["skyv", ..] => sky(g, true),
         ["tpnear"] => format!("{}: {}", tr("categories"), cats().join(", ")),
         ["tpnear", c, ..] => nearest(g, c),
-        ["map", ..] => crate::altmap::toggle(),
+        ["map", ..] => via_plugin("map", MAP_DLL),
         _ => "unknown".into(),
     }
 }

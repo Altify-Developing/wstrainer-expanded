@@ -115,21 +115,12 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
 }
 
 unsafe fn keyboard_inner(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    // Altify M.A.P first: its key opens it, and while open it takes every key
+    // plugins first (plugin.rs: Altify M.A.P, the Lua console): a plugin's key handler may
+    // capture the key, and while its overlay is open it takes every key
     if code == HC_ACTION as i32 && crate::game_focused() {
         let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
         let down = wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize;
-        if crate::altmap::on_key(k.vkCode as u16, down, k.flags & LLKHF_ALTDOWN != 0) {
-            wake(false);
-            return 1;
-        }
-        // plugins (plugin.rs) next: a plugin's key handler may capture the key
         if crate::plugin::on_key(k.vkCode as u16, down, k.flags & LLKHF_ALTDOWN != 0) {
-            wake(false);
-            return 1;
-        }
-        // the Lua console next: its key opens it, and while open it takes every key
-        if crate::luaconsole::on_key(k.vkCode as u16, down, k.flags & LLKHF_ALTDOWN != 0) {
             wake(false);
             return 1;
         }
@@ -1202,6 +1193,8 @@ pub(crate) fn spawn_unique(g: &Game, name: &str, hash: u64, size: f32, set: &str
     if preset {
         let v = crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed);
         let n = if v != 0 { crate::spawn::apply_vehicle_preset(g, v, item) } else { 0 };
+        if n > 0 {
+        }
         return if n > 0 { format!("{r}, {set}") } else { format!("{r} ({set} {})", tr("not applied")) };
     }
     let v = crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed);
@@ -3853,16 +3846,8 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
 unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
     unsafe {
         let open = MENU.lock().unwrap().open;
-        if !open && let Some((w, hh, pixels)) = crate::altmap::render(client_w, client_h) {
-            let dst = POINT { x: origin.x + (client_w - w) / 2, y: origin.y + (client_h - hh) / 2 };
-            return upload(h, dst, w, hh, pixels);
-        }
         if !open && let Some((w, hh, pixels)) = crate::plugin::render(client_w, client_h) {
             return upload(h, origin, w, hh, pixels);
-        }
-        if !open && let Some((w, hh, pixels)) = crate::luaconsole::render(client_w, client_h) {
-            let dst = POINT { x: origin.x + (client_w - w) / 2, y: origin.y + (client_h - hh) / 2 };
-            return upload(h, dst, w, hh, pixels);
         }
         let banner = if open { None } else { closed_banner() };
         let gauge = (!open && banner.is_none()).then(crate::toggles::gauge).flatten();
@@ -4074,7 +4059,7 @@ static FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 
 /// Whether the overlay window has anything to show: the menu, a prompt or the speedometer.
 fn showing(open: bool) -> bool {
-    open || crate::altmap::is_open() || crate::luaconsole::is_open() || crate::plugin::overlay_visible() || crate::chat::visible() || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on() || crate::toggles::info_line().is_some()
+    open || crate::plugin::overlay_visible() || crate::chat::visible() || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on() || crate::toggles::info_line().is_some()
 }
 
 /// Wakes the overlay window the moment there is something to show: at [`IDLE_TICK`] it would
@@ -4397,6 +4382,7 @@ other=1
         v.extend(["game"].into_iter().chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
         v.extend(PEOPLE_WORDS);
         v.extend(crate::people::GUARD_PRESETS.iter().map(|p| p.0).filter(|n| !n.contains("Mandy") && !n.contains("Vicki")).chain(["woman", "Bodyguards", "Presets or any model, one at a time (up to 10), weapon, invincible, heal, no clothes, dismiss", "Pick from every model", "Bodyguards invincible", "Presets", "One bodyguard each: soldier, SWAT, Mandy, Vicki, both, bear, panther, attack dog, alligator", "Bodyguards added:"]));
+        v.extend(crate::plugin::PLUGIN_STRINGS);
         v.extend(toggles::WEATHERS.iter().map(|w| w.0).chain(toggles::VIGNETTES.iter().map(|w| w.0)).chain(esp::MODES.iter().map(|m| m.0)));
         {
             let mut m = MENU.lock().unwrap();
