@@ -1494,6 +1494,24 @@ pub fn spawn_at(g: &Game, key: u64, at: [f32; 3], heading: f32, variant: usize) 
     Ok(ped)
 }
 
+/// Plugin API (spawn_ped): a person from `key` at `at`, kept by the mod, invincible, standing
+/// still and deaf to events so the plugin alone moves it. No story cap: the plugin caps its own.
+pub fn spawn_for_plugin(g: &Game, key: u64, at: [f32; 3], heading: f32) -> Result<[u64; 2], String> {
+    if !valid_ped(key) {
+        return Err(format!("{key:016x} is not a valid person here"));
+    }
+    let setup = |ped: [u64; 2], _| {
+        native(SET_ENTITY_AS_MISSION_ENTITY, &[ped[0], ped[1], 1, 1]);
+        native(SET_ENTITY_INVINCIBLE, &[ped[0], ped[1], 1]);
+        native(SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &[ped[0], ped[1], 1]);
+        native(TASK_STAND_STILL, &[ped[0], ped[1], 0xffff_ffff]);
+        native(SET_PED_KEEP_TASK, &[ped[0], ped[1], 1]);
+    };
+    let (ped, _) = create(g, key, at, heading, setup).ok_or_else(|| format!("{key:016x}: spawn failed"))?;
+    crate::outfit::dress_default(g, ped, key);
+    Ok(ped)
+}
+
 /// A person's key from its ped-models.tsv name (or a 16-digit hex key).
 pub fn key_of(name: &str) -> Option<u64> {
     models().iter().find(|m| m.1.eq_ignore_ascii_case(name)).map(|m| m.0).or_else(|| u64::from_str_radix(name.trim_start_matches("0x"), 16).ok())
