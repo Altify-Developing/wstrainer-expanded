@@ -273,6 +273,7 @@ pub extern "C" fn ws_stop() {
     vehmods::restore_all();
     toggles::shutdown();
     camerafov::shutdown();
+    altmap::shutdown();
     worldx::shutdown();
     combat::shutdown();
     toggles::vignette_off();

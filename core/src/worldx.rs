@@ -339,6 +339,8 @@ pub fn frame() {
     crate::phone::frame();
     crate::trainerx::frame();
     crate::trainerfx::frame();
+    // last: the map camera holds time at 0 after the time scale rows had their say
+    crate::altmap::frame();
 }
 
 pub fn ext_label(i: usize) -> String {

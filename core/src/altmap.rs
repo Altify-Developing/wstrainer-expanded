@@ -1,10 +1,21 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
-//! Altify M.A.P (Multi-layer Atlas & Pathfinder): a full map drawn by the menu's overlay window.
-//! F2 (Teleport > Altify M.A.P key, or chat /map) opens and closes it. Keyboard while open:
-//! arrows / WASD pan, + / - (or E / Q) zoom, Tab the next pin nearest the centre, Enter the pin's
-//! card, T teleport, V in vehicle, H +300 m, L layers, / search, M mark done, P drop a pin,
-//! Delete remove your pin, F follow you, R measure, Esc back / close.
+//! Altify M.A.P (Multi-layer Atlas & Pathfinder). F2 (Teleport > Altify M.A.P key, or chat /map)
+//! opens and closes it. Two views, G switches (kept in altmap.txt):
+//! - 3D map mode (default, altmap3d.rs): the game's own world is the map. The game is held, you
+//!   are frozen, and a camera flies: WASD, Q / E (or Space / Ctrl) down and up, mouse or arrows
+//!   look, Z / C roll, Shift fast, + / - or the wheel speed, 1 top-down, 2 orbit, 3 first-person,
+//!   4 free; F fly to the pin, B back to you, P a pin where you look, R measure (two points),
+//!   T / V / H leave the map and teleport. Esc gives the game its camera back.
+//! - The flat 2D map: arrows / WASD pan, + / - (or E / Q) zoom, F follow you, P a pin at the
+//!   centre, R measure.
+//! Both: Tab the next pin, Enter the pin's card, L layers, / search, M mark done, Delete remove
+//! your pin, O how the game is held (time stopped, paused, not held), Esc back / close.
+//!
+//! Altify markers: locations.json entries with "hidden": true are things the game's own map does
+//! not show (discoverables and secrets, ambient characters, mission starts to find, hidden
+//! collectibles, event trigger points, secret objectives). Their categories form their own layer
+//! group with the Altify mark as icon and a "hidden" badge on the card.
 //!
 //! Data beside the log, built outside this repository (nothing from the game's files in here):
 //! - locations.json: `{"locations": [{"cat", "name", "x", "y", "z", "conf", "notes", "src"}...]}`
@@ -24,6 +35,10 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
+
+#[path = "altmap3d.rs"]
+mod view3d;
+pub use view3d::{frame, shutdown};
 
 /// The open / close key (VK); 0 = off. Default F2.
 static KEY: AtomicU16 = AtomicU16::new(0x71);
@@ -100,6 +115,8 @@ pub struct Loc {
     pub conf: String,
     pub notes: String,
     pub src: String,
+    /// An Altify marker: not on the game's own map.
+    pub hidden: bool,
 }
 
 struct Base {
@@ -113,7 +130,20 @@ struct Base {
 struct Data {
     locs: Vec<Loc>,
     cats: Vec<String>,
+    /// Categories of Altify markers (hidden things).
+    hidden_cats: BTreeSet<String>,
     base: Option<Base>,
+}
+
+fn data_of(locs: Vec<Loc>, base: Option<Base>) -> Data {
+    let mut cats: Vec<String> = Vec::new();
+    for l in &locs {
+        if !cats.contains(&l.cat) {
+            cats.push(l.cat.clone());
+        }
+    }
+    let hidden_cats = locs.iter().filter(|l| l.hidden).map(|l| l.cat.clone()).collect();
+    Data { locs, cats, hidden_cats, base }
 }
 
 static DATA: Mutex<Option<Arc<Data>>> = Mutex::new(None);
@@ -124,14 +154,9 @@ fn data() -> Arc<Data> {
         let text = crate::log::beside("locations.json").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         let locs = parse_locations(&text);
         let base = crate::log::beside("altmap-base.bin").and_then(|p| std::fs::read(p).ok()).and_then(|b| parse_base(&b));
-        let mut cats: Vec<String> = Vec::new();
-        for l in &locs {
-            if !cats.contains(&l.cat) {
-                cats.push(l.cat.clone());
-            }
-        }
-        log!("altmap: {} locations in {} categories, base map {}", locs.len(), cats.len(), base.as_ref().map_or("missing".into(), |b| format!("{}x{}", b.w, b.h)));
-        Arc::new(Data { locs, cats, base })
+        let d = data_of(locs, base);
+        log!("altmap: {} locations in {} categories ({} Altify marker layers), base map {}", d.locs.len(), d.cats.len(), d.hidden_cats.len(), d.base.as_ref().map_or("missing".into(), |b| format!("{}x{}", b.w, b.h)));
+        Arc::new(d)
     })
     .clone()
 }
@@ -182,7 +207,8 @@ enum J {
     Arr(Vec<J>),
     Str(String),
     Num(f64),
-    Lit,
+    /// true / false / null: true only for true.
+    Lit(bool),
 }
 
 struct Rd<'a> {
@@ -266,10 +292,11 @@ impl Rd<'_> {
                 }
             }
             b't' | b'f' | b'n' => {
+                let yes = self.s[self.i] == b't';
                 while self.s.get(self.i).is_some_and(|c| c.is_ascii_alphabetic()) {
                     self.i += 1;
                 }
-                Some(J::Lit)
+                Some(J::Lit(yes))
             }
             _ => {
                 let st = self.i;
@@ -295,7 +322,8 @@ fn parse_locations(text: &str) -> Vec<Loc> {
         if cat.is_empty() || !x.is_finite() || !y.is_finite() {
             continue;
         }
-        out.push(Loc { cat, name: s("name"), p: [x, y, n("z").filter(|z| z.is_finite()).unwrap_or(0.0)], conf: s("conf"), notes: s("notes"), src: s("src") });
+        let hidden = f.iter().any(|(k, v)| k == "hidden" && *v == J::Lit(true));
+        out.push(Loc { cat, name: s("name"), p: [x, y, n("z").filter(|z| z.is_finite()).unwrap_or(0.0)], conf: s("conf"), notes: s("notes"), src: s("src"), hidden });
     }
     out
 }
@@ -329,6 +357,8 @@ struct St {
     done: BTreeSet<String>,
     pins: Vec<([f32; 3], String)>,
     measure: Option<[f32; 2]>,
+    /// 3D measure: up to two points.
+    measure3: Vec<[f32; 3]>,
     player: Option<([f32; 3], f32)>,
     toast: Option<(String, std::time::Instant)>,
 }
@@ -349,6 +379,7 @@ static ST: Mutex<St> = Mutex::new(St {
     done: BTreeSet::new(),
     pins: Vec::new(),
     measure: None,
+    measure3: Vec::new(),
     player: None,
     toast: None,
 });
@@ -358,6 +389,8 @@ fn st() -> std::sync::MutexGuard<'static, St> {
 }
 
 const MY_PINS: &str = "my pins";
+/// The layers row that heads (and toggles) the Altify markers.
+const GROUP: &str = "\u{1}altify markers";
 
 /// (category, name, position) of a pin index.
 fn pin(d: &Data, s: &St, i: usize) -> Option<(String, String, [f32; 3])> {
@@ -404,6 +437,15 @@ fn load_settings_text(s: &mut St, text: &str) {
                 }
             }
             "follow" => s.follow = v.trim() == "1",
+            "view" => view3d::VIEW3D.store(v.trim() != "flat", Ordering::Relaxed),
+            "pause" => view3d::PAUSE.store(
+                match v.trim() {
+                    "game" => 1,
+                    "off" => 2,
+                    _ => 0,
+                },
+                Ordering::Relaxed,
+            ),
             "hidden" => s.hidden = v.split('|').map(str::trim).filter(|c| !c.is_empty()).map(String::from).collect(),
             _ => {}
         }
@@ -423,9 +465,11 @@ fn save_settings() {
 
 fn save_settings_of(s: &St) {
     let text = format!(
-        "# Altify M.A.P settings\nkey={:#x}\nfollow={}\nhidden={}\n",
+        "# Altify M.A.P settings\nkey={:#x}\nfollow={}\nview={}\npause={}\nhidden={}\n",
         KEY.load(Ordering::Relaxed),
         u8::from(s.follow),
+        if view3d::VIEW3D.load(Ordering::Relaxed) { "3d" } else { "flat" },
+        ["time", "game", "off"][view3d::PAUSE.load(Ordering::Relaxed).min(2) as usize],
         s.hidden.iter().cloned().collect::<Vec<_>>().join("|")
     );
     if let Some(p) = crate::log::beside("altmap.txt") {
@@ -490,6 +534,7 @@ pub fn on_key(vk: u16, down: bool, alt: bool) -> bool {
     if alt || matches!(vk, 0x5b | 0x5c) {
         return false;
     }
+    view3d::set_held(vk, down);
     if down && let Ok(mut q) = KEYS.try_lock() && q.len() < 64 {
         q.push_back((vk, SHIFT.load(Ordering::Relaxed)));
     }
@@ -512,12 +557,20 @@ pub fn tick(g: &Game) {
         for (vk, shift) in keys {
             if vk == 0 {
                 s.mode = Mode::Map;
+                view3d::clear_held();
                 continue;
             }
-            if let Some(j) = key(&d, &mut s, vk, shift) {
-                jobs.push(j);
-            }
+            let j = if view3d::VIEW3D.load(Ordering::Relaxed) && matches!(s.mode, Mode::Map | Mode::Card) && Some(vk) != active_key() {
+                key3d(&d, &mut s, vk, shift)
+            } else {
+                key(&d, &mut s, vk, shift)
+            };
+            jobs.extend(j);
             bump();
+        }
+        view3d::MOVE_OK.store(matches!(s.mode, Mode::Map | Mode::Card), Ordering::Relaxed);
+        if !OPEN.load(Ordering::Relaxed) {
+            view3d::clear_held();
         }
     }
     for j in jobs {
@@ -567,10 +620,46 @@ enum Job {
     GoCar([f32; 3], String),
     Sky([f32; 3], String),
     DropPin([f32; 2]),
+    /// 3D: a pin where the camera looks.
+    Pin3D(view3d::Cam),
+    /// 3D: the next measure point where the camera looks.
+    Measure3D(view3d::Cam),
+    /// 3D: teleport (0), in vehicle (1) or +300 m (2) to where the camera looks.
+    GoLook(view3d::Cam, u8),
 }
 
 fn run_job(g: &Game, j: Job) -> String {
+    // a teleport leaves map mode first: the game gets its camera back and you are unfrozen
+    if matches!(j, Job::Go(..) | Job::GoCar(..) | Job::Sky(..) | Job::GoLook(..)) && view3d::engaged() {
+        view3d::leave();
+    }
     match j {
+        Job::Pin3D(c) => {
+            let (p, hit) = view3d::look_at(c);
+            let mut s = st();
+            let name = format!("Pin {}", s.pins.len() + 1);
+            s.pins.push((p, name.clone()));
+            save_pins(&s);
+            if hit { format!("{} {name}", tr("dropped")) } else { format!("{} {name} ({})", tr("dropped"), tr("no ground in view: 300 m ahead")) }
+        }
+        Job::Measure3D(c) => {
+            let (p, _) = view3d::look_at(c);
+            let mut s = st();
+            if s.measure3.len() >= 2 {
+                s.measure3.clear();
+            }
+            s.measure3.push(p);
+            String::new()
+        }
+        Job::GoLook(c, how) => {
+            let (p, _) = view3d::look_at(c);
+            let n = format!("{:.0}, {:.0}", p[0], p[1]);
+            run_job(g, match how {
+                0 => Job::Go(p, n),
+                1 => Job::GoCar(p, n),
+                _ => Job::Sky(p, n),
+            })
+        }
         Job::Go(p, n) => crate::teleports::to_point(g, p, &n),
         Job::GoCar(p, n) => crate::tpx::tpv(g, p, &n),
         Job::Sky(p, n) => {
@@ -624,7 +713,14 @@ fn search(d: &Data, s: &St) -> Vec<usize> {
 /// The layers list: (category or "" for All, shown count, done count).
 fn layer_rows(d: &Data, s: &St) -> Vec<(String, usize, usize)> {
     let mut v = vec![(String::new(), d.locs.len() + s.pins.len(), s.done.len())];
-    for c in d.cats.iter().cloned().chain([MY_PINS.to_string()]) {
+    let plain = d.cats.iter().filter(|c| !d.hidden_cats.contains(*c)).cloned().chain([MY_PINS.to_string()]);
+    let marked: Vec<String> = d.cats.iter().filter(|c| d.hidden_cats.contains(*c)).cloned().collect();
+    let group = (!marked.is_empty()).then(|| GROUP.to_string());
+    for c in plain.chain(group).chain(marked) {
+        if c == GROUP {
+            v.push((c, d.locs.iter().filter(|l| l.hidden).count(), 0));
+            continue;
+        }
         let names: Vec<&str> = if c == MY_PINS { s.pins.iter().map(|p| p.1.as_str()).collect() } else { d.locs.iter().filter(|l| l.cat == c).map(|l| l.name.as_str()).collect() };
         let done = names.iter().filter(|n| s.done.contains(&done_key(&c, n))).count();
         v.push((c, names.len(), done));
@@ -659,6 +755,7 @@ fn key(d: &Data, s: &mut St, vk: u16, shift: bool) -> Option<Job> {
                         s.center = [p[0], p[1]];
                         s.zoom = s.zoom.max(8);
                         s.mode = Mode::Card;
+                        view3d::fly_to_point(p);
                     }
                     return None;
                 }
@@ -679,9 +776,17 @@ fn key(d: &Data, s: &mut St, vk: u16, shift: bool) -> Option<Job> {
                 0x28 | 0x53 => s.layer_row = (s.layer_row + 1).min(rows.len() - 1),
                 0x0d | 0x20 | 0x25 | 0x27 => {
                     let c = &rows[s.layer_row.min(rows.len() - 1)].0;
-                    if c.is_empty() {
+                    if c == GROUP {
+                        if d.hidden_cats.iter().any(|c| !s.hidden.contains(c)) {
+                            s.hidden.extend(d.hidden_cats.iter().cloned());
+                        } else {
+                            for c in &d.hidden_cats {
+                                s.hidden.remove(c);
+                            }
+                        }
+                    } else if c.is_empty() {
                         if s.hidden.is_empty() {
-                            s.hidden = rows.iter().skip(1).map(|r| r.0.clone()).collect();
+                            s.hidden = rows.iter().skip(1).filter(|r| r.0 != GROUP).map(|r| r.0.clone()).collect();
                         } else {
                             s.hidden.clear();
                         }
@@ -744,6 +849,14 @@ fn key(d: &Data, s: &mut St, vk: u16, shift: bool) -> Option<Job> {
         0x4c => {
             s.mode = Mode::Layers;
         }
+        0x47 => {
+            view3d::VIEW3D.store(true, Ordering::Relaxed);
+            save_settings_of(s);
+        }
+        0x4f => {
+            view3d::PAUSE.store((view3d::PAUSE.load(Ordering::Relaxed) + 1) % 3, Ordering::Relaxed);
+            save_settings_of(s);
+        }
         0xbf | 0x6f => {
             s.mode = Mode::Search;
             s.results = search(d, s);
@@ -798,6 +911,127 @@ fn key(d: &Data, s: &mut St, vk: u16, shift: bool) -> Option<Job> {
     None
 }
 
+/// 3D map mode keys (Map and Card; the layers and search lists use `key`). Movement keys are read
+/// held by the camera each frame (view3d), not here.
+fn key3d(d: &Data, s: &mut St, vk: u16, shift: bool) -> Option<Job> {
+    use view3d::Preset;
+    let sel = s.sel.and_then(|i| pin(d, s, i).map(|x| (i, x)));
+    let me = s.player.map(|p| p.0);
+    let cam = view3d::pose();
+    match vk {
+        0x1b => {
+            if s.mode == Mode::Card {
+                s.mode = Mode::Map;
+            } else if !s.measure3.is_empty() {
+                s.measure3.clear();
+            } else if s.sel.is_some() {
+                s.sel = None;
+            } else {
+                OPEN.store(false, Ordering::Relaxed);
+            }
+        }
+        0xbb | 0x6b => {
+            let mut f = view3d::fly();
+            f.speed = (f.speed + 1).min(view3d::SPEEDS.len() - 1);
+        }
+        0xbd | 0x6d => {
+            let mut f = view3d::fly();
+            f.speed = f.speed.saturating_sub(1);
+        }
+        0x31..=0x34 => {
+            let target = sel.as_ref().map(|x| x.1.2).or(me).or(cam.map(|c| c.pos)).unwrap_or([0.0; 3]);
+            let p = [Preset::TopDown, Preset::Orbit, Preset::FirstPerson, Preset::Free][(vk - 0x31) as usize];
+            view3d::set_preset(p, target, me);
+        }
+        0x09 => {
+            // the next pin nearest the middle of the screen
+            let Some(c) = cam else { return None };
+            let mut v: Vec<(f32, usize)> = (0..d.locs.len() + s.pins.len())
+                .filter_map(|i| {
+                    let (cat, _, p) = pin(d, s, i)?;
+                    if !visible_cat(s, &cat) {
+                        return None;
+                    }
+                    let q = view3d::project_now(&c, p)?;
+                    ((-0.1..=1.1).contains(&q[0]) && (-0.1..=1.1).contains(&q[1]) && q[2] < 6000.0).then(|| ((q[0] - 0.5).hypot(q[1] - 0.5) + q[2] / 40000.0, i))
+                })
+                .collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v.truncate(40);
+            if !v.is_empty() {
+                s.tab = if shift { (s.tab + v.len() - 1) % v.len() } else { (s.tab + 1) % v.len() };
+                s.sel = Some(v[s.tab.min(v.len() - 1)].1);
+            }
+        }
+        0x0d => {
+            if s.sel.is_some() {
+                s.mode = if s.mode == Mode::Card { Mode::Map } else { Mode::Card };
+            }
+        }
+        0x4c => s.mode = Mode::Layers,
+        0xbf | 0x6f => {
+            s.mode = Mode::Search;
+            s.results = search(d, s);
+        }
+        0x47 => {
+            view3d::VIEW3D.store(false, Ordering::Relaxed);
+            save_settings_of(s);
+        }
+        0x4f => {
+            view3d::PAUSE.store((view3d::PAUSE.load(Ordering::Relaxed) + 1) % 3, Ordering::Relaxed);
+            save_settings_of(s);
+        }
+        0x46 => {
+            if let Some((_, (_, _, p))) = &sel {
+                view3d::fly_to_point(*p);
+            }
+        }
+        0x42 => {
+            if let Some(p) = me {
+                view3d::fly_to(view3d::looking_at(p, cam.map_or(0.0, |c| c.yaw), 150.0, 180.0));
+            }
+        }
+        0x4d => {
+            if let Some((_, (c, n, _))) = &sel {
+                let k = done_key(c, n);
+                if !s.done.remove(&k) {
+                    s.done.insert(k);
+                }
+                save_done(s);
+            }
+        }
+        0x2e => {
+            if let Some((i, (c, ..))) = &sel
+                && c == MY_PINS
+            {
+                s.pins.remove(i - d.locs.len());
+                s.sel = None;
+                s.mode = Mode::Map;
+                save_pins(s);
+            }
+        }
+        0x50 => return cam.map(Job::Pin3D),
+        0x52 => return cam.map(Job::Measure3D),
+        0x54 | 0x56 | 0x48 => {
+            let how = match vk {
+                0x54 => 0,
+                0x56 => 1,
+                _ => 2,
+            };
+            return match &sel {
+                Some((_, (_, n, p))) => Some(match how {
+                    0 => Job::Go(*p, n.clone()),
+                    1 => Job::GoCar(*p, n.clone()),
+                    _ => Job::Sky(*p, n.clone()),
+                }),
+                None => cam.map(|c| Job::GoLook(c, how)),
+            };
+        }
+        _ => {}
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------------------------
 // drawing
 
@@ -825,6 +1059,13 @@ fn style(cat: &str) -> (u32, u8) {
         "landmarks" => (0xffff_ffff, 2),
         "standard" => (0xff9e_e8ff, 1),
         MY_PINS => (0xff00_ff90, 2),
+        // Altify markers: warm golds and magentas (drawn with the Altify mark)
+        "discoverables" => (crate::brand::GOLD, 4),
+        "ambient characters" => (0xffff_9a3c, 4),
+        "locked missions" => (crate::brand::MAGENTA, 4),
+        "hidden collectibles" => (0xffff_e07a, 4),
+        "event triggers" => (0xffff_6fd8, 4),
+        "secret objectives" => (0xffff_b0f0, 4),
         _ => (0xff70_7c8c, 0),
     }
 }
@@ -930,6 +1171,7 @@ impl Canvas {
                     0 => dx * dx + dy * dy <= r * r,
                     1 => dx.abs() < r && dy.abs() < r,
                     2 => dx.abs() + dy.abs() <= r,
+                    4 => (dx.abs() as f32) <= r as f32 * 0.866 && (dy.abs() as f32) <= r as f32 - dx.abs() as f32 * 0.577,
                     _ => dy >= -r && dy <= r && 2 * dx.abs() <= dy + r,
                 };
                 if inside {
@@ -1027,15 +1269,23 @@ pub fn render(client_w: i32, client_h: i32) -> Option<(i32, i32, Arc<Vec<u32>>)>
     if !is_open() || client_w < 200 || client_h < 200 {
         return None;
     }
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     let now = GEN.load(Ordering::Relaxed);
+    let three = view3d::VIEW3D.load(Ordering::Relaxed);
     let mut f = FRAME.lock().unwrap_or_else(|p| p.into_inner());
     if let Some((g, cw, ch, px, w, h)) = f.as_ref()
-        && (*g, *cw, *ch) == (now, client_w, client_h)
+        && (*cw, *ch) == (client_w, client_h)
+        && (*w == client_w) == three
     {
-        return Some((*w, *h, px.clone()));
+        // the same picture while nothing changed; while flying, at most about 30 a second
+        let soon = LAST.lock().unwrap_or_else(|p| p.into_inner()).is_some_and(|t| t.elapsed().as_millis() < 30);
+        if *g == now || (three && soon) {
+            return Some((*w, *h, px.clone()));
+        }
     }
-    let (w, h) = ((client_w as f32 * 0.9) as i32, (client_h as f32 * 0.9) as i32);
-    let px = Arc::new(paint(w, h));
+    *LAST.lock().unwrap_or_else(|p| p.into_inner()) = Some(std::time::Instant::now());
+    let (w, h) = if three { (client_w, client_h) } else { ((client_w as f32 * 0.9) as i32, (client_h as f32 * 0.9) as i32) };
+    let px = Arc::new(if three { view3d::paint(w, h) } else { paint(w, h) });
     *f = Some((now, client_w, client_h, px.clone(), w, h));
     Some((w, h, px))
 }
@@ -1155,17 +1405,15 @@ fn paint(w: i32, h: i32) -> Vec<u32> {
         cv.line([q[0] - l as f32, q[1]], [q[0] + l as f32, q[1]], 0xffff_ffff, 2);
         cv.line([q[0], q[1] - l as f32], [q[0], q[1] + l as f32], 0xffff_ffff, 2);
     }
-    // header: our own banner, a teal to violet band
-    for y in 0..head {
-        for x in 0..w {
-            let t = x as f32 / w as f32;
-            let m = |sh: u32| ((((ACCENT >> sh) & 0xff) as f32 * (1.0 - t) + ((ACCENT2 >> sh) & 0xff) as f32 * t) * (0.22 + 0.1 * (1.0 - y as f32 / head as f32))) as u32;
-            cv.px[(y * w + x) as usize] = 0xff00_0000 | m(16) << 16 | m(8) << 8 | m(0);
-        }
+    // header: the Altify banner, mark and title
+    {
+        let mut b = crate::brand::Buf { px: &mut cv.px, w, h };
+        b.banner(0, 0, w, head, 1.0);
+        b.mark(head as f32 * 0.55, head as f32 * 0.47, head as f32 * 0.34);
     }
-    cv.rect(0, head - sz(3.0), w, sz(3.0), ACCENT);
-    text(sz(22.0), sz(6.0), sz(420.0), sz(34.0), "ALTIFY  M.A.P", TEXT, 30.0, true, false);
-    text(sz(24.0), sz(38.0), sz(520.0), sz(20.0), "Multi-layer Atlas & Pathfinder", ACCENT, 15.0, false, false);
+    let tx = (head as f32 * 1.05) as i32;
+    text(tx, sz(6.0), sz(420.0), sz(34.0), crate::brand::MAP_TITLE, TEXT, 28.0, true, false);
+    text(tx + sz(2.0), sz(38.0), sz(520.0), sz(20.0), crate::brand::MAP_SUB, ACCENT, 15.0, false, false);
     let pos = s.player.map_or("-".into(), |(p, _)| format!("{:.0}, {:.0}, {:.0}", p[0], p[1], p[2]));
     let follow = if s.follow { tr("following you") } else { tr("free look") };
     text(w - sz(620.0), sz(8.0), sz(600.0), sz(24.0), &format!("{}  {pos}", tr("You")), TEXT, 16.0, true, true);
@@ -1175,9 +1423,11 @@ fn paint(w: i32, h: i32) -> Vec<u32> {
     let hint = match s.mode {
         Mode::Search => tr("type to search  ·  Up / Down pick  ·  Enter go to it  ·  Esc back"),
         Mode::Layers => tr("Up / Down move  ·  Enter / Space show or hide  ·  A show all  ·  Esc or L back"),
-        _ => tr("Arrows / WASD pan  ·  + / - zoom  ·  Tab next pin  ·  Enter card  ·  T teleport  ·  V in vehicle  ·  H +300 m  ·  L layers  ·  / search  ·  M done  ·  P pin  ·  F follow  ·  R measure  ·  Esc close"),
+        _ => tr("Arrows / WASD pan  ·  + / - zoom  ·  Tab next pin  ·  Enter card  ·  T teleport  ·  V in vehicle  ·  H +300 m  ·  L layers  ·  / search  ·  M done  ·  P pin  ·  F follow  ·  R measure  ·  G 3D  ·  Esc close"),
     };
-    text(sz(14.0), h - foot, w - sz(28.0), foot, hint, DIM, 13.0, false, false);
+    text(sz(14.0), h - foot, w - sz(140.0), foot, hint, DIM, 13.0, false, false);
+    crate::brand::Buf { px: &mut cv.px, w, h }.mark((w - sz(104.0)) as f32, (h - foot / 2) as f32, 8.0 * k);
+    text(w - sz(92.0), h - foot, sz(84.0), foot, crate::brand::FOOTER, ACCENT, 13.0, true, false);
     // side panel
     if side_w > 0 {
         let (px0, py0) = (w - side_w, head);
@@ -1193,6 +1443,13 @@ fn paint(w: i32, h: i32) -> Vec<u32> {
                     let y = py0 + sz(48.0) + (n - first) as i32 * row;
                     if n == s.layer_row {
                         cv.rect(px0 + sz(6.0), y, side_w - sz(12.0), row, 0xff1c_3040);
+                    }
+                    if cat == GROUP {
+                        let on = d.hidden_cats.iter().any(|c| visible_cat(&s, c));
+                        crate::brand::Buf { px: &mut cv.px, w, h }.mark_in((lx + sz(8.0)) as f32, (y + row / 2) as f32, 8.0 * k, crate::brand::GOLD, crate::brand::MAGENTA, if on { 1.0 } else { 0.4 });
+                        text(lx + sz(24.0), y, lw - sz(150.0), row, tr("Altify markers"), if on { crate::brand::GOLD } else { DIM }, 15.0, true, false);
+                        text(lx + lw - sz(130.0), y, sz(120.0), row, &count.to_string(), DIM, 14.0, false, true);
+                        continue;
                     }
                     let on = if cat.is_empty() { s.hidden.is_empty() } else { !s.hidden.contains(cat) };
                     let (col, kind) = style(cat);
@@ -1230,6 +1487,12 @@ fn paint(w: i32, h: i32) -> Vec<u32> {
                     text(lx + sz(28.0), py0 + sz(12.0), lw - sz(28.0), sz(36.0), &name, TEXT, 20.0, true, false);
                     let done = s.done.contains(&done_key(&cat, &name));
                     let mut y = py0 + sz(58.0);
+                    if d.hidden_cats.contains(&cat) {
+                        cv.rect(lx, y + sz(3.0), sz(78.0), sz(20.0), crate::brand::GOLD);
+                        text(lx, y + sz(3.0), sz(78.0), sz(20.0), &format!("  {}", tr("HIDDEN")), 0xff1a_0a14, 12.0, true, false);
+                        text(lx + sz(88.0), y, lw - sz(88.0), sz(26.0), tr("Altify marker: not on the game's map"), crate::brand::GOLD, 12.0, false, false);
+                        y += sz(28.0);
+                    }
                     let mut line = |label: &str, v: String, c: u32| {
                         text(lx, y, sz(110.0), sz(26.0), label, DIM, 14.0, false, false);
                         text(lx + sz(112.0), y, lw - sz(112.0), sz(26.0), &v, c, 15.0, false, false);
@@ -1241,8 +1504,8 @@ fn paint(w: i32, h: i32) -> Vec<u32> {
                         let m = ((me.0[0] - p[0]).powi(2) + (me.0[1] - p[1]).powi(2)).sqrt();
                         line(tr("Distance"), if m >= 1000.0 { format!("{:.2} km", m / 1000.0) } else { format!("{m:.0} m") }, TEXT);
                     }
+                    line(tr("Confidence"), loc.map_or_else(|| tr("your pin").to_string(), |l| if l.conf.is_empty() { "-".into() } else { l.conf.clone() }), TEXT);
                     if let Some(l) = loc {
-                        line(tr("Confidence"), l.conf.clone(), TEXT);
                         if !l.notes.is_empty() {
                             line(tr("Notes"), l.notes.clone(), TEXT);
                         }
@@ -1309,6 +1572,26 @@ mod tests {
     }
 
     #[test]
+    fn altify_markers_have_their_own_group() {
+        let t = r#"{"locations": [
+            {"cat": "shops", "name": "A", "x": 1, "y": 2, "hidden": false},
+            {"cat": "discoverables", "name": "B", "x": 3, "y": 4, "hidden": true, "conf": "low"},
+            {"cat": "event triggers", "name": "C", "x": 5, "y": 6, "hidden": true}
+        ]}"#;
+        let v = parse_locations(t);
+        assert_eq!(v.iter().map(|l| l.hidden).collect::<Vec<_>>(), [false, true, true]);
+        let d = data_of(v, None);
+        assert_eq!(d.hidden_cats.len(), 2);
+        let s = St {
+            loaded: true, mode: Mode::Map, center: [0.0; 2], zoom: 0, follow: false, sel: None, tab: 0, hidden: BTreeSet::new(), layer_row: 0,
+            query: String::new(), results: Vec::new(), res_row: 0, done: BTreeSet::new(), pins: Vec::new(), measure: None, measure3: Vec::new(), player: None, toast: None,
+        };
+        let rows: Vec<String> = layer_rows(&d, &s).into_iter().map(|r| r.0).collect();
+        assert_eq!(rows, ["", "shops", MY_PINS, GROUP, "discoverables", "event triggers"]);
+        assert_eq!(style("discoverables").1, 4);
+    }
+
+    #[test]
     fn reads_the_base_picture() {
         let mut b = b"AMB1".to_vec();
         for v in [2u32, 1] {
@@ -1342,13 +1625,7 @@ mod tests {
         let src = std::path::PathBuf::from(src);
         let locs = parse_locations(&std::fs::read_to_string(src.join("locations.json")).unwrap());
         let base = parse_base(&std::fs::read(src.join("altmap-base.bin")).unwrap());
-        let mut cats: Vec<String> = Vec::new();
-        for l in &locs {
-            if !cats.contains(&l.cat) {
-                cats.push(l.cat.clone());
-            }
-        }
-        *DATA.lock().unwrap() = Some(Arc::new(Data { locs, cats, base }));
+        *DATA.lock().unwrap() = Some(Arc::new(data_of(locs, base)));
         {
             let mut s = st();
             s.loaded = true;
@@ -1380,6 +1657,17 @@ mod tests {
             s.done.insert(done_key("collectibles", "discoverables #1"));
         }
         shot("layers");
+        // the 3D overlay over a grey stand-in for the game picture
+        *view3d::POSE.lock().unwrap() = Some(view3d::looking_at([-2351.6, -5527.5, 6.2], 30.0, 600.0, 500.0));
+        {
+            let mut s = st();
+            s.mode = Mode::Card;
+            s.measure3 = vec![[-2351.6, -5527.5, 6.2], [-2200.0, -5300.0, 10.0]];
+        }
+        let px = view3d::paint(1728, 972);
+        let rgb: Vec<u8> = px.iter().flat_map(|p| { let a = 255 - (p >> 24); [(p >> 16) as u8 + (a * 90 / 255) as u8, (p >> 8) as u8 + (a * 100 / 255) as u8, *p as u8 + (a * 90 / 255) as u8] }).collect();
+        assert!(crate::shot::save(&std::path::Path::new(&out).join("altmap-3d.png"), 1728, 972, &rgb));
+        *view3d::POSE.lock().unwrap() = None;
     }
 
     #[test]
