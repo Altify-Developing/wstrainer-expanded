@@ -231,6 +231,7 @@ its own overlay and matched to the game's own screen math, so the boxes sit exac
 | **→ / Enter** | open, run, switch |
 | **← / Backspace** | back |
 | **F6** | do what the prompt suggests |
+| **F4** | open / close the Lua console (script list, code editor, output; Esc closes) |
 
 Numpad works too (8 / 2 / 4 / 6 move, 5 open or run, 0 back). Your settings are saved between sessions.
 

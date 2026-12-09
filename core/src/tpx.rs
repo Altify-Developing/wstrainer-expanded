@@ -30,8 +30,10 @@ pub const WAYPOINT_CAR: usize = BASE + 2;
 pub const NEAREST: usize = BASE + 3;
 pub const MAP: usize = BASE + 4;
 pub const MAP_KEY: usize = BASE + 5;
-pub const END: usize = BASE + 6;
-pub const IDS: [usize; 6] = [SKY, SKY_CAR, WAYPOINT_CAR, NEAREST, MAP, MAP_KEY];
+pub const LUA: usize = BASE + 6;
+pub const LUA_KEY: usize = BASE + 7;
+pub const END: usize = BASE + 8;
+pub const IDS: [usize; 8] = [SKY, SKY_CAR, WAYPOINT_CAR, NEAREST, MAP, MAP_KEY, LUA, LUA_KEY];
 
 /// Teleport > Nearest of: the category picked with Left / Right (index into altmap::categories()).
 static NEAR_CAT: AtomicUsize = AtomicUsize::new(0);
@@ -53,6 +55,8 @@ pub fn label(i: usize) -> String {
         NEAREST => format!("{}: {}", tr("Nearest of"), near_cat().unwrap_or_else(|| "-".into())),
         MAP => "Altify M.A.P".into(),
         MAP_KEY => format!("{}: {}", tr("Altify M.A.P key"), crate::altmap::key_label()),
+        LUA => tr("Lua console").into(),
+        LUA_KEY => format!("{}: {}", tr("Lua console key"), crate::luaconsole::key_label()),
         _ => String::new(),
     }
 }
@@ -65,6 +69,8 @@ pub fn help(i: usize) -> &'static str {
         NEAREST => tr("Left: next category of the map data; Enter / Right: go to the nearest one (chat /tpnear <category>)"),
         MAP => tr("Opens the map overlay: layers, search, pins, teleports (chat /map)"),
         MAP_KEY => tr("Enter / Right: the next free F key for the map; Left: off"),
+        LUA => tr("Opens the Lua console: scripts, a code editor and the output (chat /luaconsole)"),
+        LUA_KEY => tr("Enter / Right: the next free F key for the Lua console (not the menu or map keys); Left: off"),
         _ => "",
     }
 }
@@ -75,7 +81,7 @@ pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
             let n = cats().len().max(1);
             Some((Some(NEAR_CAT.load(Ordering::Relaxed) % n), n))
         }
-        MAP_KEY => Some((None, 1)),
+        MAP_KEY | LUA_KEY => Some((None, 1)),
         _ => None,
     }
 }
@@ -97,6 +103,11 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
         (MAP, _) => crate::altmap::toggle(),
         (MAP_KEY, fwd) => {
             crate::altmap::cycle_key(fwd);
+            label(i)
+        }
+        (LUA, _) => crate::luaconsole::toggle(),
+        (LUA_KEY, fwd) => {
+            crate::luaconsole::cycle_key(fwd);
             label(i)
         }
         _ => String::new(),

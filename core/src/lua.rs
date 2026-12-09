@@ -78,6 +78,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 fn say(text: &str) {
     log!("lua: {text}");
     crate::chat::say(text);
+    crate::luaconsole::push(text);
 }
 
 pub fn scripts_dir() -> Option<PathBuf> {
@@ -478,6 +479,28 @@ pub fn run_file(name: &str) -> String {
         Ok(()) => rx.recv_timeout(ONE_LINER_WAIT).unwrap_or_else(|_| "lua: queued".into()),
         Err(e) => e,
     }
+}
+
+/// The Lua console (luaconsole.rs): runs `code` as script `name` without waiting; the first
+/// result (a value, "running", an error) arrives on the receiver.
+pub fn start_code(name: &str, code: &str) -> Result<mpsc::Receiver<String>, String> {
+    if !st::is_open() {
+        return Err("lua: the game script thread is not hooked yet".into());
+    }
+    let (tx, rx) = mpsc::channel();
+    submit(name.to_string(), code.to_string(), Some(tx));
+    Ok(rx)
+}
+
+/// The Lua console: scripts\<rel>.lua ("autorun/x" too) as script `rel`, without waiting.
+pub fn start_file(rel: &str) -> Result<mpsc::Receiver<String>, String> {
+    let Some(path) = file_for(rel) else { return Err(format!("lua: bad script name {rel}")) };
+    if !st::is_open() {
+        return Err("lua: the game script thread is not hooked yet".into());
+    }
+    let (tx, rx) = mpsc::channel();
+    run_path(&path, rel.trim_end_matches(".lua").to_string(), Some(tx))?;
+    Ok(rx)
 }
 
 /// chat `/luastop`: every script ends (hot-reload watches too).
