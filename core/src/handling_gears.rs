@@ -15,12 +15,27 @@
 //   every frame, so the per-car copy is what drives the car; editing the model part does nothing
 //   to a car that already exists.
 //
-// So this editor targets the per-car copy (+0x28). It is not validated live: WRITE_VALIDATED is
-// false and every write is refused after planning (the plan is logged). `handling gears` logs both
-// candidate arrays and the header for the live check. Rules a write must pass (checked when
-// planning and again on the game thread): the header is consistent (part pointer, count = +0xD4,
-// count <= capacity, reverse / forward indexes), the array still holds what was read, the new
-// value keeps its sign, stays in range, and forward gears stay strictly decreasing.
+// So this editor targets the per-car copy (+0x28). Reading it is validated live (HANDLING.md 20.5);
+// writing is not: WRITE_VALIDATED is false and every write is refused after planning (the plan is
+// logged). `handling gears` logs both candidate arrays and the header for the live check.
+//
+// Rules a write must pass, checked when planning and again on the game thread right before the
+// first word is written:
+//   - the car is still a live vehicle whose handling chain gives this drivetrain component and part,
+//     and the job started within APPLY_WITHIN of the plan (a late job is dropped, not run on a car
+//     that may be gone);
+//   - the header is consistent: +0x08 is the planned Drivetrain part, count = +0xD4, count <=
+//     capacity, reverse / forward indexes 0 / 1;
+//   - the array is a per-car copy: it is not the model's array, does not overlap it or the gearbox,
+//     has the model's count, and holds the model's values or exactly what this session wrote last;
+//   - the array still holds, bit for bit, what the plan was made on, and its pages are committed,
+//     private and read-write;
+//   - the new list keeps every sign, stays in range and keeps the forward gears strictly decreasing,
+//     and so does the array after every single word written (raises from first gear up, then cuts
+//     from top gear down), since the gearbox step reads it while the words go in;
+//   - the words read back as written.
+// Putting stock back (reset, Reset everything, unload) goes through the same rules: an array that
+// no longer holds what this session wrote last is left alone.
 
 use crate::handling_vi::{self as vi, Mem};
 use crate::locate::Game;
@@ -32,14 +47,22 @@ pub const WRITE_VALIDATED: bool = false;
 pub const MAX_RATIOS: u32 = 24;
 const MAG_LO: f32 = 0.2;
 const MAG_HI: f32 = 8.0;
+/// Bytes of the gearbox the header fields span (the ratio array must lie outside them).
+const GEARBOX_SPAN: u64 = 0xf0;
+/// A planned write that the game thread starts later than this is dropped.
+const APPLY_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gearbox {
     pub comp: u64,
+    /// the Drivetrain part the gearbox was read for (gearbox +0x08 pointed at it)
+    pub part: u64,
     /// gearbox address (drivetrain component + 0x10)
     pub at: u64,
     /// per-car ratio array (gearbox +0x28)
     pub arr: u64,
+    /// the model's array (Drivetrain +0xB8), 0 if unreadable
+    pub model_arr: u64,
     pub cap: u32,
     pub count: u32,
     pub gears_d4: u32,
@@ -70,14 +93,23 @@ pub fn read(m: &impl Mem, comp: u64, part: u64) -> Result<Gearbox, String> {
     if ratios.len() as u32 != n {
         return Err("ratio array unreadable".into());
     }
-    let model = match (m.ptr(part + 0xb8), m.u16(part + 0xc0)) {
-        (Some(p), Some(n)) if u32::from(n) <= MAX_RATIOS => {
+    let model_arr = m.ptr(part + 0xb8).unwrap_or(0);
+    let model = match (model_arr, m.u16(part + 0xc0)) {
+        (p, Some(n)) if p != 0 && u32::from(n) <= MAX_RATIOS => {
             let v: Vec<f32> = (0..u64::from(n)).map_while(|i| f(m, p + i * 4)).collect();
             if v.len() == usize::from(n) { v } else { Vec::new() }
         }
         _ => Vec::new(),
     };
-    Ok(Gearbox { comp, at, arr, cap, count, gears_d4, rev_idx, fwd_idx, ratios, model })
+    Ok(Gearbox { comp, part, at, arr, model_arr, cap, count, gears_d4, rev_idx, fwd_idx, ratios, model })
+}
+
+fn same_bits(a: &[f32], b: &[f32]) -> bool {
+    a.iter().map(|x| x.to_bits()).eq(b.iter().map(|x| x.to_bits()))
+}
+
+fn overlap(a: u64, a_len: u64, b: u64, b_len: u64) -> bool {
+    a < b.saturating_add(b_len) && b < a.saturating_add(a_len)
 }
 
 /// Shape rules for a ratio list: [0] reverse (< 0), the rest forward (> 0), strictly decreasing,
@@ -111,7 +143,29 @@ pub fn validate(g: &Gearbox) -> Result<(), String> {
     if g.rev_idx != 0 || g.fwd_idx != 1 {
         return Err(format!("reverse / first forward index {} / {} (expected 0 / 1)", g.rev_idx, g.fwd_idx));
     }
+    // a per-car copy: never the model's own array (shared by every car of the model), never
+    // inside the gearbox itself, and as long as the model's list it was copied from
+    let bytes = u64::from(g.count) * 4;
+    if g.model_arr == 0 || g.model.len() != g.ratios.len() {
+        return Err(format!("the model has {} ratios, the car {} (a gearbox the game built itself is not edited)", g.model.len(), g.ratios.len()));
+    }
+    if overlap(g.arr, bytes, g.model_arr, bytes) {
+        return Err("the car's ratio array is the model's own (shared by every car of the model)".into());
+    }
+    if overlap(g.arr, bytes, g.at, GEARBOX_SPAN) {
+        return Err("the ratio array lies inside the gearbox".into());
+    }
     check_ratios(&g.ratios)
+}
+
+/// The array holds what init copied from the model, or exactly what this session wrote last
+/// (`ours`). Anything else is not a gearbox this editor knows the stock values of.
+pub fn check_known(g: &Gearbox, ours: Option<&[f32]>) -> Result<(), String> {
+    if same_bits(&g.ratios, &g.model) || ours.is_some_and(|o| same_bits(&g.ratios, o)) {
+        Ok(())
+    } else {
+        Err("the car's ratios differ from the model's and are not what this session wrote".into())
+    }
 }
 
 pub fn name(i: usize) -> String {
@@ -156,30 +210,61 @@ pub fn stepped(cur: &[f32], i: usize, d: f32) -> Result<Vec<f32>, String> {
 
 /// Memory that can be written (the live one writes on the game thread).
 pub trait Rw: Mem {
+    /// Whether `len` bytes at `at` are committed, private, plain read-write memory.
+    fn writable(&self, at: u64, len: usize) -> bool;
     fn put(&mut self, at: u64, v: u32);
 }
 
+/// The order to write the changed words in so that the list passes `check_ratios` after every
+/// single one: the reverse gear first (nothing orders it against the others), then the gears
+/// that go up from first gear on (each stays under the one before it, which is already final or
+/// still at least as high), then the gears that go down from top gear back (each stays over the
+/// one after it, which is already final). The gearbox step reads the array while the words go in.
+pub fn write_order(old: &[f32], new: &[f32]) -> Vec<usize> {
+    let changed = |i: &usize| old[*i].to_bits() != new[*i].to_bits();
+    let n = old.len().min(new.len());
+    let mut order: Vec<usize> = (0..n.min(1)).filter(changed).collect();
+    order.extend((1..n).filter(changed).filter(|&i| new[i] > old[i]));
+    order.extend((1..n).rev().filter(changed).filter(|&i| new[i] <= old[i]));
+    order
+}
+
 /// Re-read the header and the whole array, compare with what was planned on, then write the words
-/// that differ. Nothing is written if anything moved or the new list breaks a rule.
-pub fn apply(m: &mut impl Rw, planned: &Gearbox, new: &[f32]) -> Result<usize, String> {
+/// that differ and read them back. Nothing is written if anything moved, the array is not a
+/// known per-car copy in writable memory, or the new list breaks a rule. `ours`: what this
+/// session wrote to this array last, if it did.
+pub fn apply(m: &mut impl Rw, planned: &Gearbox, new: &[f32], ours: Option<&[f32]>) -> Result<usize, String> {
     if new.len() != planned.ratios.len() {
         return Err("ratio count differs".into());
     }
     check_ratios(new)?;
-    let part = m.ptr(planned.at + 0x08).ok_or("gearbox unreadable")?;
-    let now = read(m, planned.comp, part)?;
-    if now.arr != planned.arr || now.count != planned.count || now.cap != planned.cap || now.ratios.iter().map(|x| x.to_bits()).ne(planned.ratios.iter().map(|x| x.to_bits())) {
+    // against the part the plan was made for: reading +0x08 again and trusting it would accept a
+    // component slot another car has taken since
+    let now = read(m, planned.comp, planned.part)?;
+    if now.arr != planned.arr || now.model_arr != planned.model_arr || now.count != planned.count || now.cap != planned.cap || !same_bits(&now.ratios, &planned.ratios) {
         return Err("gearbox changed since it was read; nothing written".into());
     }
     validate(&now)?;
-    let mut n = 0;
-    for (i, (o, v)) in now.ratios.iter().zip(new).enumerate() {
-        if o.to_bits() != v.to_bits() {
-            m.put(now.arr + i as u64 * 4, v.to_bits());
-            n += 1;
+    check_known(&now, ours)?;
+    if !m.writable(now.arr, now.ratios.len() * 4) {
+        return Err("the ratio array is not in writable memory; nothing written".into());
+    }
+    let order = write_order(&now.ratios, new);
+    let mut step = now.ratios.clone();
+    for &i in &order {
+        step[i] = new[i];
+        if let Err(e) = check_ratios(&step) {
+            return Err(format!("no safe order to write the gears in ({e}); nothing written"));
         }
     }
-    Ok(n)
+    for &i in &order {
+        m.put(now.arr + i as u64 * 4, new[i].to_bits());
+    }
+    let after: Vec<f32> = (0..new.len() as u64).map_while(|i| f(m, now.arr + i * 4)).collect();
+    if !same_bits(&after, new) {
+        return Err(format!("{} words written but the array reads back {after:?}", order.len()));
+    }
+    Ok(order.len())
 }
 
 struct LiveRw;
@@ -189,14 +274,43 @@ impl Mem for LiveRw {
     }
 }
 impl Rw for LiveRw {
+    fn writable(&self, at: u64, len: usize) -> bool {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery};
+        let Some(end) = at.checked_add(len as u64) else { return false };
+        let mut p = at;
+        while p < end {
+            let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            if unsafe { VirtualQuery(p as *const _, &mut m, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+                return false;
+            }
+            if m.State != MEM_COMMIT || m.Type != MEM_PRIVATE || m.Protect != PAGE_READWRITE || m.RegionSize == 0 {
+                return false;
+            }
+            p = (m.BaseAddress as u64).saturating_add(m.RegionSize as u64);
+        }
+        len != 0
+    }
     fn put(&mut self, at: u64, v: u32) {
         unsafe { std::ptr::write_unaligned(at as *mut u32, v) };
+    }
+}
+
+/// Game thread, right before a write: the car is still a live vehicle and its handling chain
+/// still gives this drivetrain component and part (a deleted car's slot can hold another car).
+fn still_this_car(g: &Game, vehicle: u64, comp: u64, part: u64) -> Result<(), String> {
+    if !crate::spawn::is_live_vehicle(g, vehicle) {
+        return Err("the car is gone; nothing written".into());
+    }
+    match vi::chain(&vi::Live, g.base, vehicle).map(|c| c.drivetrain) {
+        Ok(Some(d)) if d == (comp, part) => Ok(()),
+        _ => Err("the car's drivetrain is not the one that was read; nothing written".into()),
     }
 }
 
 /// What the editor shows: the car it last attached to, and the first values seen per array.
 #[derive(Default)]
 struct Ctx {
+    game: Option<Game>,
     vehicle: u64,
     name: u32,
     comp: u64,
@@ -206,8 +320,39 @@ struct Ctx {
 }
 
 static CUR: Mutex<Option<Ctx>> = Mutex::new(None);
-/// (array address, stock ratios) for every array this session would have written
-static STOCK: Mutex<Vec<(u64, Vec<f32>)>> = Mutex::new(Vec::new());
+
+/// An array this session wrote: whose it is, what it held first and what was written last.
+#[derive(Clone)]
+struct Written {
+    game: Game,
+    vehicle: u64,
+    comp: u64,
+    part: u64,
+    arr: u64,
+    stock: Vec<f32>,
+    last: Vec<f32>,
+}
+static STOCK: Mutex<Vec<Written>> = Mutex::new(Vec::new());
+
+fn stock_lock() -> std::sync::MutexGuard<'static, Vec<Written>> {
+    STOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// What this session wrote to the array a gearbox read shows, if the array still holds it:
+/// (stock, last written). An entry whose array holds something else is someone else's memory
+/// now (the car went, the block was reused) and is forgotten.
+fn ours_of(list: &mut Vec<Written>, gb: &Gearbox) -> Option<(Vec<f32>, Vec<f32>)> {
+    list.retain(|w| w.arr != gb.arr || (w.comp == gb.comp && w.part == gb.part && same_bits(&w.last, &gb.ratios)));
+    list.iter().find(|w| w.arr == gb.arr).map(|w| (w.stock.clone(), w.last.clone()))
+}
+
+/// After a write of `new`: remember it, or forget the array when it is back at stock.
+fn remember(list: &mut Vec<Written>, w: Written, new: &[f32]) {
+    list.retain(|x| x.arr != w.arr);
+    if !same_bits(&w.stock, new) {
+        list.push(Written { last: new.to_vec(), ..w });
+    }
+}
 
 /// Attach the editor to vehicle `v` (worker thread). Returns the status line.
 pub fn attach(g: &Game, v: Option<u64>) -> String {
@@ -228,7 +373,7 @@ pub fn attach(g: &Game, v: Option<u64>) -> String {
                 Ok(()) => "gears: read-only (not validated live yet)".into(),
                 Err(e) => format!("gears: refused, read-only: {e}"),
             };
-            *cur = Some(Ctx { vehicle: v, name, comp, part, preset, status: status.clone() });
+            *cur = Some(Ctx { game: Some(*g), vehicle: v, name, comp, part, preset, status: status.clone() });
             status
         }
         Err(e) => {
@@ -270,11 +415,11 @@ pub fn preset_label() -> String {
 
 /// Plan and (if validated) write a new ratio list for the attached car.
 fn write(label: &str, make: impl FnOnce(&Gearbox, &[f32]) -> Result<Vec<f32>, String>, dry: bool) -> String {
-    let (comp, part, name) = {
+    let (game, vehicle, comp, part, name) = {
         let c = CUR.lock().unwrap_or_else(|p| p.into_inner());
         match c.as_ref() {
-            Some(c) => (c.comp, c.part, c.name),
-            None => return "gears: get in a car".into(),
+            Some(Ctx { game: Some(g), vehicle, comp, part, name, .. }) => (*g, *vehicle, *comp, *part, *name),
+            _ => return "gears: get in a car".into(),
         }
     };
     let gb = match read(&vi::Live, comp, part) {
@@ -284,7 +429,11 @@ fn write(label: &str, make: impl FnOnce(&Gearbox, &[f32]) -> Result<Vec<f32>, St
     if let Err(e) = validate(&gb) {
         return format!("gears: refused: {e}");
     }
-    let stock = STOCK.lock().unwrap().iter().find(|s| s.0 == gb.arr).map_or_else(|| gb.ratios.clone(), |s| s.1.clone());
+    let ours = ours_of(&mut stock_lock(), &gb);
+    if let Err(e) = check_known(&gb, ours.as_ref().map(|o| o.1.as_slice())) {
+        return format!("gears: refused: {e}");
+    }
+    let stock = ours.as_ref().map_or_else(|| gb.ratios.clone(), |o| o.0.clone());
     let new = match make(&gb, &stock) {
         Ok(n) => n,
         Err(e) => return format!("gears {label}: refused: {e}"),
@@ -297,16 +446,20 @@ fn write(label: &str, make: impl FnOnce(&Gearbox, &[f32]) -> Result<Vec<f32>, St
     if !WRITE_VALIDATED {
         return format!("gears {label}: not written, ratios not validated live yet (plan logged)");
     }
-    let planned = gb.clone();
-    let new2 = new.clone();
-    match crate::gamethread::call(move || apply(&mut LiveRw, &planned, &new2)) {
+    let (planned, new2, last, at) = (gb.clone(), new.clone(), ours.map(|o| o.1), std::time::Instant::now());
+    let done = crate::gamethread::call(move || {
+        // a job the game thread reaches late is dropped: the plan is about a moment that has passed
+        if at.elapsed() > APPLY_WITHIN {
+            return Err("the game thread took too long; nothing written".to_string());
+        }
+        still_this_car(&game, vehicle, planned.comp, planned.part)?;
+        apply(&mut LiveRw, &planned, &new2, last.as_deref())
+    });
+    match done {
         None => "gears: game thread not available".into(),
         Some(Err(e)) => format!("gears {label}: refused: {e}"),
         Some(Ok(n)) => {
-            let mut s = STOCK.lock().unwrap();
-            if !s.iter().any(|x| x.0 == gb.arr) {
-                s.push((gb.arr, gb.ratios.clone()));
-            }
+            remember(&mut stock_lock(), Written { game, vehicle, comp, part, arr: gb.arr, stock, last: Vec::new() }, &new);
             format!("gears {label}: {n} written ({})", fmt(&new))
         }
     }
@@ -342,26 +495,26 @@ pub fn reset() -> String {
     apply_preset(Preset::Stock, false)
 }
 
-/// Every array written this session back to the ratios first seen, where the array is still the
-/// one we wrote (same count, still passes the rules). Called by handling::restore_all.
+/// One array back to the ratios first seen, through the same rules as any write: only when the
+/// gearbox is still the one that was written and its array still holds what was written last.
+fn restore_one(m: &mut impl Rw, w: &Written) -> Result<usize, String> {
+    let now = read(m, w.comp, w.part)?;
+    if now.arr != w.arr || !same_bits(&now.ratios, &w.last) {
+        return Err("the array is not the one this session wrote any more".into());
+    }
+    apply(m, &now, &w.stock, Some(&w.last))
+}
+
+/// Every array written this session back to the ratios first seen, where the car is still there
+/// and the array still holds what was written last. Called by handling::restore_all.
 pub fn restore_all() {
-    let job: Vec<(u64, Vec<f32>)> = std::mem::take(&mut *STOCK.lock().unwrap());
+    let job: Vec<Written> = std::mem::take(&mut *stock_lock());
     if job.is_empty() {
         return;
     }
-    let r = crate::gamethread::call(move || {
-        let mut n = 0;
-        for (arr, stock) in &job {
-            if stock.iter().enumerate().all(|(i, _)| crate::mem::read::<u32>(arr + i as u64 * 4).is_some()) {
-                for (i, x) in stock.iter().enumerate() {
-                    unsafe { std::ptr::write_unaligned((arr + i as u64 * 4) as *mut u32, x.to_bits()) };
-                }
-                n += 1;
-            }
-        }
-        n
-    });
-    crate::log!("handling gears: restored {} arrays to stock", r.unwrap_or(0));
+    let total = job.len();
+    let r = crate::gamethread::call(move || job.iter().filter(|w| still_this_car(&w.game, w.vehicle, w.comp, w.part).and_then(|()| restore_one(&mut LiveRw, w)).is_ok()).count());
+    crate::log!("handling gears: restored {} of {total} arrays to stock", r.unwrap_or(0));
 }
 
 /// Candidate lines for the live check: the model array, the per-car header and array.
@@ -388,7 +541,10 @@ pub fn dump_lines(m: &impl Mem, comp: u64, part: u64) -> Vec<String> {
             let same = g.ratios.iter().map(|x| x.to_bits()).eq(g.model.iter().map(|x| x.to_bits()));
             out.push(format!("per-car ratios at {:#x} = {:?} ({})", g.arr, g.ratios, if same { "equal to the model" } else { "DIFFER from the model" }));
             out.push(match validate(&g) {
-                Ok(()) => format!("validation OK; writes {}", if WRITE_VALIDATED { "enabled" } else { "disabled (WRITE_VALIDATED false)" }),
+                Ok(()) => match check_known(&g, None) {
+                    Ok(()) => format!("validation OK; writes {}", if WRITE_VALIDATED { "enabled" } else { "disabled (WRITE_VALIDATED false)" }),
+                    Err(e) => format!("validation OK, but {e}"),
+                },
                 Err(e) => format!("validation FAILED: {e}"),
             });
             for p in [Preset::Close, Preset::Long] {
@@ -462,10 +618,23 @@ mod tests {
         }
     }
     impl Rw for Fake {
-        fn put(&mut self, at: u64, v: u32) {
-            self.w32(at, v);
-            self.1 += 1;
+        fn writable(&self, at: u64, len: usize) -> bool {
+            !READ_ONLY.with(|r| r.get()) && self.bytes(at, len).is_some()
         }
+        fn put(&mut self, at: u64, v: u32) {
+            // every word written leaves a list the gearbox step can read
+            if !STUCK.with(|r| r.get()) {
+                self.w32(at, v);
+            }
+            self.1 += 1;
+            if let Ok(g) = read(self, COMP, PART) {
+                check_ratios(&g.ratios).unwrap();
+            }
+        }
+    }
+    thread_local! {
+        static READ_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static STUCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     const BANSHEE: [f32; 7] = [-3.06, 2.36, 1.44, 1.10, 0.86, 0.69, 0.58];
@@ -552,17 +721,138 @@ mod tests {
         let mut m = car(&BANSHEE);
         let g = read(&m, COMP, PART).unwrap();
         let new = preset(&BANSHEE, Preset::Long);
-        assert_eq!(apply(&mut m, &g, &new).unwrap(), 6);
+        assert_eq!(apply(&mut m, &g, &new, None).unwrap(), 6);
         assert_eq!(read(&m, COMP, PART).unwrap().ratios, new);
         // the planned read is now stale
         let n0 = m.1;
-        assert!(apply(&mut m, &g, &BANSHEE).unwrap_err().contains("changed"));
+        assert!(apply(&mut m, &g, &BANSHEE, None).unwrap_err().contains("changed"));
         assert_eq!(m.1, n0);
         // bad new list: nothing written
         let g2 = read(&m, COMP, PART).unwrap();
-        assert!(apply(&mut m, &g2, &[2.0; 7]).is_err());
-        assert!(apply(&mut m, &g2, &BANSHEE[..6]).is_err());
+        assert!(apply(&mut m, &g2, &[2.0; 7], Some(&new)).is_err());
+        assert!(apply(&mut m, &g2, &BANSHEE[..6], Some(&new)).is_err());
         assert_eq!(m.1, n0);
+    }
+
+    #[test]
+    fn only_a_known_per_car_copy_is_written() {
+        let long = preset(&BANSHEE, Preset::Long);
+        // the array is the model's own: every car of the model would change
+        let mut m = car(&BANSHEE);
+        m.w64(COMP + 0x10 + 0x28, MODEL);
+        let g = read(&m, COMP, PART).unwrap();
+        assert!(validate(&g).unwrap_err().contains("model's own"));
+        assert!(apply(&mut m, &g, &long, None).is_err());
+        // the array overlaps the model's, or sits in the gearbox
+        let mut m = car(&BANSHEE);
+        m.w64(COMP + 0x10 + 0x28, MODEL + 8);
+        for (i, x) in BANSHEE.iter().enumerate() {
+            m.w32(MODEL + 8 + i as u64 * 4, x.to_bits());
+        }
+        assert!(validate(&read(&m, COMP, PART).unwrap()).is_err());
+        // the model has another count (a gearbox the game built itself)
+        let mut m = car(&BANSHEE);
+        m.w32(PART + 0xc0, 6);
+        assert!(validate(&read(&m, COMP, PART).unwrap()).unwrap_err().contains("model has 6"));
+        // values that are neither the model's nor ours: not written over
+        let mut m = car(&BANSHEE);
+        m.w32(ARR + 4, 2.5f32.to_bits());
+        let g = read(&m, COMP, PART).unwrap();
+        validate(&g).unwrap();
+        assert!(check_known(&g, None).is_err() && check_known(&g, Some(&BANSHEE)).is_err());
+        assert!(apply(&mut m, &g, &long, None).unwrap_err().contains("differ from the model"));
+        assert_eq!(m.1, 0);
+        // after our own write the array differs from the model and is still ours
+        let mut m = car(&BANSHEE);
+        let g = read(&m, COMP, PART).unwrap();
+        apply(&mut m, &g, &long, None).unwrap();
+        let g = read(&m, COMP, PART).unwrap();
+        assert!(apply(&mut m, &g, &BANSHEE, None).is_err(), "not without knowing it is ours");
+        assert_eq!(apply(&mut m, &g, &BANSHEE, Some(&long)).unwrap(), 6);
+        assert_eq!(read(&m, COMP, PART).unwrap().ratios, BANSHEE);
+    }
+
+    #[test]
+    fn a_gearbox_that_moved_to_another_part_is_refused() {
+        // review: apply read +0x08 again and compared the gearbox with that, so a component slot
+        // taken by another car since the plan passed the check
+        let mut m = car(&BANSHEE);
+        let g = read(&m, COMP, PART).unwrap();
+        m.w64(COMP + 0x10 + 8, PART + 0x1000);
+        m.w64(PART + 0x1000 + 0xb8, MODEL);
+        m.w32(PART + 0x1000 + 0xc0, 7);
+        assert!(apply(&mut m, &g, &preset(&BANSHEE, Preset::Long), None).unwrap_err().contains("not the Drivetrain"));
+        assert_eq!(m.1, 0);
+    }
+
+    #[test]
+    fn memory_that_cannot_take_the_write_is_refused() {
+        let long = preset(&BANSHEE, Preset::Long);
+        let mut m = car(&BANSHEE);
+        let g = read(&m, COMP, PART).unwrap();
+        READ_ONLY.with(|r| r.set(true));
+        let e = apply(&mut m, &g, &long, None);
+        READ_ONLY.with(|r| r.set(false));
+        assert!(e.unwrap_err().contains("writable"));
+        assert_eq!(m.1, 0);
+        STUCK.with(|r| r.set(true));
+        let e = apply(&mut m, &g, &long, None);
+        STUCK.with(|r| r.set(false));
+        assert!(e.unwrap_err().contains("reads back"));
+    }
+
+    #[test]
+    fn words_go_in_an_order_that_is_valid_at_every_step() {
+        let lists = [BANSHEE.to_vec(), preset(&BANSHEE, Preset::Long), preset(&BANSHEE, Preset::Close), vec![-2.0, 7.9, 7.0, 6.0, 5.0, 4.0, 3.0], vec![-7.5, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3], vec![-3.06, 3.0, 1.0, 0.9, 0.86, 0.3, 0.25]];
+        for a in &lists {
+            for b in &lists {
+                let order = write_order(a, b);
+                assert_eq!(order.len(), a.iter().zip(b).filter(|(x, y)| x.to_bits() != y.to_bits()).count());
+                let mut step = a.clone();
+                for i in order {
+                    step[i] = b[i];
+                    check_ratios(&step).unwrap_or_else(|e| panic!("{a:?} -> {b:?}: {e}"));
+                }
+                assert_eq!(&step, b);
+                // and through apply (the fake checks the array after every word)
+                let mut m = car(a);
+                for (i, x) in BANSHEE.iter().enumerate() {
+                    m.w32(MODEL + i as u64 * 4, x.to_bits());
+                }
+                let g = read(&m, COMP, PART).unwrap();
+                apply(&mut m, &g, b, Some(a)).unwrap();
+            }
+        }
+        // the naive order (first gear first) would have passed through 2.36 / 3.0 -> not below
+        assert_eq!(write_order(&[-3.0, 2.0, 1.0], &[-3.0, 4.0, 3.0]), [1, 2]);
+        assert_eq!(write_order(&[-3.0, 4.0, 3.0], &[-3.0, 2.0, 1.0]), [2, 1]);
+    }
+
+    #[test]
+    fn stock_goes_back_only_where_our_write_still_is() {
+        let long = preset(&BANSHEE, Preset::Long);
+        let g0 = crate::locate::Game { base: 0, build: &crate::build::BUILDS[0] };
+        let mut m = car(&BANSHEE);
+        let g = read(&m, COMP, PART).unwrap();
+        apply(&mut m, &g, &long, None).unwrap();
+        let w = Written { game: g0, vehicle: 1, comp: COMP, part: PART, arr: ARR, stock: BANSHEE.to_vec(), last: long.clone() };
+        // the list of written arrays: ours while the array holds our write, forgotten when not
+        let mut list = Vec::new();
+        remember(&mut list, w.clone(), &long);
+        let now = read(&m, COMP, PART).unwrap();
+        assert_eq!(ours_of(&mut list, &now), Some((BANSHEE.to_vec(), long.clone())));
+        // the block now holds something else (the car went, the memory was reused): left alone
+        let mut other = car(&BANSHEE);
+        other.w32(ARR + 8, 1.3f32.to_bits());
+        let n0 = other.1;
+        assert!(restore_one(&mut other, &w).is_err());
+        assert_eq!(other.1, n0);
+        assert_eq!(ours_of(&mut list.clone(), &read(&other, COMP, PART).unwrap()), None);
+        // ours: back to stock, and then nothing is left to restore
+        assert_eq!(restore_one(&mut m, &w).unwrap(), 6);
+        assert_eq!(read(&m, COMP, PART).unwrap().ratios, BANSHEE);
+        remember(&mut list, w, &BANSHEE);
+        assert!(list.is_empty());
     }
 
     #[test]
