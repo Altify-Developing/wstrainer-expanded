@@ -44,6 +44,15 @@ pub const HELD: [(&str, u32); 3] = [
 const GRACE: u64 = 120;
 
 static ON: AtomicBool = AtomicBool::new(false);
+/// settings.txt said `freeroam=1` and it could not be turned on yet (a mission was running, or
+/// the save hooks did not go in this session). settings.txt keeps the 1 while this is set: a
+/// session that cannot hold freeroam must not turn the saved choice into "off". Cleared when it
+/// goes on, and by the player turning it off or on by hand.
+static WISHED: AtomicBool = AtomicBool::new(false);
+/// When the worker next tries to turn a wished freeroam on.
+static NEXT_WISH: AtomicU64 = AtomicU64::new(0);
+/// How often that is.
+const WISH_EVERY: u64 = 5000;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 /// Threads stopped per program since freeroam went on.
 static STOPPED: Mutex<[u32; HELD.len()]> = Mutex::new([0; HELD.len()]);
@@ -62,37 +71,93 @@ pub fn status() -> String {
     }
 }
 
+/// By hand (menu, chat): what the player picks now replaces what settings.txt wished for.
 pub fn set(g: &Game, want: bool) -> String {
+    WISHED.store(false, Ordering::SeqCst);
+    turn(g, want).unwrap_or_else(|(_, e)| e)
+}
+
+/// Why freeroam did not go on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Refused {
+    /// A mission is running: it can go on once that is over.
+    Mission,
+    /// The save hooks are not in: nothing changes that in this session.
+    NoSaveGuard,
+}
+
+fn turn(g: &Game, want: bool) -> Result<String, (Refused, String)> {
     if want == on() {
-        return status();
+        return Ok(status());
     }
     if want {
         if crate::mission::running() {
-            return tr("Freeroam: finish or quit the current mission first").into();
+            return Err((Refused::Mission, tr("Freeroam: finish or quit the current mission first").into()));
         }
         if let Err(e) = crate::nosave::hold_for_freeroam(true, 0) {
-            return e;
+            return Err((Refused::NoSaveGuard, e));
         }
         *STOPPED.lock().unwrap() = [0; HELD.len()];
         BLIND.store(false, Ordering::Relaxed);
         ON.store(true, Ordering::SeqCst);
         log!("freeroam: on (saves blocked, holding {})", HELD.iter().map(|h| h.0).collect::<Vec<_>>().join(", "));
         hold(g);
-        tr("Freeroam on: story missions, their markers and story calls are held back; game saves are blocked").into()
+        Ok(tr("Freeroam on: story missions, their markers and story calls are held back; game saves are blocked").into())
     } else {
         ON.store(false, Ordering::SeqCst);
         let _ = crate::nosave::hold_for_freeroam(false, GRACE);
         log!("freeroam: off ({} story program thread(s) were stopped)", STOPPED.lock().unwrap().iter().sum::<u32>());
-        tr("Freeroam off: the story comes back as the game restarts it; if it does not, load your last save").into()
+        Ok(tr("Freeroam off: the story comes back as the game restarts it; if it does not, load your last save").into())
+    }
+}
+
+/// What a refused turn-on from settings.txt leaves behind: (keep the wish for settings.txt, try
+/// again later this session).
+fn after_refusal(why: Refused) -> (bool, bool) {
+    match why {
+        Refused::Mission => (true, true),
+        Refused::NoSaveGuard => (true, false),
+    }
+}
+
+/// Worker tick: a wished freeroam that a mission held up goes on when the mission is over.
+fn wish_tick(g: &Game, now: u64) {
+    let next = NEXT_WISH.load(Ordering::Relaxed);
+    if next == 0 || now < next || !WISHED.load(Ordering::Relaxed) || on() {
+        return;
+    }
+    NEXT_WISH.store(now + WISH_EVERY, Ordering::Relaxed);
+    if crate::mission::running() {
+        return;
+    }
+    wish(g);
+}
+
+/// Tries to turn the wished freeroam on.
+fn wish(g: &Game) {
+    match turn(g, true) {
+        Ok(r) => {
+            WISHED.store(false, Ordering::SeqCst);
+            NEXT_WISH.store(0, Ordering::Relaxed);
+            log!("freeroam: from settings: {r}");
+        }
+        Err((why, e)) => {
+            let (keep, again) = after_refusal(why);
+            WISHED.store(keep, Ordering::SeqCst);
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64);
+            NEXT_WISH.store(if again { now + WISH_EVERY } else { 0 }, Ordering::Relaxed);
+            log!("freeroam: from settings: {e}; freeroam is NOT on{} (settings.txt keeps freeroam=1)", if again { ", tried again when the mission is over" } else { " this session" });
+        }
     }
 }
 
 /// Worker tick: once a second while on, stop any held program that is running.
 pub fn tick(g: &Game) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     if !on() {
+        wish_tick(g, now);
         return;
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     if now < NEXT.load(Ordering::Relaxed) {
         return;
     }
@@ -137,19 +202,55 @@ pub fn frame() {
     }
 }
 
-pub fn to_settings() -> String {
-    format!("freeroam={}\n", u8::from(on()))
+/// What settings.txt keeps: on, or wished on by settings.txt and not possible yet.
+fn saved(on: bool, wished: bool) -> bool {
+    on || wished
 }
 
+pub fn to_settings() -> String {
+    format!("freeroam={}\n", u8::from(saved(on(), WISHED.load(Ordering::SeqCst))))
+}
+
+/// Settings load. It used to call `set` and drop the answer: with the save hooks not in (or a
+/// mission running at load) freeroam stayed off, and the next settings write stored `freeroam=0`,
+/// so the player's choice was gone for every later session too.
 pub fn from_settings(g: &Game, v: Option<&str>) {
     if v == Some("1") && !on() {
-        let r = set(g, true);
-        log!("freeroam: from settings: {r}");
+        WISHED.store(true, Ordering::SeqCst);
+        wish(g);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_saved_choice_survives_a_session_that_cannot_hold_it() {
+        use std::sync::atomic::Ordering;
+        // no game here: the save hooks cannot go in, so freeroam cannot go on
+        let g = crate::locate::Game { base: 0, build: &crate::build::BUILDS[0] };
+        assert_eq!(super::to_settings(), "freeroam=0\n");
+        super::from_settings(&g, Some("1"));
+        assert!(!super::on());
+        assert_eq!(super::to_settings(), "freeroam=1\n", "settings.txt keeps the choice");
+        assert_eq!(super::NEXT_WISH.load(Ordering::Relaxed), 0, "no hooks: not tried again this session");
+        // by hand without the hooks: refused, and the hand's answer replaces the wish
+        let said = super::set(&g, true);
+        assert!(!super::on(), "{said}");
+        assert_eq!(super::to_settings(), "freeroam=0\n");
+        // off by hand drops a wish too
+        super::WISHED.store(true, Ordering::SeqCst);
+        super::set(&g, false);
+        assert_eq!(super::to_settings(), "freeroam=0\n");
+    }
+
+    #[test]
+    fn a_mission_only_delays_the_saved_choice() {
+        use super::{Refused, after_refusal, saved};
+        assert_eq!(after_refusal(Refused::Mission), (true, true));
+        assert_eq!(after_refusal(Refused::NoSaveGuard), (true, false));
+        assert!(saved(true, false) && saved(false, true) && !saved(false, false));
+    }
+
     #[test]
     fn held_hashes_are_the_known_program_hashes() {
         // program hashes as the names list has them (EVENTS-ALL.md's source)
