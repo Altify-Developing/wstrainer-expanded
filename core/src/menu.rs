@@ -3410,6 +3410,51 @@ mod tests {
         go_to(&mut m, None, Row::Search);
     }
 
+    /// Every block of row numbers a module owns: none overlaps another, and every row a section
+    /// lists falls in exactly one (a row in two blocks would get the wrong module's label and action).
+    #[test]
+    fn row_number_blocks_do_not_overlap() {
+        use crate::*;
+        let mut blocks = vec![
+            ("root rows", 0, ROOT.len()),
+            ("toggles", TOGGLE, TOGGLE + toggles::NAMES.len()),
+            ("handling page", 150, 160),
+            ("body sizes", bodyscale::ACTIONS, bodyscale::RESET + 4),
+            ("skin", bodyscale::SKIN[0], bodyscale::SKIN[bodyscale::SKIN.len() - 1] + 1),
+            ("race", race::ID, race::ID + 1),
+            ("director", director::BASE, director::END),
+            ("partner", PARTNER_SET, PARTNER_CLEAR + 1),
+            ("sections", SUB, SUB + SECTIONS.len()),
+            ("actions", actions::BASE, actions::END),
+            ("moves", moves::BASE, moves::END),
+            ("height", height::BASE, height::END),
+            ("story", storyx::BASE, storyx::END),
+            ("robbery", robbery::BASE, robbery::END),
+            ("combat", combat::BASE, combat::END),
+            ("racers", racers::BASE, racers::END),
+            ("extras", worldx::EXT_BASE, worldx::EXT_END),
+            ("face", bodyscale::FACE_BASE, bodyscale::FACE_END),
+            ("dances", dances::BASE, dances::END),
+            ("events", events::BASE, events::END),
+            ("plugins", plugin::BASE, plugin::END),
+        ];
+        blocks.sort_by_key(|b| b.1);
+        for w in blocks.windows(2) {
+            assert!(w[0].1 < w[0].2 && w[0].2 <= w[1].1, "{:?} runs into {:?}", w[0], w[1]);
+        }
+        assert!(bodyscale::CLIP.iter().all(|&i| (bodyscale::ACTIONS..bodyscale::RESET + 4).contains(&i)));
+        for (name, _, rows) in SECTIONS.iter() {
+            for &i in rows.iter() {
+                let n = blocks.iter().filter(|b| (b.1..b.2).contains(&i)).count();
+                assert_eq!(n, 1, "{name}: row {i} is in {n} blocks");
+            }
+        }
+        // inside the extras block each module's own block is checked in worldx; the ids each module lists are its own
+        for (ids, lo, hi) in [(&trainerx::IDS[..], trainerx::BASE, trainerx::END), (&trainerfx::IDS[..], trainerfx::BASE, trainerfx::END), (&tpx::IDS[..], tpx::BASE, tpx::END), (&racers::IDS[..], racers::BASE, racers::END), (&storyx::IDS[..], storyx::BASE, storyx::END), (&dances::IDS[..], dances::BASE, dances::END)] {
+            assert!(ids.iter().all(|i| (lo..hi).contains(i)) && ids.len() == hi - lo, "{lo}..{hi}");
+        }
+    }
+
     #[test]
     fn keys_cycle_and_skip_the_other() {
         use std::sync::atomic::AtomicU16;
