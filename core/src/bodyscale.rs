@@ -1167,7 +1167,12 @@ pub fn skin_run(g: &Game, i: usize) -> String {
         && let Some(p) = crate::game::world_position(me)
     {
         let near = crate::people::peds_near(g, me, p, 10.0);
-        let n = near.iter().filter(|&&e| e != me).map(|&e| skin_on(g, e, &w)).count();
+        // a loop, not map().count(): counting an iterator is allowed to skip the closure
+        let mut n = 0;
+        for &e in near.iter().filter(|&&e| e != me) {
+            skin_on(g, e, &w);
+            n += 1;
+        }
         out = format!("{out} (+{n} nearby)");
     }
     out
