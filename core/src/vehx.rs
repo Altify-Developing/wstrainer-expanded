@@ -1,6 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
-//! Vehicle extras (ids 4260..4268, worldx.rs dispatch): drift (low grip), seat belt, drive on
+//! Vehicle extras (ids 4260..4269, worldx.rs dispatch): drift (low grip), seat belt, drive on
 //! water, horn boost, rainbow paint, saved vehicle presets. The game's native table has no
 //! seat-belt, drive-on-water, horn-boost or plate-text command; seat belt, water and horn boost
 //! are built from commands it does have (see FEATURE-GAPS.md, gaps2). Rainbow paint and presets
@@ -56,8 +56,9 @@ pub const RAINBOW: usize = BASE + 4;
 pub const SLOT: usize = BASE + 5;
 pub const SAVE: usize = BASE + 6;
 pub const LOAD: usize = BASE + 7;
-pub const END: usize = BASE + 8;
-pub const IDS: [usize; 8] = [DRIFT, BELT, WATER, HORN, RAINBOW, SLOT, SAVE, LOAD];
+pub const CALLBACK: usize = BASE + 8;
+pub const END: usize = BASE + 9;
+pub const IDS: [usize; 9] = [DRIFT, BELT, WATER, HORN, RAINBOW, SLOT, SAVE, LOAD, CALLBACK];
 
 /// Horn boost: speed added per frame while the horn is held, and the cap (m/s).
 const HORN_STEP: f32 = 0.6;
@@ -134,6 +135,7 @@ pub fn label(i: usize) -> String {
         SLOT => format!("{}: {}", tr("Vehicle preset slot"), slot_name(SLOT_K.load(Ordering::Relaxed))),
         SAVE => tr("Save this car to the slot").into(),
         LOAD => tr("Spawn the car in the slot").into(),
+        CALLBACK => tr("Call back my spawned car").into(),
         _ => String::new(),
     }
 }
@@ -148,6 +150,7 @@ pub fn help(i: usize) -> &'static str {
         SLOT => tr("Left / Right: which of the 5 saved vehicle slots Save and Spawn use"),
         SAVE => tr("Saves the model, paint, finish and parts of the car you are in or next to (experimental)"),
         LOAD => tr("Spawns the saved car in front of you with its paint and parts (experimental)"),
+        CALLBACK => tr("Your newest spawned car comes to the nearest road out of sight (/callcar list for the others)"),
         _ => "",
     }
 }
@@ -190,6 +193,7 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
         }
         SAVE if fwd => save(g, SLOT_K.load(Ordering::Relaxed)),
         LOAD if fwd => load(g, SLOT_K.load(Ordering::Relaxed)),
+        CALLBACK if fwd => crate::pegasus::call_back(g, ""),
         DRIFT..=RAINBOW if fwd => {
             ON.fetch_xor(1 << (i - BASE), Ordering::Relaxed);
             label(i)
@@ -634,6 +638,8 @@ fn load(g: &Game, k: usize) -> String {
         return r;
     }
     let n = crate::spawn::install_items(g, v, &p.items);
+    // a saved look may hold a tracker part: take it off again
+    crate::pegasus::adopt(g, v, &p.name);
     let painted = p.paint != 0 && crate::spawn::set_paint(g, v, Some(p.paint)).is_some();
     let finished = p.finish != 0 && crate::spawn::set_finish(g, v, Some(p.finish)).is_some();
     crate::log!("vehx: load slot {k} on {v:#x}: {n}/{} items, paint {painted}, finish {finished}", p.items.len());

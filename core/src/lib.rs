@@ -94,6 +94,7 @@ mod trainerx;
 mod trainerfx;
 mod tpx;
 mod racers;
+mod pegasus;
 mod lua;
 mod luaconsole;
 mod plugin;

@@ -121,6 +121,26 @@ fn latest() -> Option<(String, Spot)> {
     std::fs::read_to_string(file()?).ok()?.lines().rev().find_map(parse)
 }
 
+/// The save slot a load most likely came from: the slot whose newest recorded spot is where the
+/// load put the player (within MOVED), the nearest if several.
+fn loaded_slot(p: [f32; 3]) -> Option<String> {
+    let text = std::fs::read_to_string(file()?).ok()?;
+    slot_at(&text, p)
+}
+
+fn slot_at(text: &str, p: [f32; 3]) -> Option<String> {
+    let mut newest: HashMap<String, Spot> = HashMap::new();
+    for (slot, s) in text.lines().filter_map(parse) {
+        newest.insert(slot, s);
+    }
+    newest
+        .into_iter()
+        .map(|(slot, s)| ((s.p[0] - p[0]).hypot(s.p[1] - p[1]), slot))
+        .filter(|(d, _)| *d <= MOVED)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, slot)| slot)
+}
+
 fn offer() {
     if latest().is_some() {
         crate::menu::offer_prompt("F6: back to where you saved", ACTION, Duration::from_secs(40));
@@ -140,6 +160,7 @@ pub fn tick(g: &Game) {
         Some((ped, spot)) => {
             // a new ped, a gap without one, or the first sight of the player (the game's start) = a load
             let loaded = st.ped == 0 || ped != st.ped || st.missing >= 2;
+            let gap = st.missing >= 2;
             st.ped = ped;
             st.missing = 0;
             if loaded {
@@ -149,6 +170,8 @@ pub fn tick(g: &Game) {
                 st.quiet_until = Some(now + Duration::from_secs(30));
                 st.loaded_at = Some(spot.p);
                 drop(st);
+                // spawned cars stay only through a load of the same save (pegasus.rs)
+                crate::pegasus::on_load(g, loaded_slot(spot.p), gap);
                 offer();
                 return;
             }
@@ -205,6 +228,7 @@ pub fn go(g: &Game) -> String {
     };
     crate::nap(Duration::from_millis(1500));
     crate::spawn::vehicle_to_world(g, v, at, dir);
+    crate::pegasus::adopt(g, v, &crate::garage::model_name(v).unwrap_or_else(|| format!("{:x}", s.car)));
     crate::scriptthread::entity_cmd(g.base, v, crate::scriptthread::SET_VEHICLE_ON_GROUND_PROPERLY, &[0, 0, 0]);
     let seated = crate::spawn::seat_driver(g, ped, v);
     crate::log!("resume: back at {slot}'s spot in vehicle {:#x} (seated {seated})", s.car);
@@ -221,5 +245,13 @@ mod tests {
         assert!(super::parse("SARC0001 1 2").is_none());
         assert!((super::heading([0.0, 1.0]) - 0.0).abs() < 1e-3);
         assert!((super::heading([-1.0, 0.0]) - 90.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn slot_of_a_load_is_the_newest_spot_there() {
+        let t = "SARC0001 0 0 0 0 1 0x0 1\nSARC0002 500 0 0 0 1 0x0 2\nSARC0001 900 0 0 0 1 0x0 3\n";
+        assert_eq!(super::slot_at(t, [501.0, 2.0, 0.0]).as_deref(), Some("SARC0002"));
+        assert_eq!(super::slot_at(t, [0.0, 0.0, 0.0]), None, "slot 1 was saved again elsewhere");
+        assert_eq!(super::slot_at(t, [899.0, 0.0, 0.0]).as_deref(), Some("SARC0001"));
     }
 }
