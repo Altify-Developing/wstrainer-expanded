@@ -7,15 +7,16 @@ this repository: give their folder with --data. Without them only a development 
 (`cargo build --release`), which reads the lists from beside the DLL instead.
 
 usage: python tools/package.py --data <lists folder> [out dir]   (out: default ../dist)
-Writes <out>/worldsmith-<date>-<commit>/ (worldsmith.dll, Install.cmd, Uninstall.cmd, the CNF Larp
-loader, README.txt, NOTICE.md, LICENSE) and <out>/worldsmith-<date>-<commit>.zip: the release asset,
-those files in a folder named worldsmith.
+Writes <out>/worldsmith-<date>-<commit>/ (worldsmith.dll, winmm.dll for CNF Larp, Install.cmd,
+Uninstall.cmd, README.txt, NOTICE.md, LICENSE) and <out>/worldsmith-<date>-<commit>.zip: the release
+asset, those files in a folder named worldsmith.
 """
 import argparse, datetime, os, pathlib, shutil, subprocess, sys, zipfile
 
 ws = pathlib.Path(__file__).resolve().parents[1]
 LISTS = ['names.txt', 'names2.txt', 'vehicles.txt', 'props.txt', 'vehicle-names.txt', 'property-names.tsv',
-         'liveries.tsv', 'unique-variants.tsv', 'vehicle-presets.tsv', 'ped-models.tsv', 'weapon-models.txt']
+         'liveries.tsv', 'unique-variants.tsv', 'vehicle-presets.tsv', 'ped-models.tsv', 'weapon-models.txt',
+         'wardrobe.txt', 'appearance.txt', 'emotes.tsv', 'weapon-presets.txt', 'vehicle-slots.tsv', 'prop-catalogue.tsv', 'ipl-names.tsv', 'animals.tsv']
 ap = argparse.ArgumentParser(description='Build the worldsmith release.')
 ap.add_argument('--data', type=pathlib.Path, required=True, help='folder holding the data lists (never in this repo)')
 ap.add_argument('out', nargs='?', type=pathlib.Path, default=ws.parent / 'dist')
@@ -41,6 +42,7 @@ d = out / name
 shutil.rmtree(d, ignore_errors=True)
 d.mkdir(parents=True)
 shutil.copy(target / 'release' / 'worldsmith.dll', d / 'worldsmith.dll')
+shutil.copy(d / 'worldsmith.dll', d / 'winmm.dll')
 (d / 'README.txt').write_text(r'''worldsmith - in-game trainer menu. worldsmith by worldsmithh.
 https://github.com/worldsmithh/WorldSmithTrainerVI (source, help, issues)
 
@@ -49,7 +51,7 @@ Back up your saves first (Darner: F1 > PAGE > TOOLS > EXPORT SAVE). Single playe
 WHICH LAUNCHER DO YOU START THE GAME WITH?
   Darner (darner.exe), VIctory / VIctory-NVIDIA / ReVictory and other forks (victory.exe),
   Larp (larp.exe from its own installer)  ->  A
-  CNF Larp (CNF's build of Larp, started with series-x.cmd)  ->  B
+  CNF Larp and other larp builds started with series-x.cmd (LarpCity, larp-amd, ...)  ->  B
 
 A. Darner, VIctory and its forks, Larp: Install.cmd
   1. Close the game.
@@ -60,15 +62,19 @@ A. Darner, VIctory and its forks, Larp: Install.cmd
   By hand: copy worldsmith.dll into %LOCALAPPDATA%\darner\mods\, %LOCALAPPDATA%\victory\mods\
   (ReVictory: %LOCALAPPDATA%\revictory\mods\) or %LOCALAPPDATA%\larp\mods\ (create mods if missing).
 
-B. CNF Larp: the loader (that build has no mods folder)
-  1. Keep this folder (for example in Documents); keep its files together.
-  2. Double-click cnf-larp-inject.cmd. It waits for larp.exe.
-  3. Start the game as usual (series-x.cmd). The window says "loaded"; press F8 in game.
-  Every time you play: run cnf-larp-inject.cmd first. No admin rights, nothing installed.
-  Update: replace this folder with the new one. Remove: delete this folder.
+B. CNF Larp and other larp builds (no %LOCALAPPDATA% mods folder)
+  Drag your larp folder onto Install.cmd. It finds larp.exe and picks the right spot by itself:
+   - build with its own mods\ folder (LarpCity and the like): worldsmith.dll goes in mods\;
+   - a VI-DLL-Loader install (a DLL_Loader\ folder beside larp.exe): worldsmith.dll goes in
+     DLL_Loader\dlls\, so it loads alongside your other mods;
+   - otherwise: a winmm.dll proxy next to larp.exe, which the game loads on its own at startup.
+  It never replaces a winmm.dll that is not ours (another loader) - it tells you where to put
+  worldsmith.dll instead. Then start the game as usual (series-x.cmd) and press F8.
+  By hand: copy worldsmith.dll into the build's mods\ folder, or winmm.dll next to larp.exe.
+  Update: run Install.cmd again. Remove: Uninstall.cmd (or delete the file it placed).
 
 "Windows protected your PC"? The usual warning for downloaded scripts: More info > Run anyway.
-The .cmd / .ps1 files are short text files: right-click > Edit to read them first.
+The .cmd files are short text files: right-click > Edit to read them first.
 
 KEYS
   F8 / RB + D-pad left       open / close the menu
@@ -90,7 +96,7 @@ GCSC666 (first person hotkey, Simplified Chinese, ideas), sysrootix (Russian). C
 from Z-ROX plus5. Licence: GPL-3.0-or-later with the attribution term in NOTICE.md (LICENSE).
 ''')
 CRLF = '\r\n'
-for src, dst in (('install.cmd', 'Install.cmd'), ('uninstall.cmd', 'Uninstall.cmd'), ('cnf-larp-inject.cmd', 'cnf-larp-inject.cmd'), ('cnf-larp-inject.ps1', 'cnf-larp-inject.ps1')):
+for src, dst in (('install.cmd', 'Install.cmd'), ('uninstall.cmd', 'Uninstall.cmd')):
     lines = (ws / 'tools' / src).read_text(encoding='utf-8').splitlines()
     (d / dst).write_bytes((CRLF.join(lines) + CRLF).encode('ascii'))
 for f in ('NOTICE.md', 'LICENSE'):
