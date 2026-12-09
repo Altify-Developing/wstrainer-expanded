@@ -426,8 +426,8 @@ pub fn face_step(g: &Game, i: usize, up: bool) -> String {
 pub fn face_reset(g: &Game) -> String {
     let mut s = FSTORE.lock().unwrap();
     if let Some(s) = s.as_mut() {
-        for m in &MODEL {
-            s.remove(&m.load(Ordering::Relaxed));
+        for m in reset_models(&models_now()) {
+            s.remove(&m);
         }
     }
     drop(s);
@@ -697,11 +697,23 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
     label(i)
 }
 
+/// The models the two reset rows clear: yours and the partner's. MODEL also holds the models of
+/// plugin peds (multiplayer puppets, slots 2 and up), whose sizes are not in the store: the
+/// reset rows walked every slot, so with a puppet of a character you had saved sizes for (the
+/// other lead while you play the first, say) Reset deleted those saved sizes too.
+fn reset_models(models: &[u32; SLOTS]) -> [u32; 2] {
+    [models[0], models[1]]
+}
+
+fn models_now() -> [u32; SLOTS] {
+    std::array::from_fn(|w| MODEL[w].load(Ordering::Relaxed))
+}
+
 pub fn reset(g: &Game) -> String {
     let mut s = STORE.lock().unwrap();
     if let Some(s) = s.as_mut() {
-        for m in &MODEL {
-            s.remove(&m.load(Ordering::Relaxed));
+        for m in reset_models(&models_now()) {
+            s.remove(&m);
         }
     }
     drop(s);
@@ -2989,6 +3001,16 @@ mod tests {
         assert!(h.last.contains_key(&(me, 7, 0)), "and what was last written for it");
         assert!(DIRTY[me].load(Ordering::Relaxed), "and it still has writes to undo");
         DIRTY[puppet].store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn reset_rows_clear_only_you_and_the_partner() {
+        let mut models = [0u32; SLOTS];
+        models[0] = 0x11;
+        models[1] = 0x22;
+        models[2] = 0x33;
+        models[SLOTS - 1] = 0x44;
+        assert_eq!(reset_models(&models), [0x11, 0x22], "a puppet's model is not reset");
     }
 
     #[test]
