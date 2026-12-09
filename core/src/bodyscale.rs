@@ -1019,6 +1019,9 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             }
             _ => "bad".into(),
         },
+        // pnat <hash> [args]: a native on every plugin ped, on the ped thread (plugin.rs)
+        ["pnat", rest @ ..] => crate::plugin::probe(rest),
+        ["plugaim", rest @ ..] => crate::plugin::aim_cmd(rest),
         ["bones", which] => dump_bones(which),
         ["probe"] => {
             PROBE_ONCE.store(true, Ordering::Relaxed);
