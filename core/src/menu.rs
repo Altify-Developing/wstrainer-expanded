@@ -4151,6 +4151,7 @@ fn goto_in(m: &mut Menu, k: usize, row: &str) -> String {
 fn row_id(r: &Row) -> usize {
     match r {
         Row::Section(k) => SUB + k,
+        Row::Num(i) => NUMBER + i,
         r => row_key(r),
     }
 }
@@ -4512,8 +4513,15 @@ mod tests {
                     }
                     let out = goto_in(&mut m, k, &query);
                     if applies(i, &here) {
-                        let at = m.rows.get(*m.sel.last().unwrap()).map(row_id);
-                        assert_eq!((m.section, at), (Some(k), Some(i)), "menu goto {name} {query} -> {out}");
+                        let landed = m.rows.get(*m.sel.last().unwrap());
+                        let at = landed.map(row_id);
+                        // two rows of one section can share a label: by label, the first one counts
+                        let same = query.starts_with('#') || landed.map(|r| crate::lang::english(|| row_label(&m, r))) != Some(label.clone());
+                        if same {
+                            assert_eq!((m.section, at), (Some(k), Some(i)), "menu goto {name} {query} -> {out}");
+                        } else {
+                            assert_eq!(m.section, Some(k), "menu goto {name} {query} -> {out}");
+                        }
                         shown += 1;
                     } else {
                         assert!(out.contains("hidden right now"), "menu goto {name} {query} -> {out}");
@@ -4534,15 +4542,23 @@ mod tests {
     #[test]
     fn row_number_blocks_do_not_overlap() {
         use crate::*;
+        // rows ported from upstream keep its plain numbers, 144 to 270, each matched by its number in this file
+        const UPSTREAM: usize = 144;
+        const UPSTREAM_END: usize = 271;
         let mut blocks = vec![
             ("root rows", 0, ROOT.len()),
-            ("toggles", TOGGLE, TOGGLE + toggles::NAMES.len()),
-            ("handling page", 150, 160),
+            // toggles from HIDE_PROMPTS on have no row of their own number: the upstream rows start there
+            ("toggles", TOGGLE, TOGGLE + toggles::HIDE_PROMPTS),
+            ("upstream rows", UPSTREAM, UPSTREAM_END),
             ("body sizes", bodyscale::ACTIONS, bodyscale::RESET + 4),
             ("skin", bodyscale::SKIN[0], bodyscale::SKIN[bodyscale::SKIN.len() - 1] + 1),
             ("race", race::ID, race::ID + 1),
             ("director", director::BASE, director::END),
+            ("mouse and keys", MNK, MNK + 1),
             ("partner", PARTNER_SET, PARTNER_CLEAR + 1),
+            ("lower detail", LOWER_DETAIL, LOWER_DETAIL + 1),
+            ("handling page", 7910, 7920),
+            ("values", NUMBER, NUMBER + 1000),
             ("sections", SUB, SUB + SECTIONS.len()),
             ("actions", actions::BASE, actions::END),
             ("moves", moves::BASE, moves::END),
@@ -4554,7 +4570,7 @@ mod tests {
             ("extras", worldx::EXT_BASE, worldx::EXT_END),
             ("face", bodyscale::FACE_BASE, bodyscale::FACE_END),
             ("dances", dances::BASE, dances::END),
-            ("events", events::BASE, events::END),
+            ("events", randevents::BASE, randevents::END),
             ("plugins", plugin::BASE, plugin::END),
         ];
         blocks.sort_by_key(|b| b.1);
@@ -4568,6 +4584,19 @@ mod tests {
                 assert_eq!(n, 1, "{name}: row {i} is in {n} blocks");
             }
         }
+        // an upstream row under the end of the toggle names is its own row, not the toggle of that number,
+        // and a value row is a value that exists
+        let m = MENU.lock().unwrap();
+        for &i in SECTIONS.iter().flat_map(|s| s.2.iter()) {
+            if (UPSTREAM..TOGGLE + toggles::NAMES.len()).contains(&i) {
+                let label = lang::english(|| row_label(&m, &item_row(i)));
+                assert!(!label.starts_with(toggles::NAMES[i - TOGGLE]), "row {i} shows the toggle {label}");
+            }
+            if (NUMBER..NUMBER + 1000).contains(&i) {
+                assert!(i - NUMBER < values::BUILTIN.len(), "row {i} is no value");
+            }
+        }
+        drop(m);
         // inside the extras block each module's own block is checked in worldx; the ids each module lists are its own
         for (ids, lo, hi) in [(&trainerx::IDS[..], trainerx::BASE, trainerx::END), (&trainerfx::IDS[..], trainerfx::BASE, trainerfx::END), (&tpx::IDS[..], tpx::BASE, tpx::END), (&racers::IDS[..], racers::BASE, racers::END), (&storyx::IDS[..], storyx::BASE, storyx::END), (&dances::IDS[..], dances::BASE, dances::END)] {
             assert!(ids.iter().all(|i| (lo..hi).contains(i)) && ids.len() == hi - lo, "{lo}..{hi}");
