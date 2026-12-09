@@ -1782,18 +1782,22 @@ fn teleport_xy(g: &Game, ped: u64, x: f32, y: f32, what: &str) -> String {
     let z = crate::spawn::ground_z(g, x, y, 1000.0).unwrap_or(100.0);
     let (e, car) = carried(g, ped);
     left(g, e);
-    if !crate::spawn::teleport(g, e, [x, y, z + 2.0]) {
-        return tr("teleport failed").into();
-    }
-    let hold = |on: u64| crate::scriptthread::entity_cmd(g.base, e, 0x294E_68AB_8261_0485, &[on]);
-    hold(1);
-    crate::nap(std::time::Duration::from_millis(2000));
-    if let Some(z2) = crate::spawn::ground_z(g, x, y, z + 50.0) {
-        crate::spawn::teleport(g, e, [x, y, z2 + 1.2]);
-    }
-    hold(0);
     if car {
-        crate::scriptthread::entity_cmd(g.base, e, crate::scriptthread::SET_VEHICLE_ON_GROUND_PROPERLY, &[0, 0, 0]);
+        // held, set down on the ground found there and left on its wheels (tpx.rs)
+        if !crate::tpx::move_vehicle_over(g, e, x, y, z) {
+            return tr("teleport failed").into();
+        }
+    } else {
+        if !crate::spawn::teleport(g, e, [x, y, z + 2.0]) {
+            return tr("teleport failed").into();
+        }
+        let hold = |on: u64| crate::scriptthread::entity_cmd(g.base, e, 0x294E_68AB_8261_0485, &[on]);
+        hold(1);
+        crate::nap(std::time::Duration::from_millis(2000));
+        if let Some(z2) = crate::spawn::ground_z(g, x, y, z + 50.0) {
+            crate::spawn::teleport(g, e, [x, y, z2 + 1.2]);
+        }
+        hold(0);
     }
     log!("menu: teleport to {what} {x:.0}, {y:.0} (ground {z:.1}, car {car})");
     let (x, y) = (format!("{x:.0}"), format!("{y:.0}"));
