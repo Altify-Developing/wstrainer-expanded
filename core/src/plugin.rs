@@ -292,6 +292,8 @@ static GAME: Mutex<Option<Game>> = Mutex::new(None);
 /// vehicle). Only these may be moved, deleted or acted on.
 static PEDS: Mutex<Vec<(usize, [u64; 2], bool)>> = Mutex::new(Vec::new());
 const MAX_PLUGIN_PEDS: usize = 64;
+/// Vehicles from the trainer's spawn: (handle, address), for its delete by address.
+static VEH_ADDR: Mutex<Vec<([u64; 2], u64)>> = Mutex::new(Vec::new());
 
 /// Gate for calls into plugin code: closed at unload, then the calls in flight drain.
 static OPEN: AtomicBool = AtomicBool::new(false);
@@ -736,7 +738,14 @@ unsafe extern "C" fn api_spawn_vehicle(h: *mut c_void, model: u64, x: f32, y: f3
         return 0;
     }
     let Some(g) = game() else { return ERR_NOT_READY };
-    match crate::scriptspawn::vehicle(&g, model, [x, y, z], heading) {
+    // the trainer's own car spawn first (what /car uses), the script spawn as the fallback
+    let real = crate::spawn::model_by_hash(&g, model).and_then(|index| crate::spawn::spawn_vehicle_real(&g, index, [x, y, z], [0.0, 1.0])).and_then(|addr| {
+        let base = g.base;
+        let h = crate::scriptthread::call(move || crate::scriptthread::handle_of(base, addr)).filter(|h| h[0] != 0)?;
+        lock(&VEH_ADDR).push((h, addr));
+        Some(h)
+    });
+    match real.or_else(|| crate::scriptspawn::vehicle(&g, model, [x, y, z], heading)) {
         Some(v) if v[0] != 0 => {
             lock(&PEDS).push((plugin, v, true));
             unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), out, 2) };
@@ -770,7 +779,18 @@ unsafe extern "C" fn api_delete_entity(h: *mut c_void, e0: u64, e1: u64) -> i32 
     if crate::scriptthread::on_script_thread() {
         return ERR_WRONG_THREAD;
     }
-    let gone = if vehicle { crate::scriptthread::call(move || delete_vehicle_now([e0, e1])).unwrap_or(false) } else { !crate::people::delete([e0, e1]).contains("still there") };
+    let gone = if vehicle {
+        let addr = lock(&VEH_ADDR).iter().find(|v| v.0 == [e0, e1]).map(|v| v.1);
+        let by_handle = crate::scriptthread::call(move || delete_vehicle_now([e0, e1])).unwrap_or(false);
+        // a car from the trainer's spawn: its own delete, by address, if the natives left it
+        if !by_handle && let (Some(a), Some(g)) = (addr, game()) {
+            crate::spawn::delete_one(&g, a);
+        }
+        lock(&VEH_ADDR).retain(|v| v.0 != [e0, e1]);
+        by_handle || addr.is_some()
+    } else {
+        !crate::people::delete([e0, e1]).contains("still there")
+    };
     lock(&PEDS).retain(|&(p, e, _)| !(p == plugin && e == [e0, e1]));
     i32::from(gone)
 }
@@ -1103,6 +1123,7 @@ pub fn unload_all() {
     lock(&NATIVE_Q).clear();
     lock(&WORK_Q).clear();
     lock(&PEDS).clear();
+    lock(&VEH_ADDR).clear();
     let plugins = std::mem::take(&mut *lock(&PLUGINS));
     lock(&LISTED).clear();
     if stuck {
