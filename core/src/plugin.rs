@@ -256,7 +256,9 @@ pub mod abi {
         /// Any thread: a ped this plugin spawned that is aiming (`ped_aim`) fires one shot at `at`
         /// (x, y, z): the game's own shot, with the animation, the flash and the sound. Its
         /// bullets do no damage (the plugin decides who was hit). Queued to the ped's own thread;
-        /// a few shots may wait per ped, more are dropped.
+        /// a few shots may wait per ped; when that many wait the call answers 0 and the shot is
+        /// not taken (ask again a little later). A shot waits until the ped's aiming task has
+        /// run for a quarter of a second, and is dropped after 1.5 s without one.
         pub ped_shoot: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, at: *const f32) -> i32,
     }
 
@@ -364,11 +366,69 @@ static PED_AIM_Q: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
 static PED_LEAVES: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
 /// Peds whose last move order was a walk (not a stand): an aim change on its own must not stop them.
 static WALKING: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
-/// Shots waiting: (ped, point); and the peds whose bullets were already made harmless.
-static PED_SHOTS: Mutex<Vec<([u64; 2], [f32; 3])>> = Mutex::new(Vec::new());
+/// Shots waiting: (ped, point, when it was asked for); and the peds whose bullets were already
+/// made harmless.
+type Shot = ([u64; 2], [f32; 3], std::time::Instant);
+static PED_SHOTS: Mutex<Vec<Shot>> = Mutex::new(Vec::new());
 static HARMLESS: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
 /// Shots that may wait per ped.
 const MAX_SHOTS_WAITING: usize = 4;
+/// When each aiming ped's aiming task was last given (a new aim, or a move order while it aims).
+static AIM_TASKED: Mutex<Vec<([u64; 2], std::time::Instant)>> = Mutex::new(Vec::new());
+/// A ped fires only once its aiming task has run this long: the shot command makes no task of
+/// its own, it tells the running aiming task to fire, and a task given this frame is not aiming
+/// yet (the game's aiming walk starts every new order with a pause).
+const SHOT_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
+/// A shot that has waited this long is dropped (its ped stopped aiming, or never did).
+const SHOT_KEEP: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Shots since load, for `plugaim`: taken from plugins, refused (the ped's queue was full), told
+/// to the game, batches in which a shot waited for the aim, dropped (too old or the ped not aiming).
+static SHOT_STATS: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
+
+/// Which waiting shots go to the game in this batch. `aim_age`: how long the ped's aiming task
+/// has been running (None: it is not aiming). Out: the shots to fire now (one per ped, oldest
+/// first), the shots left waiting, how many of those wait for the aim, how many were dropped.
+///
+/// Every waiting shot used to go out with the batch it was in, right after that batch's move and
+/// aim orders: a ped whose aiming task had just been given again (at every aim change, so at the
+/// start of every burst, and on every move order of an aiming ped) was told to fire in the same
+/// script frame, before the new task aimed, and that shot was never seen.
+fn shots_for_batch(q: Vec<Shot>, now: std::time::Instant, aim_age: impl Fn([u64; 2]) -> Option<std::time::Duration>) -> (Vec<Shot>, Vec<Shot>, usize, usize) {
+    let (mut fire, mut keep): (Vec<Shot>, Vec<Shot>) = (Vec::new(), Vec::new());
+    let (mut held, mut dropped) = (0, 0);
+    let mut waits: Vec<[u64; 2]> = Vec::new();
+    for s in q {
+        if now.saturating_duration_since(s.2) > SHOT_KEEP {
+            dropped += 1;
+            continue;
+        }
+        let ready = aim_age(s.0).is_some_and(|a| a >= SHOT_SETTLE);
+        if ready && !fire.iter().any(|f| f.0 == s.0) {
+            fire.push(s);
+            continue;
+        }
+        if !ready && !waits.contains(&s.0) {
+            waits.push(s.0);
+            held += 1;
+        }
+        keep.push(s);
+    }
+    (fire, keep, held, dropped)
+}
+
+/// The peds whose aiming task this batch gives (again): the aiming peds with a move order, and
+/// the peds whose aim changed and that are not walking (a walking ped's aim rides on its next
+/// move order).
+fn aim_tasked_by(moves: &[PedMove], aim_q: &[[u64; 2]], aims: &[([u64; 2], [f32; 3], bool)], walking: &[[u64; 2]]) -> Vec<[u64; 2]> {
+    let aiming = |e: &[u64; 2]| aims.iter().any(|a| a.0 == *e);
+    let mut v: Vec<[u64; 2]> = moves.iter().map(|m| m.0).filter(aiming).collect();
+    for e in aim_q {
+        if aiming(e) && !walking.contains(e) && !v.contains(e) {
+            v.push(*e);
+        }
+    }
+    v
+}
 /// Within this (m) of the car a ped walks to the door and gets in; farther it is put in.
 const ENTER_RANGE: f32 = 12.0;
 
@@ -971,7 +1031,18 @@ pub fn aim_cmd(w: &[&str]) -> String {
     for (i, x) in w.iter().take(5).enumerate() {
         t[i] = if i < 2 { u64::from(x.parse::<f32>().unwrap_or(0.0).to_bits()) } else { x.parse::<i64>().unwrap_or(0) as u64 };
     }
-    format!("aim tail {:x?}; aiming {:?}", *t, lock(&AIMS).iter().map(|a| (a.0, a.2)).collect::<Vec<_>>())
+    let n = |k: usize| SHOT_STATS[k].load(Ordering::Relaxed);
+    format!(
+        "aim tail {:x?}; aiming {:?}; shots taken {} refused {} told to the game {} waited for the aim {} dropped {} waiting {}",
+        *t,
+        lock(&AIMS).iter().map(|a| (a.0, a.2)).collect::<Vec<_>>(),
+        n(0),
+        n(1),
+        n(2),
+        n(3),
+        n(4),
+        lock(&PED_SHOTS).len()
+    )
 }
 
 /// devcmd `pnat <hash> [args]`: a native on every plugin ped, on the ped thread, the ped's handle
@@ -1033,25 +1104,6 @@ fn run_ped_moves() {
     if (lock(&PED_MOVES).is_empty() && lock(&PED_SEATS).is_empty() && lock(&PED_AIM_Q).is_empty() && lock(&PED_LEAVES).is_empty() && lock(&PED_SHOTS).is_empty()) || PED_MOVES_BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
-    // one shot per ped per batch, in order (the rest wait for the next)
-    let shots: Vec<([u64; 2], [f32; 3])> = {
-        let mut q = lock(&PED_SHOTS);
-        let mut now: Vec<([u64; 2], [f32; 3])> = Vec::new();
-        q.retain(|s| {
-            let first = !now.iter().any(|n| n.0 == s.0);
-            if first {
-                now.push(*s);
-            }
-            !first
-        });
-        now
-    };
-    let harmless: Vec<[u64; 2]> = {
-        let mut h = lock(&HARMLESS);
-        let new: Vec<[u64; 2]> = shots.iter().map(|s| s.0).filter(|p| !h.contains(p)).collect();
-        h.extend(new.iter().copied());
-        new
-    };
     let moves = std::mem::take(&mut *lock(&PED_MOVES));
     // who walks and who stands, as of these orders
     let walking: Vec<[u64; 2]> = {
@@ -1068,6 +1120,34 @@ fn run_ped_moves() {
     let aim_q = std::mem::take(&mut *lock(&PED_AIM_Q));
     let leaves = std::mem::take(&mut *lock(&PED_LEAVES));
     let aims = lock(&AIMS).clone();
+    // the aiming tasks this batch gives count as started now; a ped that stopped aiming has none
+    let now = std::time::Instant::now();
+    let aim_age = {
+        let mut t = lock(&AIM_TASKED);
+        t.retain(|x| aims.iter().any(|a| a.0 == x.0));
+        for e in aim_tasked_by(&moves, &aim_q, &aims, &walking) {
+            t.retain(|x| x.0 != e);
+            t.push((e, now));
+        }
+        t.clone()
+    };
+    // one shot per ped per batch, oldest first, and only from a ped whose aiming task has had
+    // time to aim (the rest wait for a later batch)
+    let shots: Vec<([u64; 2], [f32; 3])> = {
+        let mut q = lock(&PED_SHOTS);
+        let (fire, keep, held, dropped) = shots_for_batch(std::mem::take(&mut *q), now, |e| aim_age.iter().find(|x| x.0 == e).map(|x| now.saturating_duration_since(x.1)));
+        *q = keep;
+        SHOT_STATS[2].fetch_add(fire.len(), Ordering::Relaxed);
+        SHOT_STATS[3].fetch_add(held, Ordering::Relaxed);
+        SHOT_STATS[4].fetch_add(dropped, Ordering::Relaxed);
+        fire.into_iter().map(|s| (s.0, s.1)).collect()
+    };
+    let harmless: Vec<[u64; 2]> = {
+        let mut h = lock(&HARMLESS);
+        let new: Vec<[u64; 2]> = shots.iter().map(|s| s.0).filter(|p| !h.contains(p)).collect();
+        h.extend(new.iter().copied());
+        new
+    };
     let spawned = std::thread::Builder::new().name("plugin ped moves".into()).spawn(move || {
         static BATCHES: AtomicUsize = AtomicUsize::new(0);
         let k = BATCHES.fetch_add(1, Ordering::Relaxed);
@@ -1323,9 +1403,11 @@ unsafe extern "C" fn api_ped_shoot(h: *mut c_void, e0: u64, e1: u64, at: *const 
     }
     let mut q = lock(&PED_SHOTS);
     if q.iter().filter(|s| s.0 == [e0, e1]).count() >= MAX_SHOTS_WAITING {
+        SHOT_STATS[1].fetch_add(1, Ordering::Relaxed);
         return 0;
     }
-    q.push(([e0, e1], p));
+    q.push(([e0, e1], p, std::time::Instant::now()));
+    SHOT_STATS[0].fetch_add(1, Ordering::Relaxed);
     OK
 }
 
@@ -1698,6 +1780,7 @@ fn forget_entity(e: [u64; 2]) {
     lock(&PED_AIM_Q).retain(|m| *m != e);
     lock(&PED_LEAVES).retain(|m| *m != e);
     lock(&PED_SHOTS).retain(|m| m.0 != e);
+    lock(&AIM_TASKED).retain(|m| m.0 != e);
     lock(&HARMLESS).retain(|m| *m != e);
     lock(&WALKING).retain(|m| *m != e);
 }
@@ -1747,6 +1830,7 @@ pub fn unload_all() {
     lock(&PED_AIM_Q).clear();
     lock(&PED_LEAVES).clear();
     lock(&PED_SHOTS).clear();
+    lock(&AIM_TASKED).clear();
     lock(&HARMLESS).clear();
     lock(&WALKING).clear();
     for (_, a) in std::mem::take(&mut *lock(&SIZED)) {
@@ -2347,6 +2431,42 @@ mod tests {
         forget_entity(car);
         assert!(lock(&PED_SEATS).is_empty());
         forget_entity(other);
+    }
+
+    #[test]
+    fn a_shot_waits_until_the_aiming_task_has_had_time_to_aim() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        let (a, b, c) = ([1u64, 1], [2u64, 2], [3u64, 3]);
+        let p = [0.0f32; 3];
+        // a: aiming for a second; b: its aiming task was given this batch; c: not aiming
+        let age = |e: [u64; 2]| if e == a { Some(Duration::from_secs(1)) } else if e == b { Some(Duration::ZERO) } else { None };
+        let q = vec![(a, p, at(900)), (a, p, at(950)), (b, p, at(990)), (c, p, at(990))];
+        let (fire, keep, held, dropped) = shots_for_batch(q, at(1000), age);
+        assert_eq!(fire.iter().map(|s| s.0).collect::<Vec<_>>(), [a], "one shot per ped per batch, only from the ped that aims");
+        assert_eq!(fire[0].2, at(900), "the oldest first");
+        assert_eq!(keep.iter().map(|s| s.0).collect::<Vec<_>>(), [a, b, c], "the rest wait: nothing is told to a task that cannot fire yet");
+        assert_eq!((held, dropped), (2, 0));
+        // b's task has run long enough a little later; c never aimed and its shot is dropped in the end
+        let age = |e: [u64; 2]| if e == c { None } else { Some(SHOT_SETTLE) };
+        let (fire, keep, _, dropped) = shots_for_batch(keep, at(1000) + SHOT_SETTLE, age);
+        assert_eq!(fire.iter().map(|s| s.0).collect::<Vec<_>>(), [a, b]);
+        assert_eq!((keep.len(), dropped), (1, 0));
+        let (fire, keep, _, dropped) = shots_for_batch(keep, at(990) + SHOT_KEEP + Duration::from_millis(1), age);
+        assert!(fire.is_empty() && keep.is_empty());
+        assert_eq!(dropped, 1, "no shot waits for ever");
+    }
+
+    #[test]
+    fn a_batch_knows_whose_aiming_task_it_gives_again() {
+        let (a, b, c, d) = ([1u64, 1], [2u64, 2], [3u64, 3], [4u64, 4]);
+        let aims = [(a, [0.0f32; 3], true), (b, [0.0; 3], false), (c, [0.0; 3], false)];
+        // a moves while aiming; b's aim changed and it stands; c's aim changed while it walks
+        // (its next move order carries the aim); d moves and does not aim
+        let moves: Vec<PedMove> = vec![(a, [0.0; 3], 1.0, 0.0), (d, [0.0; 3], 1.0, 0.0)];
+        assert_eq!(aim_tasked_by(&moves, &[a, b, c, d], &aims, &[c]), [a, b]);
+        assert!(aim_tasked_by(&[], &[], &aims, &[]).is_empty(), "no order: the tasks run on");
     }
 
     #[test]
