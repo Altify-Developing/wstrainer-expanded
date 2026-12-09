@@ -3,6 +3,7 @@
 use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
@@ -35,7 +36,10 @@ pub fn game_base() -> u64 {
 type Job = Box<dyn FnOnce() + Send>;
 static QUEUE: Mutex<Vec<Job>> = Mutex::new(Vec::new());
 
-type Affine = (u64, fn() -> bool, Box<dyn FnOnce(u64) + Send>);
+/// (thread id or 0, want, job number, job). The job number lets a timed-out call_in take back
+/// only its own job, never another caller's queued for the same thread and want.
+type Affine = (u64, fn() -> bool, u64, Box<dyn FnOnce(u64) + Send>);
+static AFFINE_NEXT: AtomicU64 = AtomicU64::new(1);
 static AFFINE: Mutex<Vec<Affine>> = Mutex::new(Vec::new());
 static AT: AtomicU64 = AtomicU64::new(0);
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
@@ -43,6 +47,11 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static ELECTED: AtomicU64 = AtomicU64::new(u64::MAX);
 static ELECTED_SEEN: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+thread_local! {
+    /// Set while this thread is inside our hook (queued jobs and the per-frame work run there).
+    static ON_SCRIPT: Cell<bool> = const { Cell::new(false) };
+}
 
 #[repr(C)]
 struct Ctx {
@@ -95,6 +104,7 @@ fn scan(base: u64) -> HashMap<u64, u64> {
 extern "system" fn on_tick() {
     IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     if OPEN.load(Ordering::SeqCst) && BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        ON_SCRIPT.with(|c| c.set(true));
         crate::guard("script thread tick", || {
             if elected() {
                 let jobs = QUEUE.try_lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
@@ -102,30 +112,36 @@ extern "system" fn on_tick() {
                     j();
                 }
                 crate::toggles::tick();
+                crate::combat::frame();
                 crate::padmenu::frame();
+                crate::speed::frame();
                 crate::character::tick();
+                crate::worldx::frame();
+                crate::guard("lua frame", crate::lua::frame);
+                crate::guard("plugin frame", crate::plugin::frame);
             }
             run_affine();
             crate::people::tick();
         });
+        ON_SCRIPT.with(|c| c.set(false));
         BUSY.store(false, Ordering::SeqCst);
     }
     IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
 }
 
 fn run_affine() {
-    let mine: Vec<Affine> = {
+    let (id, mine) = {
         let Ok(mut q) = AFFINE.try_lock() else { return };
         if q.is_empty() {
             return;
         }
         let Some(id) = native(GET_ID_OF_THIS_THREAD, &[]).map(|r| r[0] as u32 as u64) else { return };
         let all = std::mem::take(&mut *q);
-        let (mine, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(t, want, _)| *t == id || (*t == 0 && want()));
+        let (mine, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(t, want, _, _)| *t == id || (*t == 0 && want()));
         *q = rest;
-        mine.into_iter().map(|(_, w, j)| (id, w, j)).collect()
+        (id, mine.into_iter().map(|(_, _, _, j)| j).collect::<Vec<_>>())
     };
-    for (id, _, j) in mine {
+    for j in mine {
         j(id);
     }
 }
@@ -135,12 +151,14 @@ pub fn call_in<R: Send + 'static>(thread: u64, want: fn() -> bool, wait: Duratio
         return None;
     }
     let (tx, rx) = mpsc::channel();
-    AFFINE.lock().unwrap().push((thread, want, Box::new(move |id| {
+    let n = AFFINE_NEXT.fetch_add(1, Ordering::Relaxed);
+    AFFINE.lock().unwrap().push((thread, want, n, Box::new(move |id| {
         let _ = tx.send((f(), id));
     })));
     let r = rx.recv_timeout(wait).ok();
     if r.is_none() {
-        AFFINE.lock().unwrap().retain(|(t, w, _)| !(*t == thread && std::ptr::fn_addr_eq(*w, want)));
+        // only our own job: another caller's job for the same thread and want stays queued
+        AFFINE.lock().unwrap().retain(|(_, _, k, _)| *k != n);
     }
     r
 }
@@ -185,6 +203,7 @@ fn trampoline(back: u64) -> Vec<u8> {
 
 pub fn install(g: &Game) {
     GAME_BASE.store(g.base, Ordering::SeqCst);
+    POOL_TABLE.store(g.base + g.build.offsets.entity_pools, Ordering::SeqCst);
     let h = HANDLERS.get_or_init(|| scan(g.base));
     let Some(&site) = h.get(&PLAYER_PED_ID) else { return log!("scriptthread: {} commands bound, PLAYER_PED_ID not among them", h.len()) };
     if crate::vmhook::patch(site, EXPECT, trampoline, 2) {
@@ -192,6 +211,11 @@ pub fn install(g: &Game) {
         OPEN.store(true, Ordering::SeqCst);
     }
     log!("scriptthread: {} commands bound, hook {}", h.len(), OPEN.load(Ordering::SeqCst));
+}
+
+/// stress.rs: whether the code hook is in.
+pub fn hooked() -> bool {
+    AT.load(Ordering::SeqCst) != 0
 }
 
 pub fn remove() {
@@ -204,8 +228,23 @@ pub fn remove() {
     while IN_FLIGHT.load(Ordering::SeqCst) != 0 {
         std::thread::sleep(Duration::from_millis(5));
     }
+    // nothing can be in the stub now: its page may be freed at the end of the unload
+    crate::vmhook::retire(site);
     QUEUE.lock().unwrap().clear();
     AFFINE.lock().unwrap().clear();
+}
+
+/// True while the hook is installed and takes jobs (false before install, after remove, in tests).
+pub fn is_open() -> bool {
+    OPEN.load(Ordering::SeqCst)
+}
+
+/// Unload nudge: jobs run only on the elected game script thread, and another thread takes over
+/// only after the elected one has been silent for 1 s. Forgetting the election lets the next
+/// script thread that reaches the hook run the queue at once (the per-frame work moves with it,
+/// as on a normal takeover). It cannot make an idle game run scripts.
+pub fn reelect() {
+    ELECTED.store(u64::MAX, Ordering::SeqCst);
 }
 
 pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
@@ -219,6 +258,53 @@ pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option
     rx.recv_timeout(Duration::from_secs(5)).ok()
 }
 
+/// True on a game script thread inside our hook: a job queued with `call` from here would only
+/// run on a later frame, after `call` had given up waiting for it.
+pub fn on_script_thread() -> bool {
+    ON_SCRIPT.with(Cell::get)
+}
+
+/// Tests: act as if on (or off) the script thread on this thread.
+#[cfg(test)]
+pub(crate) fn pretend_script_thread(on: bool) {
+    ON_SCRIPT.with(|c| c.set(on));
+}
+
+/// As `call`, but runs `f` at once when already on the script thread instead of queueing it and
+/// waiting (up to 5 s) for a frame that cannot come while this one is still running.
+pub fn run<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    if on_script_thread() {
+        return Some(f());
+    }
+    call(f)
+}
+
+/// Wait for repeating worker-tick reads (menu context, ESP, HUD, larp context, world ticks): the
+/// next tick asks again, so a stalled script thread costs the menu at most this, not 5 s.
+pub const POLL: Duration = Duration::from_secs(1);
+
+/// As `call`, but waits at most `wait`. A job not started by then is dropped instead of
+/// running later (its inputs, e.g. ped pointers, may be stale by then).
+pub fn call_for<R: Send + 'static>(wait: Duration, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    if !OPEN.load(Ordering::SeqCst) {
+        return None;
+    }
+    let live = std::sync::Arc::new(AtomicBool::new(true));
+    let alive = live.clone();
+    let (tx, rx) = mpsc::channel();
+    QUEUE.lock().unwrap().push(Box::new(move || {
+        if alive.swap(false, Ordering::SeqCst) {
+            let _ = tx.send(f());
+        }
+    }));
+    let r = rx.recv_timeout(wait).ok();
+    if r.is_none() && !live.swap(false, Ordering::SeqCst) {
+        // it started just as we gave up: take its answer
+        return rx.recv_timeout(Duration::from_secs(5)).ok();
+    }
+    r
+}
+
 pub fn native(id: u64, args: &[u64]) -> Option<[u64; 4]> {
     let &h = HANDLERS.get()?.get(&id)?;
     let mut a = [0u64; 32];
@@ -230,6 +316,13 @@ pub fn native(id: u64, args: &[u64]) -> Option<[u64; 4]> {
     Some([ret[0], ret[1], ret[2], ret[3]])
 }
 
+/// The command id whose bound handler sits at game rva `rva` (the decompiler's `rva_XXXXXXXX`
+/// names are handler addresses), or None if no bound command has that handler.
+pub fn id_at_rva(rva: u64) -> Option<u64> {
+    let at = game_base().checked_add(rva)?;
+    HANDLERS.get()?.iter().find(|&(_, &h)| h == at).map(|(&id, _)| id)
+}
+
 pub fn cmd(id: u64, args: &[u64]) -> Option<[u64; 4]> {
     let args = args.to_vec();
     call(move || native(id, &args)).flatten()
@@ -239,6 +332,9 @@ pub fn entity_cmd(base: u64, ent: u64, id: u64, rest: &[u64]) -> Option<[u64; 4]
     let rest = rest.to_vec();
     call(move || {
         let h = handle_of(base, ent);
+        if h[0] == 0 {
+            return None;
+        }
         native(id, &[&h[..], &rest].concat())
     })
     .flatten()
@@ -252,7 +348,61 @@ pub fn to_v3(r: &[u64]) -> [f32; 3] {
     [f32::from_bits(r[0] as u32), f32::from_bits((r[0] >> 32) as u32), f32::from_bits(r[1] as u32)]
 }
 
+/// Address of the game's entity pool table (entity_pools[0]); 0 until install.
+static POOL_TABLE: AtomicU64 = AtomicU64::new(0);
+/// The vehicle (2), ped (3) and object (4) pools: same header layout (people::PedPool).
+const CHECKED_POOLS: [u64; 3] = [2, 3, 4];
+/// Stale addresses refused by handle_of (logged for the first few).
+static REFUSED: AtomicUsize = AtomicUsize::new(0);
+
+/// Where `ent` falls in a pool of `cap` slots of `stride` bytes at `storage`: None = outside the
+/// pool, Some(None) = inside but not on a slot start, Some(Some(i)) = slot i.
+fn slot_index(storage: u64, stride: u64, cap: u32, ent: u64) -> Option<Option<u64>> {
+    if storage == 0 || stride == 0 || ent < storage || ent >= storage + stride * u64::from(cap) {
+        return None;
+    }
+    let off = ent - storage;
+    Some((off % stride == 0).then_some(off / stride))
+}
+
+/// False when `ent` lies in the vehicle, ped or object pool's storage but its slot is free (the
+/// entity was deleted or streamed out) or it is not a slot start. True otherwise, including
+/// addresses outside every pool (the check only refuses what it can prove stale).
+pub fn slot_live(ent: u64) -> bool {
+    let table = POOL_TABLE.load(Ordering::Relaxed);
+    if table == 0 {
+        return true;
+    }
+    let ptr = |a: u64| read::<u64>(a).filter(|&v| crate::mem::ptr_ok(v)).unwrap_or(0);
+    for n in CHECKED_POOLS {
+        let pool = ptr(table + n * 8);
+        if pool == 0 {
+            continue;
+        }
+        let (storage, stride, cap) = (ptr(pool), u64::from(read::<u32>(pool + 8).unwrap_or(0)), read::<u32>(pool + 0xc).unwrap_or(0));
+        match slot_index(storage, stride, cap, ent) {
+            None => continue,
+            Some(None) => return false,
+            Some(Some(i)) => {
+                let (flags, occ) = (ptr(pool + 0x28), read::<u32>(pool + 0x30).unwrap_or(0));
+                return flags != 0 && occ != 0 && read::<u32>(flags + i * 4).is_some_and(|f| f & occ == occ);
+            }
+        }
+    }
+    true
+}
+
+/// Script handle of the entity at `ent`, or [0, 0] when the address is 0 or names a freed pool
+/// slot. A stale address made the game's handle lookup return a dead object, and the next native
+/// on it (GET_ENTITY_MODEL in the partner scans) crashed in its type check at larp-image+0xc5169d.
 pub fn handle_of(base: u64, ent: u64) -> [u64; 2] {
+    if ent == 0 || !slot_live(ent) {
+        let n = REFUSED.fetch_add(1, Ordering::Relaxed);
+        if ent != 0 && (n < 10 || n % 500 == 0) {
+            log!("scriptthread: handle_of({ent:#x}) refused, the entity is gone (stale address #{})", n + 1);
+        }
+        return [0, 0];
+    }
     let mut h = [0u64; 2];
     let f: unsafe extern "system" fn(u64, *mut [u64; 2], i32) = unsafe { std::mem::transmute(base + 0x002a_6520) };
     unsafe { f(ent, &mut h, 2) };
@@ -265,3 +415,35 @@ pub const SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS: u64 = 0x56B7_0723_DC7E_6882;
 pub const SET_VEHICLE_TINT_RGB: u64 = 0xF572_D40E_6E37_C972;
 pub const IS_PED_IN_VEHICLE: u64 = 0xD864_4624_5C11_B5F8;
 pub const IS_PED_SITTING_IN_ANY_VEHICLE: u64 = 0x1246_0107_7D95_5A79;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_index_finds_slot_starts_only() {
+        assert_eq!(slot_index(0x1000, 0x100, 4, 0x0fff), None);
+        assert_eq!(slot_index(0x1000, 0x100, 4, 0x1400), None, "one past the last slot");
+        assert_eq!(slot_index(0x1000, 0x100, 4, 0x1000), Some(Some(0)));
+        assert_eq!(slot_index(0x1000, 0x100, 4, 0x1300), Some(Some(3)));
+        assert_eq!(slot_index(0x1000, 0x100, 4, 0x1340), Some(None));
+        assert_eq!(slot_index(0, 0x100, 4, 0x40), None);
+        assert_eq!(slot_index(0x1000, 0, 4, 0x1000), None);
+    }
+
+    #[test]
+    fn handle_of_refuses_null() {
+        assert_eq!(handle_of(0, 0), [0, 0]);
+    }
+
+    #[test]
+    fn run_on_the_script_thread_does_not_queue() {
+        // tests have no hook: off the script thread a job cannot run, on it it runs at once
+        assert!(!on_script_thread());
+        assert_eq!(run(|| 5), None);
+        ON_SCRIPT.with(|c| c.set(true));
+        assert_eq!(run(|| 5), Some(5));
+        assert!(QUEUE.lock().unwrap().is_empty());
+        ON_SCRIPT.with(|c| c.set(false));
+    }
+}

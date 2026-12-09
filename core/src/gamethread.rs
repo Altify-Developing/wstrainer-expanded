@@ -20,6 +20,9 @@ extern "system" fn on_tick() {
     if OPEN.load(Ordering::SeqCst) && crate::toggles::FIRST_PERSON_ON.load(Ordering::Relaxed) {
         crate::guard("first person", || crate::toggles::request_view(2));
     }
+    if OPEN.load(Ordering::SeqCst) {
+        crate::guard("stop time", crate::speed::game_frame);
+    }
     if OPEN.load(Ordering::SeqCst)
         && let Ok(mut q) = QUEUE.try_lock()
         && !q.is_empty()
@@ -66,6 +69,11 @@ pub fn install(g: &Game) {
     }
 }
 
+/// stress.rs: whether the code hook is in.
+pub fn hooked() -> bool {
+    AT.load(Ordering::SeqCst) != 0
+}
+
 pub fn remove() {
     OPEN.store(false, Ordering::SeqCst);
     let site = AT.swap(0, Ordering::SeqCst);
@@ -76,6 +84,8 @@ pub fn remove() {
     while IN_FLIGHT.load(Ordering::SeqCst) != 0 {
         std::thread::sleep(Duration::from_millis(5));
     }
+    // nothing can be in the stub now: its page may be freed at the end of the unload
+    crate::vmhook::retire(site);
     QUEUE.lock().unwrap().clear();
 }
 

@@ -1,5 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
+use crate::lang::tr;
 use crate::game::{player_ped, world_position};
 use crate::locate::Game;
 use crate::log;
@@ -186,6 +187,7 @@ pub fn copy_in_place(g: &Game, donor: u64) -> Option<u64> {
     let flat = |r: [f32; 4]| [r[0], r[1], r[2], 0.0];
     let m = [flat(rot[0]), flat(rot[1]), flat(rot[2]), [pos[0], pos[1], pos[2], 0.0]];
     let p = Plan { base: g.base, donor, model, kind, matrices: vec![m] };
+    know_pool(g);
     let obj = unsafe { build(&p, &m) };
     (obj != 0).then_some(obj)
 }
@@ -209,6 +211,7 @@ pub fn copy_offset_kind(g: &Game, donor: u64, d: [f32; 3], kind: u16) -> Option<
     let flat = |r: [f32; 4]| [r[0], r[1], r[2], 0.0];
     let m = [flat(rot[0]), flat(rot[1]), flat(rot[2]), [pos[0] + d[0], pos[1] + d[1], pos[2] + d[2], 0.0]];
     let p = Plan { base: g.base, donor, model, kind, matrices: vec![m] };
+    know_pool(g);
     let obj = unsafe { build(&p, &m) };
     (obj != 0).then(|| {
         remember(obj);
@@ -268,27 +271,59 @@ pub fn release(obj: u64) {
     note(&format!("{obj:#x} released"));
 }
 
+/// release for many at once: spawned.txt is read once, not once per object.
+pub fn release_many(objs: &[u64]) {
+    if objs.is_empty() {
+        return;
+    }
+    let recs = records();
+    for &obj in objs {
+        let Some(r) = recs.iter().rev().find(|r| r.obj == obj) else { continue };
+        if r.released || model_of(obj) != Some(r.model) {
+            continue;
+        }
+        unsafe { *((obj + 0xb4) as *mut u32) = r.fresh };
+        note(&format!("{obj:#x} released"));
+    }
+}
+
 pub fn release_all() {
     let n = ours().into_iter().map(release).count();
     if n > 0 {
         log!("spawn: released {n} spawns on unload");
     }
+    trim();
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Record { obj: u64, fresh: u32, model: u32, released: bool }
 
 fn model_of(obj: u64) -> Option<u32> {
     read::<u64>(obj + 0x20).filter(|&p| ptr_ok(p)).and_then(|mi| read::<u32>(mi + 0x5c)).map(|v| v & 0x3f_ffff)
 }
 
-fn records() -> Vec<Record> {
-    let pid = std::process::id().to_string();
-    let text = crate::log::beside("spawned.txt").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+/// spawned.txt: one line per spawn (`pid obj fresh model`) and per release (`pid obj released`).
+/// Every read, append and rewrite holds this lock, so a trim never loses a line written meanwhile.
+static FILE: Mutex<()> = Mutex::new(());
+/// Lines appended since the last trim; at TRIM_EVERY the worker trims the file (trim_tick), so
+/// the thread that spawned (possibly the game's) never pays for the rewrite.
+static APPENDED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Where the game keeps the object pool pointer (set once a Game is known), for `alive`.
+static POOL_SLOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const TRIM_EVERY: usize = 256;
+/// At most this many live records are kept; beyond it the oldest are dropped (and logged).
+pub const MAX_RECORDS: usize = 2048;
+
+fn file_lock() -> std::sync::MutexGuard<'static, ()> {
+    FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn parse(text: &str, pid: &str) -> Vec<Record> {
     let mut out: Vec<Record> = vec![];
     let hex = |w: &str| u64::from_str_radix(w.trim_start_matches("0x"), 16).ok();
     for l in text.lines() {
         let w: Vec<&str> = l.split(' ').collect();
-        if w.first() != Some(&pid.as_str()) || w.len() < 3 { continue }
+        if w.first() != Some(&pid) || w.len() < 3 { continue }
         let Some(obj) = hex(w[1]) else { continue };
         if w[2] == "released" {
             if let Some(r) = out.iter_mut().rev().find(|r| r.obj == obj) { r.released = true }
@@ -299,12 +334,135 @@ fn records() -> Vec<Record> {
     out
 }
 
+fn records() -> Vec<Record> {
+    let _l = file_lock();
+    let text = crate::log::beside("spawned.txt").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    parse(&text, &std::process::id().to_string())
+}
+
+/// What a trim of spawned.txt keeps: this process's records that are not released and still
+/// `alive` (newest `cap` of them, one line each), and the lines of other processes only while
+/// `other_alive(pid)` (a second game sharing the folder). Returns the new text and how many live
+/// records of ours the cap dropped.
+fn trimmed(text: &str, pid: &str, cap: usize, alive: impl Fn(u64, u32) -> bool, other_alive: impl Fn(&str) -> bool) -> (String, usize) {
+    let mut out = String::new();
+    let mut others: Vec<(&str, bool)> = vec![];
+    for l in text.lines() {
+        let Some(p) = l.split(' ').next().filter(|p| !p.is_empty() && *p != pid) else { continue };
+        let keep = match others.iter().find(|o| o.0 == p) {
+            Some(o) => o.1,
+            None => {
+                let k = other_alive(p);
+                others.push((p, k));
+                k
+            }
+        };
+        if keep {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    // an address spawned twice (the first one deleted unseen): only the newest record counts
+    let mut live: Vec<Record> = parse(text, pid);
+    let mut seen = std::collections::HashSet::new();
+    live.reverse();
+    live.retain(|r| seen.insert(r.obj));
+    live.reverse();
+    live.retain(|r| !r.released && alive(r.obj, r.model));
+    let over = live.len().saturating_sub(cap);
+    for r in &live[over..] {
+        out.push_str(&format!("{pid} {:#x} {:#x} {:#x}\n", r.obj, r.fresh, r.model));
+    }
+    (out, over)
+}
+
+/// The object is still in the game's object pool with the model we spawned. Unknown pool (no
+/// Game seen yet): the model check alone.
+fn alive(obj: u64, model: u32) -> bool {
+    let slot = POOL_SLOT.load(std::sync::atomic::Ordering::Relaxed);
+    let in_pool = (slot != 0).then(|| in_pool(slot, obj)).flatten();
+    in_pool != Some(false) && model_of(obj) == Some(model)
+}
+
+fn in_pool(slot: u64, obj: u64) -> Option<bool> {
+    let pool: u64 = read(slot).filter(|&p| ptr_ok(p))?;
+    let (s, cap, flags, occ) = (read::<u64>(pool)?, read::<u32>(pool + 0xc)?, read::<u64>(pool + 0x28)?, read::<u32>(pool + 0x30)?);
+    let i = pool_index(s, u64::from(cap), obj)?;
+    Some(read::<u32>(flags + i * 4).unwrap_or(0) & occ == occ)
+}
+
+/// Slot index of `obj` in a pool of `cap` 0x110-byte slots at `s`, if it is one.
+fn pool_index(s: u64, cap: u64, obj: u64) -> Option<u64> {
+    let off = obj.checked_sub(s)?;
+    (off % 0x110 == 0 && off / 0x110 < cap).then_some(off / 0x110)
+}
+
+fn process_alive(pid: &str) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let Ok(pid) = pid.parse::<u32>() else { return false };
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h.is_null() {
+        return false;
+    }
+    let mut code = 0u32;
+    let running = unsafe { GetExitCodeProcess(h, &mut code) } != 0 && code == STILL_ACTIVE as u32;
+    unsafe { CloseHandle(h) };
+    running
+}
+
+fn know_pool(g: &Game) {
+    POOL_SLOT.store(g.base + g.build.offsets.entity_pools + OBJECT_POOL * 8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Rewrites spawned.txt to what `trimmed` keeps (an empty result removes the file). Called at
+/// load, on the worker every TRIM_EVERY appended lines (trim_tick) and at unload after release_all.
+pub fn trim() {
+    let Some(p) = crate::log::beside("spawned.txt") else { return };
+    let _l = file_lock();
+    APPENDED.store(0, std::sync::atomic::Ordering::Relaxed);
+    let Ok(text) = std::fs::read_to_string(&p) else { return };
+    let (out, over) = trimmed(&text, &std::process::id().to_string(), MAX_RECORDS, alive, process_alive);
+    if out.len() == text.len() && out == text {
+        return;
+    }
+    if over > 0 {
+        log!("spawn: spawned.txt over {MAX_RECORDS} live records; the {over} oldest are forgotten (not released on unload)");
+    }
+    let r = if out.is_empty() {
+        std::fs::remove_file(&p)
+    } else {
+        let tmp = p.with_extension("tmp");
+        std::fs::write(&tmp, &out).and_then(|()| std::fs::rename(&tmp, &p))
+    };
+    if let Err(e) = r {
+        log!("spawn: trimming spawned.txt failed: {e}");
+    }
+}
+
+/// Load (lib.rs run, once the game is found): drop what earlier sessions left.
+pub fn trim_at_load(g: &Game) {
+    know_pool(g);
+    trim();
+}
+
 fn note(line: &str) {
     use std::io::Write;
-    if let Some(p) = crate::log::beside("spawned.txt")
-        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p)
     {
-        let _ = writeln!(f, "{} {line}", std::process::id());
+        let _l = file_lock();
+        if let Some(p) = crate::log::beside("spawned.txt")
+            && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p)
+        {
+            let _ = writeln!(f, "{} {line}", std::process::id());
+        }
+    }
+    APPENDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Worker tick: trim once TRIM_EVERY lines were appended since the last trim.
+pub fn trim_tick() {
+    if APPENDED.load(std::sync::atomic::Ordering::Relaxed) >= TRIM_EVERY {
+        trim();
     }
 }
 
@@ -371,7 +529,9 @@ pub fn spawn_model(g: &Game, model: u32, world: [f32; 3], dir: [f32; 2]) -> Opti
 fn journal(line: &str) {
     use std::io::Write;
     if let Some(p) = crate::log::beside("spawn-journal.txt")
-        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p)
+        // only the last line matters (crashed_before: a `try` with no `ok` after it), so the
+        // file is rewritten instead of growing two lines per spawn all session
+        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(p)
     {
         let _ = writeln!(f, "{line}");
         let _ = f.sync_all();
@@ -489,6 +649,7 @@ fn spawn_model_now(g: &Game, model: u32, world: [f32; 3], dir: [f32; 2]) -> Opti
     let d = [-dir[0] / fl, -dir[1] / fl];
     let rows = [[d[1], -d[0], 0.0, 0.0], [d[0], d[1], 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [world[0], world[1], world[2], 0.0]];
     let p = Plan { base: g.base, donor: 0, model, kind: 0xd, matrices: vec![rows] };
+    know_pool(g);
     let obj = unsafe { build(&p, &rows) };
     if obj == 0 {
         log!("spawn: create of model {model:#x} returned null");
@@ -871,7 +1032,21 @@ pub fn spawn_vehicle_real(g: &Game, model: u32, world: [f32; 3], dir: [f32; 2]) 
     v.filter(|&v| v != 0)
 }
 
-pub fn vehicle_to_world(g: &Game, veh: u64, _world: [f32; 3], _dir: [f32; 2]) -> bool {
+pub fn vehicle_to_world(g: &Game, veh: u64, world: [f32; 3], dir: [f32; 2]) -> bool {
+    let ok = to_world(g, veh, world, dir);
+    let base = g.base;
+    let before = crate::scriptthread::call(move || {
+        let h = crate::scriptthread::handle_of(base, veh);
+        let (mut cap, mut lvl) = (0f32, 0f32);
+        crate::scriptthread::native(crate::toggles::GET_PETROL_CAPACITY_AND_LEVEL, &[h[0], h[1], &mut cap as *mut f32 as u64, &mut lvl as *mut f32 as u64]);
+        crate::scriptthread::native(0x27af_2b2c_b362_ac7b, &[h[0], h[1], u64::from(1.0f32.to_bits())]);
+        (lvl, cap)
+    });
+    log!("spawn: {veh:#x} tank before filling {before:?}");
+    ok
+}
+
+fn to_world(g: &Game, veh: u64, _world: [f32; 3], _dir: [f32; 2]) -> bool {
     if OLD_PARAMS.load(std::sync::atomic::Ordering::Relaxed) {
         let g = *g;
         return crate::gamethread::call(move || unsafe {
@@ -902,7 +1077,12 @@ pub fn vehicle_to_world(g: &Game, veh: u64, _world: [f32; 3], _dir: [f32; 2]) ->
         wake(veh, g.base + 0x0ab4_40c8);
         log!("spawn: vehicle {veh:#x} in world {:#x}, woken", read::<u32>(veh + 0xa4).unwrap_or(0));
         LAST_VEHICLE.store(veh, std::sync::atomic::Ordering::Relaxed);
-        SPAWNED_VEHICLES.lock().unwrap().push(veh);
+        {
+            // vehicles the game removed stay listed otherwise: one entry per spawn for the session
+            let mut l = SPAWNED_VEHICLES.lock().unwrap();
+            l.retain(|&v| v != veh && is_live_vehicle(&g, v));
+            l.push(veh);
+        }
     })
     .is_some()
 }
@@ -1194,7 +1374,7 @@ fn scan_model_data(g: &Game, mut f: impl FnMut(u64, u64)) {
     }
 }
 
-const NO_RANDOM_SLOTS: [u32; 13] = [TRACKER_SLOT, 0xd418_625e, 0x57f3_c1f7, 0x5f82_6643, 0xa622_a940, 0x6e24_e5b7, 0x6bb9_5519, 0x080c_1e2a, 0x0000_0000, 0x93f5_716c, 0xd450_d996, 0x975a_c445, 0x6387_aedf];
+pub(crate) const NO_RANDOM_SLOTS: [u32; 13] = [TRACKER_SLOT, 0xd418_625e, 0x57f3_c1f7, 0x5f82_6643, 0xa622_a940, 0x6e24_e5b7, 0x6bb9_5519, 0x080c_1e2a, 0x0000_0000, 0x93f5_716c, 0xd450_d996, 0x975a_c445, 0x6387_aedf];
 
 static APPEARANCE: std::sync::OnceLock<std::collections::HashMap<u64, Vec<(u32, u32)>>> = std::sync::OnceLock::new();
 
@@ -1256,8 +1436,8 @@ pub fn randomize(g: &Game, veh: u64, full: bool) -> String {
     if !is_live_vehicle(g, veh) {
         return format!("{veh:#x}: not a live vehicle");
     }
-    let Some(mh) = vehicle_model_hash(veh) else { return "no model".into() };
-    let Some(list) = appearance(g).get(&mh) else { return format!("model {mh:016x}: no appearance data") };
+    let Some(mh) = vehicle_model_hash(veh) else { return tr("no model").into() };
+    let Some(list) = appearance(g).get(&mh) else { return format!("model {mh:016x}: {}", tr("no appearance data")) };
     let mut by_slot: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
     for &(it, sl) in list {
         if !NO_RANDOM_SLOTS.contains(&sl) {
@@ -1280,14 +1460,18 @@ pub fn randomize(g: &Game, veh: u64, full: bool) -> String {
     let dirt = random();
     set_dirt_colour(g, veh, [(dirt & 0xff) as f32 / 255.0, (dirt >> 8 & 0xff) as f32 / 255.0, (dirt >> 16 & 0xff) as f32 / 255.0]);
     log!("randomize {veh:#x} ({mh:016x}): {n} of {} items over {} slots, colour {colour:x?}, finish {finish:x?}: {pick:x?}", pick.len(), by_slot.len());
-    format!("randomized: {n} parts in {} slots, colour {colour:x?}, finish {finish:x?}", by_slot.len())
+    tr("randomized: {n} parts in {s} slots, colour {colour}, finish {finish}")
+        .replacen("{n}", &n.to_string(), 1)
+        .replacen("{s}", &by_slot.len().to_string(), 1)
+        .replacen("{colour}", &format!("{colour:x?}"), 1)
+        .replacen("{finish}", &format!("{finish:x?}"), 1)
 }
 
 fn random_respray(g: &Game, veh: u64, vs: u64) -> Option<u32> {
     let all = palette(g, veh, vs);
     (0..8).find_map(|_| {
         let &c = all.get((random() % all.len().max(1) as u64) as usize)?;
-        respray(g, veh, vs, Some(c))
+        respray(g, veh, vs, Some(c), None)
     })
 }
 
@@ -1417,18 +1601,126 @@ pub fn delete_spawned_vehicles(g: &Game) -> usize {
     n
 }
 
-pub fn seat_driver(g: &Game, ped: u64, veh: u64) -> bool {
-    let base = g.base;
-    let by_cmd = crate::scriptthread::call(move || {
-        let (p, v) = (crate::scriptthread::handle_of(base, ped), crate::scriptthread::handle_of(base, veh));
-        crate::scriptthread::native(0x61E3_F9C2_08A4_F29D, &[p[0], p[1], v[0], v[1], u64::from(u32::MAX)])
-    })
-    .flatten();
-    if by_cmd.is_some() {
-        return true;
-    }
+/// Deletes these vehicles (live ones only, nobody's player car).
+pub fn delete_vehicles(g: &Game, cars: &[u64]) -> usize {
+    let ours: Vec<u64> = cars.iter().copied().filter(|&v| is_live_vehicle(g, v)).collect();
+    let n = ours.len();
     let g = *g;
     crate::gamethread::call(move || unsafe {
+        let del: unsafe extern "system" fn(u64, u32) = std::mem::transmute(g.base + 0x009e_a7e0);
+        for v in ours {
+            del(v, 0);
+        }
+    });
+    n
+}
+
+// seating (the native table; cells: entity = 2, then the rest)
+const SET_PED_INTO_VEHICLE: u64 = 0x61E3_F9C2_08A4_F29D;
+const TASK_WARP_PED_INTO_VEHICLE: u64 = 0xEE3A_097B_6582_F6EB;
+const IS_PED_IN_VEHICLE: u64 = 0xD864_4624_5C11_B5F8;
+const IS_VEHICLE_SEAT_FREE: u64 = 0x355B_131B_1FAD_3E4E;
+const IS_ENTITY_A_VEHICLE: u64 = 0xA033_13B3_3C26_950B;
+const IS_ENTITY_A_PED: u64 = 0xD225_B15A_307E_896E;
+const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
+/// Seat -1 (driver) and -2 (any free seat) as the int cell.
+pub const SEAT_DRIVER: u64 = 0xffff_ffff;
+pub const SEAT_ANY: u64 = 0xffff_fffe;
+/// SET_PED_INTO_VEHICLE can apply on a later frame: how long each way gets before the next.
+const SEAT_WAIT: std::time::Duration = std::time::Duration::from_millis(800);
+
+/// How the ped ended up (seat_ped).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seated {
+    /// In the vehicle (by the native, the warp task or the engine call).
+    Yes,
+    /// The ped or vehicle no longer exists (or is not a ped / vehicle): nothing was called.
+    Gone,
+    /// Every way was tried and the ped is still not in it.
+    No,
+}
+
+/// Handles of a live ped and a live vehicle, checked on the script thread right before use, or None.
+fn seat_handles(base: u64, ped: u64, veh: u64) -> Option<([u64; 2], [u64; 2])> {
+    let yes = |id: u64, a: &[u64]| crate::scriptthread::native(id, a).is_some_and(|r| r[0] & 0xff != 0);
+    let (p, v) = (crate::scriptthread::handle_of(base, ped), crate::scriptthread::handle_of(base, veh));
+    let ok = |h: [u64; 2]| h[0] != 0 && h[0] as u32 != u32::MAX && yes(DOES_ENTITY_EXIST, &h);
+    (ok(p) && ok(v) && yes(IS_ENTITY_A_PED, &p) && yes(IS_ENTITY_A_VEHICLE, &v)).then_some((p, v))
+}
+
+/// Script thread: Some(in it) for a live pair, None when either is gone.
+fn ped_in(base: u64, ped: u64, veh: u64) -> Option<bool> {
+    crate::scriptthread::call(move || {
+        let (p, v) = seat_handles(base, ped, veh)?;
+        Some(crate::scriptthread::native(IS_PED_IN_VEHICLE, &[p[0], p[1], v[0], v[1], 0, 0, 0]).is_some_and(|r| r[0] & 0xff != 0))
+    })
+    .flatten()
+}
+
+/// Polls ped_in for up to SEAT_WAIT. Off the script thread only (on it, one check).
+fn wait_in(base: u64, ped: u64, veh: u64) -> Option<bool> {
+    let end = std::time::Instant::now() + SEAT_WAIT;
+    loop {
+        match ped_in(base, ped, veh) {
+            Some(false) if !crate::scriptthread::on_script_thread() && std::time::Instant::now() < end => {
+                if !crate::nap(std::time::Duration::from_millis(100)) {
+                    return Some(false);
+                }
+            }
+            r => return r,
+        }
+    }
+}
+
+/// Which seat to ask for: the driver's when free (or when `driver` insists), else any free seat.
+pub fn seat_for(driver_free: bool, driver: bool) -> u64 {
+    if driver_free || driver { SEAT_DRIVER } else { SEAT_ANY }
+}
+
+/// Puts the ped at `ped` into the vehicle at `veh`, checking both still exist before every native
+/// and checking afterwards that it worked. Tries SET_PED_INTO_VEHICLE, then TASK_WARP_PED_INTO_VEHICLE,
+/// then the engine's seat call. `driver` = driver's seat only (spawned cars), else any free seat
+/// when the driver's is taken.
+pub fn seat_ped(g: &Game, ped: u64, veh: u64, driver: bool) -> Seated {
+    let base = g.base;
+    for warp in [false, true] {
+        let asked = crate::scriptthread::call(move || {
+            let (p, v) = seat_handles(base, ped, veh)?;
+            if crate::scriptthread::native(IS_PED_IN_VEHICLE, &[p[0], p[1], v[0], v[1], 0, 0, 0]).is_some_and(|r| r[0] & 0xff != 0) {
+                return Some(true);
+            }
+            let free = crate::scriptthread::native(IS_VEHICLE_SEAT_FREE, &[v[0], v[1], SEAT_DRIVER]).is_some_and(|r| r[0] & 0xff != 0);
+            let seat = seat_for(free, driver);
+            let id = if warp { TASK_WARP_PED_INTO_VEHICLE } else { SET_PED_INTO_VEHICLE };
+            crate::scriptthread::native(id, &[p[0], p[1], v[0], v[1], seat]);
+            Some(false)
+        })
+        .flatten();
+        match asked {
+            None => {
+                // the script thread did not run it (closed) or an entity is gone
+                if !crate::scriptthread::slot_live(ped) || !crate::scriptthread::slot_live(veh) {
+                    return Seated::Gone;
+                }
+                break;
+            }
+            Some(true) => return Seated::Yes,
+            Some(false) => match wait_in(base, ped, veh) {
+                Some(true) => return Seated::Yes,
+                None => return Seated::Gone,
+                Some(false) => log!("seat: {} did not put {ped:#x} in {veh:#x}", if warp { "TASK_WARP_PED_INTO_VEHICLE" } else { "SET_PED_INTO_VEHICLE" }),
+            },
+        }
+    }
+    // last resort: the engine call the old seat_driver used, only on live pool slots
+    if !crate::scriptthread::slot_live(ped) || !crate::scriptthread::slot_live(veh) {
+        return Seated::Gone;
+    }
+    let g = *g;
+    let called = crate::gamethread::call(move || unsafe {
+        if !crate::scriptthread::slot_live(ped) || !crate::scriptthread::slot_live(veh) {
+            return false;
+        }
         let comp_of: unsafe extern "system" fn(u64) -> u64 = std::mem::transmute(g.base + 0x01b6_1240);
         let seat: unsafe extern "system" fn(u64, u64, u32, u64, f32) = std::mem::transmute(g.base + 0x0162_8870);
         let c = comp_of(ped);
@@ -1437,7 +1729,20 @@ pub fn seat_driver(g: &Game, ped: u64, veh: u64) -> bool {
         }
         c != 0
     })
-    .unwrap_or(false)
+    .unwrap_or(false);
+    match (called, wait_in(base, ped, veh)) {
+        (_, Some(true)) => Seated::Yes,
+        (_, None) => Seated::Gone,
+        _ => {
+            log!("seat: {ped:#x} is still not in {veh:#x} after every way");
+            Seated::No
+        }
+    }
+}
+
+/// The ped in the driver's seat of `veh` (spawned cars); true once it is really in.
+pub fn seat_driver(g: &Game, ped: u64, veh: u64) -> bool {
+    seat_ped(g, ped, veh, true) == Seated::Yes
 }
 
 pub fn set_dirt_colour(g: &Game, veh: u64, rgb: [f32; 3]) -> bool {
@@ -1479,7 +1784,7 @@ pub fn fill_bank(g: &Game, ped: u64) -> Result<(i64, i64), String> {
     let all = items(g, ped);
     let hash_of = |p: u64| all.iter().find(|i| i.ptr == p).map_or(0, |i| i.hash);
     let Some(acct) = all.iter().find(|i| i.hash == 0x00FC_0216 && hash_of(i.parent) == 0x33D9_3B8C).map(|i| i.ptr) else {
-        return Err("no bank account".into());
+        return Err(tr("no bank account").into());
     };
     let balance = |all: &[Item]| all.iter().filter(|i| i.parent == acct && i.hash == CASH).filter_map(|i| read::<i64>(i.ptr + 0x18)).sum::<i64>();
     let before = balance(&all);
@@ -1617,42 +1922,93 @@ pub fn clear_slot(g: &Game, veh: u64, slot: u32) -> usize {
 }
 
 pub fn set_paint(g: &Game, veh: u64, hash: Option<u32>) -> Option<u32> {
-    respray(g, veh, 0x38, hash)
+    respray(g, veh, 0x38, hash, None)
+}
+
+/// set_paint, only if the car is still of `model` when the game thread gets to it (a car
+/// pointer kept from an earlier tick, as rainbow paint's, may be a deleted car's reused slot).
+pub fn set_paint_on(g: &Game, veh: u64, hash: Option<u32>, model: Option<u64>) -> Option<u32> {
+    respray(g, veh, 0x38, hash, model)
 }
 
 pub fn set_finish(g: &Game, veh: u64, hash: Option<u32>) -> Option<u32> {
-    respray(g, veh, 0x20, hash)
+    respray(g, veh, 0x20, hash, None)
 }
 
-fn respray(g: &Game, veh: u64, vs: u64, hash: Option<u32>) -> Option<u32> {
+/// Game thread, before a paint read or write: `veh` is still a car in the vehicle pool and, if
+/// `model` is given, still that model. Checked inside the game-thread job, so the car cannot be
+/// deleted between the check and the write.
+fn still_there(g: &Game, veh: u64, model: Option<u64>) -> bool {
+    may_touch(is_live_vehicle(g, veh), model, || vehicle_model_hash(veh))
+}
+
+fn may_touch(live: bool, want: Option<u64>, model: impl FnOnce() -> Option<u64>) -> bool {
+    live && want.is_none_or(|m| model() == Some(m))
+}
+
+/// The paint (vs 0x38) or finish (vs 0x20) the car has now, as set_paint / set_finish take it.
+pub fn paint_now(g: &Game, veh: u64, vs: u64) -> Option<u32> {
     let g = *g;
     crate::gamethread::call(move || unsafe {
+        if !still_there(&g, veh, None) {
+            return None;
+        }
         let comp_of: unsafe extern "system" fn(u32) -> u64 = std::mem::transmute(g.base + 0x04e6_8150);
         let comp = comp_of(read::<u32>(veh + 0x9c).unwrap_or(0));
         if !ptr_ok(comp) {
             return None;
         }
-        let (n, list) = (read::<u32>(comp + 0x304).unwrap_or(0), read::<u64>(comp + 0x308).unwrap_or(0));
-        let value_of = |d: u64, j: u64| read::<u64>(d + 0x30).and_then(|s| read::<u64>(s + 8 * j)).and_then(|it| read::<u64>(it + 0x10)).filter(|&v| ptr_ok(v));
-        let table = |v: u64| {
-            let same = |x: u64| read::<u64>(x) == read::<u64>(v) && read::<u32>(x + 0x10) == read::<u32>(v + 0x10);
-            let mut lo = v;
-            while v - lo < vs * 4096 && same(lo - vs) { lo -= vs; }
-            let mut hi = v;
-            while hi - v < vs * 4096 && same(hi + vs) { hi += vs; }
-            (lo, hi)
-        };
-        let entries: Vec<(u64, u64, u64, u64)> = (0..u64::from(n.min(512)))
-            .filter_map(|i| {
-                let d = read::<u64>(list + 8 * i).filter(|&d| ptr_ok(d))?;
-                (0..u64::from(read::<u32>(d + 0x2c)?.min(8))).find_map(|j| {
-                    let v = value_of(d, j)?;
-                    let slot_ok = matches!(read::<u32>(v + 0x10), Some(0xa161_30b6 | 0x7ed7_6b9f | 0x4c44_0679));
-                    let (lo, hi) = table(v);
-                    (slot_ok && hi - lo >= vs * 16).then_some((list + 8 * i, d, v, j))
-                })
+        let &(_, _, v0, _) = paint_entries(comp, vs).first()?;
+        read::<u32>(v0 + 0x14)
+    })
+    .flatten()
+}
+
+fn paint_value(d: u64, j: u64) -> Option<u64> {
+    read::<u64>(d + 0x30).and_then(|s| read::<u64>(s + 8 * j)).and_then(|it| read::<u64>(it + 0x10)).filter(|&v| ptr_ok(v))
+}
+
+/// The run of same-kind colour records around v (stride vs).
+fn paint_table(v: u64, vs: u64) -> (u64, u64) {
+    let same = |x: u64| read::<u64>(x) == read::<u64>(v) && read::<u32>(x + 0x10) == read::<u32>(v + 0x10);
+    let mut lo = v;
+    while v - lo < vs * 4096 && same(lo - vs) { lo -= vs; }
+    let mut hi = v;
+    while hi - v < vs * 4096 && same(hi + vs) { hi += vs; }
+    (lo, hi)
+}
+
+/// (list slot, def, colour record, value index) of each paint entry in the look list.
+fn paint_entries(comp: u64, vs: u64) -> Vec<(u64, u64, u64, u64)> {
+    let (n, list) = (read::<u32>(comp + 0x304).unwrap_or(0), read::<u64>(comp + 0x308).unwrap_or(0));
+    (0..u64::from(n.min(512)))
+        .filter_map(|i| {
+            let d = read::<u64>(list + 8 * i).filter(|&d| ptr_ok(d))?;
+            (0..u64::from(read::<u32>(d + 0x2c)?.min(8))).find_map(|j| {
+                let v = paint_value(d, j)?;
+                let slot_ok = matches!(read::<u32>(v + 0x10), Some(0xa161_30b6 | 0x7ed7_6b9f | 0x4c44_0679));
+                let (lo, hi) = paint_table(v, vs);
+                (slot_ok && hi - lo >= vs * 16).then_some((list + 8 * i, d, v, j))
             })
-            .collect();
+        })
+        .collect()
+}
+
+fn respray(g: &Game, veh: u64, vs: u64, hash: Option<u32>, model: Option<u64>) -> Option<u32> {
+    let g = *g;
+    crate::gamethread::call(move || unsafe {
+        if !still_there(&g, veh, model) {
+            log!("respray {vs:#x}: {veh:#x} is no longer that car, left alone");
+            return None;
+        }
+        let comp_of: unsafe extern "system" fn(u32) -> u64 = std::mem::transmute(g.base + 0x04e6_8150);
+        let comp = comp_of(read::<u32>(veh + 0x9c).unwrap_or(0));
+        if !ptr_ok(comp) {
+            return None;
+        }
+        let value_of = paint_value;
+        let table = |v: u64| paint_table(v, vs);
+        let entries = paint_entries(comp, vs);
         let &(_, _, v0, _) = entries.first()?;
         let has = |v: u64, c: u32| {
             let (lo, hi) = table(v);
@@ -1726,4 +2082,69 @@ pub fn nearest_vehicle(g: &Game, r: f32) -> Option<u64> {
         .filter(|x| x.1 < r)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|x| x.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Record, parse, pool_index, trimmed};
+
+    const TEXT: &str = "7 0x100 0x5 0x2a\n7 0x200 0x5 0x2b\n9 0x300 0x5 0x2c\n7 0x100 released\n8 0x400 0x5 0x2d\n7 0x500 0x6 0x2e\n7 0x600 0x6 0x2f\n";
+
+    #[test]
+    fn parse_marks_the_newest_record_released() {
+        let r = parse("7 0x1 0x5 0x9\n7 0x1 released\n7 0x1 0x6 0x9\nbad\n7 zz 1 2\n", "7");
+        assert_eq!(r, [Record { obj: 1, fresh: 5, model: 9, released: true }, Record { obj: 1, fresh: 6, model: 9, released: false }]);
+    }
+
+    #[test]
+    fn trim_drops_released_dead_and_finished_processes() {
+        // 0x100 released, 0x600 deleted unseen; process 9 still runs, 8 is gone
+        let (out, over) = trimmed(TEXT, "7", 100, |o, _| o != 0x600, |p| p == "9");
+        assert_eq!(out, "9 0x300 0x5 0x2c\n7 0x200 0x5 0x2b\n7 0x500 0x6 0x2e\n");
+        assert_eq!(over, 0);
+        // trimming the result again changes nothing
+        assert_eq!(trimmed(&out, "7", 100, |o, _| o != 0x600, |p| p == "9").0, out);
+    }
+
+    #[test]
+    fn trim_caps_to_the_newest_records() {
+        let (out, over) = trimmed(TEXT, "7", 2, |_, _| true, |_| false);
+        assert_eq!(out, "7 0x500 0x6 0x2e\n7 0x600 0x6 0x2f\n");
+        assert_eq!(over, 1);
+        assert_eq!(trimmed(TEXT, "7", 0, |_, _| true, |_| false), (String::new(), 3));
+    }
+
+    #[test]
+    fn trim_keeps_one_line_per_address_and_passes_the_model() {
+        let text = "7 0x100 0x1 0x2a\n7 0x100 0x2 0x2b\n";
+        let (out, _) = trimmed(text, "7", 10, |_, m| m == 0x2b, |_| false);
+        assert_eq!(out, "7 0x100 0x2 0x2b\n");
+        let (out, _) = trimmed(text, "7", 10, |_, m| m == 0x2a, |_| false);
+        assert_eq!(out, "", "the newer spawn at that address is gone: nothing of ours left there");
+    }
+
+    #[test]
+    fn trim_of_nothing_is_nothing() {
+        assert_eq!(trimmed("", "7", 10, |_, _| true, |_| true), (String::new(), 0));
+        assert_eq!(trimmed("7 0x1 released\n", "7", 10, |_, _| true, |_| true), (String::new(), 0));
+    }
+
+    #[test]
+    fn pool_index_only_for_slot_starts_inside_the_pool() {
+        assert_eq!(pool_index(0x1000, 4, 0x1000), Some(0));
+        assert_eq!(pool_index(0x1000, 4, 0x1000 + 3 * 0x110), Some(3));
+        assert_eq!(pool_index(0x1000, 4, 0x1000 + 4 * 0x110), None);
+        assert_eq!(pool_index(0x1000, 4, 0x1008), None);
+        assert_eq!(pool_index(0x1000, 4, 0xff0), None);
+    }
+
+    #[test]
+    fn paint_only_a_car_that_is_still_there() {
+        use super::may_touch;
+        assert!(may_touch(true, None, || None), "live, any model");
+        assert!(!may_touch(false, None, || Some(7)), "deleted car: left alone");
+        assert!(may_touch(true, Some(7), || Some(7)));
+        assert!(!may_touch(true, Some(7), || Some(8)), "slot reused by another model: left alone");
+        assert!(!may_touch(true, Some(7), || None));
+    }
 }

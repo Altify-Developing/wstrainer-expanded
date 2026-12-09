@@ -26,7 +26,7 @@ Before you start, **back up your saves** (in Darner: F1 › PAGE › TOOLS › E
 | **Darner** | `darner.exe` | [A. `Install.cmd`](#a-darner-victory-and-its-forks-larp-installcmd) |
 | **VIctory**, VIctory-NVIDIA, ReVictory and the launchers built on them | `victory.exe` | [A. `Install.cmd`](#a-darner-victory-and-its-forks-larp-installcmd) |
 | **Larp** | `larp.exe`, installed by its own installer | [A. `Install.cmd`](#a-darner-victory-and-its-forks-larp-installcmd) |
-| **CNF Larp** (CNF's build of Larp) | `series-x.cmd` | [B. The CNF Larp loader](#b-cnf-larp-the-loader) |
+| **CNF Larp** and other larp builds (LarpCity, larp-amd, ...) | `series-x.cmd` | [B. Drag the larp folder onto `Install.cmd`](#b-cnf-larp-and-other-larp-builds) |
 
 Your settings, saved positions and saved people are shared by every launcher: switch launchers and
 they come along.
@@ -66,36 +66,39 @@ address bar). **No `mods` folder yet? Just create it.**
 
 </details>
 
-### B. CNF Larp: the loader
+### B. CNF Larp and other larp builds
 
-CNF's build of Larp has **no mods folder**, so `Install.cmd` can't help there. A small loader puts
-the mod into the game each time you play instead.
+These builds keep no mods folder in `%LOCALAPPDATA%`, so `Install.cmd` needs to be told where your
+larp folder is. After that **the game loads the mod by itself**: nothing to run before each play.
 
-**1. Download and extract somewhere you keep.** From **[Releases](../../releases/latest)**, download
-the **`worldsmith-….zip`** and extract it (right-click › **Extract All**), for example into
-`Documents`. You get a `worldsmith` folder; keep its files together. (Or download just
-**`worldsmith.dll`**, **`cnf-larp-inject.cmd`** and **`cnf-larp-inject.ps1`** into one folder you keep.)
+**1. Download.** From **[Releases](../../releases/latest)**, download the **`worldsmith-….zip`**,
+right-click it › **Extract All**, and open the `worldsmith` folder inside.
 
-**2. Double-click `cnf-larp-inject.cmd`.** A window opens and waits:
+**2. Close the game, then drag your larp folder** (the one with `series-x.cmd` and `bin`) **onto
+`Install.cmd`.** It finds `larp.exe` and picks the right spot by itself:
 
-```
-  worldsmith: waiting for larp.exe (start the game now; Ctrl+C to cancel)
-```
+- a build with its **own `mods` folder** (LarpCity and the like): `worldsmith.dll` goes into `mods`;
+- a **[VI-DLL-Loader](https://github.com/outcome/VI-DLL-Loader)** install (a `DLL_Loader` folder
+  beside `larp.exe`): `worldsmith.dll` goes into `DLL_Loader\dlls`, next to your other mods;
+- otherwise: a **`winmm.dll`** next to `larp.exe` (the same file as `worldsmith.dll`), which the
+  game loads on its own at startup.
 
-**3. Start the game as usual** (`series-x.cmd`). The window says
-`worldsmith: loaded into larp.exe`. Press **F8** in game (controller: **RB + D-pad left**).
+It **never replaces a `winmm.dll` that isn't ours** (other mod loaders use that name too); it tells
+you where to put `worldsmith.dll` instead.
 
-**Every time you play:** run `cnf-larp-inject.cmd` first, then start the game. It needs no admin
-rights and installs nothing; close its window once it says *loaded*.
+**3. Start the game as usual** (`series-x.cmd`) and press **F8** (controller: **RB + D-pad left**).
 
-**Updating:** extract the new zip over the old `worldsmith` folder.
-**Removing:** stop running `cnf-larp-inject.cmd` and delete the folder.
+**By hand:** copy `winmm.dll` next to `larp.exe` (CNF Larp's `bin` folder), or `worldsmith.dll` into
+the build's `mods` folder. **Linux (Wine/Proton):** set `WINEDLLOVERRIDES="winmm=n,b"` so the game
+uses that `winmm.dll`.
+**Updating:** drag the folder onto the new `Install.cmd`. **Removing:** drag it onto `Uninstall.cmd`
+(it only removes files that are ours).
 
 ### Windows warnings and problems
 
 > **Windows says "Windows protected your PC"?** That's the normal warning for any downloaded
-> script. Click **More info** › **Run anyway**. `Install.cmd`, `cnf-larp-inject.cmd` and
-> `cnf-larp-inject.ps1` are short text files: right-click › **Edit** to read every line first.
+> script. Click **More info** › **Run anyway**. `Install.cmd` and `Uninstall.cmd` are short text
+> files: right-click › **Edit** to read every line first.
 
 <details>
 <summary><b>Something not working?</b></summary>
@@ -103,12 +106,12 @@ rights and installs nothing; close its window once it says *loaded*.
 | What you see | What to do |
 |---|---|
 | F8 does nothing (A) | Make sure the DLL is in the `mods` folder of the launcher you actually start, then restart the game. |
-| F8 does nothing (CNF Larp) | Run `cnf-larp-inject.cmd` before the game, from the extracted `worldsmith` folder. Its window must say *loaded*. |
-| The loader says *could not load* | Close the game, run `cnf-larp-inject.cmd` again, then start the game. |
-| `Install.cmd` says *no launcher folder found* | Start your launcher once and close it, then run `Install.cmd` again. On CNF Larp, use B instead. |
+| F8 does nothing (larp builds) | Drag the larp folder onto `Install.cmd` again and check it printed `[OK]`. On Linux, set `WINEDLLOVERRIDES="winmm=n,b"`. |
+| `Install.cmd` says a `winmm.dll` *is already there* | Another mod loader uses that name. Put `worldsmith.dll` in that loader's own mods folder instead. |
+| `Install.cmd` says *no launcher folder found* | Start your launcher once and close it, then run `Install.cmd` again. On a larp build, use B instead. |
 | `Install.cmd` says *could not copy* | Close the game first: it keeps the DLL open while running. |
 | The menu stays off after a game update | worldsmith only runs on game versions it knows. Grab the newest release. |
-| You want it gone | A: double-click `Uninstall.cmd` (in the zip). B: delete the folder. Your settings stay in `%LOCALAPPDATA%\worldsmith`; delete it too for a clean slate. |
+| You want it gone | A: double-click `Uninstall.cmd` (in the zip). B: drag the larp folder onto `Uninstall.cmd`. Your settings stay in `%LOCALAPPDATA%\worldsmith`; delete it too for a clean slate. |
 
 </details>
 
@@ -116,12 +119,15 @@ rights and installs nothing; close its window once it says *loaded*.
 
 ## New in this update
 
-- **CNF Larp support**: a small loader for CNF's build of Larp, which has no mods folder (see [Install › B](#b-cnf-larp-the-loader)). Plain Larp is found by `Install.cmd` too.
-- **Full controller support**: **RB + D-pad left** opens the menu; the D-pad, A, B and Y drive all of it, and the game stays off those buttons meanwhile.
-- **Vehicles sorted by kind**: the spawn list follows the game's own vehicle classes (Sedans, Super, Muscle cars, Boats, Helicopters...).
-- **Русский** (by sysrootix) and **Türkçe**: four menu languages, every line in each.
-- **One settings folder for every launcher** (`%LOCALAPPDATA%\worldsmith`).
-- **Fixes**: first person no longer sticks on a controller (new default **RB + D-pad down**, or Off in Menu › Keys); `Install.cmd` finds **ReVictory**.
+- **Larp builds load the mod by themselves**: CNF Larp, LarpCity and the others need no loader window any more ([Install › B](#b-cnf-larp-and-other-larp-builds)). `Install.cmd` works with VI-DLL-Loader and with builds that have their own `mods` folder, and never replaces another mod's files.
+- **Wardrobe & Appearance**: any clothing piece, hair and tattoos for the character you play; **What you wear**, **Saved looks**, **Body shape**, **Jiggle fine tune**.
+- **Weapons**: every weapon and variant, loadouts, carry all, no spread, infinite ammo.
+- **Vehicles**: **Customise** like the customs shop, **Flying car**, **My music** as the radio.
+- **Bodyguards** page (presets, invincible), **Play as an animal**, **Dances & emotes**, **Teleport gun**, **Into the nearest train**, **Go back**.
+- **World**: clock & date, every weather type, interiors, traffic switches, the whole props catalogue; **Skip intro movies**, **Skip mission**.
+- **Camera**: **Field of view**, **Graphics** sliders (depth of field, motion blur, colour filter, chromatic aberration), **Game speed**, **Hide me**.
+- **Português (Brasil)** by STuchu, and every status message now in your language (by Coalmeow).
+- **Fixes**: a Riot crash (with Pedro-Ponteiro), the menu under Wine (nullexxx), the free camera, undressing.
 
 ---
 
@@ -165,7 +171,8 @@ or run a <b>Mandy &amp; Vicki</b> squad. Every guard gets a different gun and ou
 <h3>A menu that knows</h3>
 Rows show up only when they make sense: <i>Fix car</i> when it's damaged, <i>Flip upright</i>
 when it's on its roof, <i>Unlock</i> next to a locked car. With the menu closed, a prompt pops up
-when something needs you: <b>F6</b> does it, <b>F8</b> opens the menu right on it.
+when something needs you: <b>F6</b> does it, <b>F8</b> opens the menu right on it
+(<i>Camera &amp; GUI &rsaquo; Hide prompts</i> turns the prompts off).
 </td>
 <td width="50%" valign="top">
 <img src="images/art-heat.svg" alt="Clear wanted and heat" width="100%">
@@ -230,8 +237,9 @@ its own overlay and matched to the game's own screen math, so the boxes sit exac
 | **→ / Enter** | open, run, switch |
 | **← / Backspace** | back |
 | **F6** | do what the prompt suggests |
+| **F4** | open / close the Lua console (script list, code editor, output; Esc closes) |
 
-Numpad works too (8 / 2 / 4 / 6 / 5). Your settings are saved between sessions.
+Numpad works too (8 / 2 / 4 / 6 move, 5 open or run, 0 back). Your settings are saved between sessions.
 
 **On a controller** the whole menu works too:
 

@@ -1,5 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::log;
 use crate::mem::read;
@@ -33,7 +34,7 @@ fn program() -> u64 {
     unsafe { f(ctx) }
 }
 
-fn token_for(hash: u64) -> u32 {
+pub fn token_for(hash: u64) -> u32 {
     find(hash).map_or(0, |(k, _)| k)
 }
 
@@ -122,23 +123,40 @@ fn create(g: &Game, cell0: impl FnOnce() -> u64 + Send + 'static, pos: [f32; 3],
 }
 
 pub fn run_task(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: impl FnOnce(u32) -> Vec<u64> + Send + 'static) -> Option<([u64; 2], u64)> {
+    run_task_then(g, want, ty, id, cells, Some)
+}
+
+/// Like run_task, but when the task completes without error `then(result)` runs as the task's
+/// continuation: in the same job, on the same script thread that made the request, while our pin
+/// still holds the task (the way the game's `await` resumes its async function). `then` returning
+/// None means "not yet" (e.g. the game's start gate is closed): the task stays pinned and `then`
+/// is tried again on the next poll, as the game's queued start (Method_8) does once per tick.
+pub fn run_task_then<R: Send + 'static>(
+    g: &Game,
+    want: fn() -> bool,
+    ty: u64,
+    id: u64,
+    cells: impl FnOnce(u32) -> Vec<u64> + Send + 'static,
+    then: impl Fn([u64; 2]) -> Option<R> + Send + Sync + 'static,
+) -> Option<(R, u64)> {
+    let then = std::sync::Arc::new(then);
     let base = g.base;
     BASE.store(base, std::sync::atomic::Ordering::Relaxed);
     let started = st::call_in(0, want, Duration::from_secs(5), move || {
         let token = token_for(ty);
         if token == 0 {
-            return Err("no such task type in this script program");
+            return Err(tr("no such task type in this script program"));
         }
         let c = cells(token);
-        let task = native(id, &c).ok_or("command not bound")?[0];
+        let task = native(id, &c).ok_or(tr("command not bound"))?[0];
         if read::<u64>(task).is_none() {
-            return Err("the create command gave no task");
+            return Err(tr("the create command gave no task"));
         }
         let mut holder = [0u64; 4];
         let pin: unsafe extern "system" fn(*mut u64, u64) = unsafe { std::mem::transmute(base + PIN) };
         unsafe { pin(holder.as_mut_ptr(), task) };
         if holder[0] as u32 == 0 {
-            return Err("could not hold the task");
+            return Err(tr("could not hold the task"));
         }
         Ok(holder)
     });
@@ -147,27 +165,41 @@ pub fn run_task(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: impl FnOn
         Some((Err(e), _)) => { log!("scriptspawn: {e}"); return None }
         None => { log!("scriptspawn: no script thread with task type {ty:x} ran the call"); return None }
     };
+    let t0 = std::time::Instant::now();
+    // Set on the script thread just before the holder is released, so the timeout release below
+    // never runs twice even if a poll job ran after its call_in gave up waiting.
+    let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     for _ in 0..300 {
+        if t0.elapsed() > Duration::from_secs(10) {
+            break;
+        }
+        let rel = released.clone();
+        let then = then.clone();
         let done = st::call_in(thread, want, Duration::from_secs(5), move || {
             let at = resolve(holder[0] as u32);
             let q = crate::mem::read_bytes(at, 0x40)?;
             LAST.store(u64::from(q[0x12]) | (at << 8), std::sync::atomic::Ordering::Relaxed);
-            if q[0x12] != 5 {
+            if q[0x12] != 5 || rel.load(std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
+            let err = u64::from_le_bytes(q[0x20..0x28].try_into().unwrap());
+            let e = [u64::from_le_bytes(q[0x28..0x30].try_into().unwrap()), u64::from_le_bytes(q[0x30..0x38].try_into().unwrap())];
+            // continuation first, while the task is still pinned; None = try again next poll
+            let r = if err != 0 { None } else { Some(then(e)?) };
+            if rel.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 return None;
             }
             let mut h = holder;
             let unpin: unsafe extern "system" fn(*mut u64) = unsafe { std::mem::transmute(base + UNPIN) };
             unsafe { unpin(h.as_mut_ptr()) };
-            let err = u64::from_le_bytes(q[0x20..0x28].try_into().unwrap());
-            let e = [u64::from_le_bytes(q[0x28..0x30].try_into().unwrap()), u64::from_le_bytes(q[0x30..0x38].try_into().unwrap())];
-            Some(if err != 0 { None } else { Some(e) })
+            Some(r)
         })
         .and_then(|(r, _)| r);
         if let Some(r) = done {
             if r.is_none() {
                 log!("scriptspawn: the game refused the task ({id:x})");
             }
-            return r.map(|h| (h, thread));
+            return r.map(|v| (v, thread));
         }
         if !crate::nap(Duration::from_millis(16)) {
             break;
@@ -175,6 +207,23 @@ pub fn run_task(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: impl FnOn
     }
     let l = LAST.load(std::sync::atomic::Ordering::Relaxed);
     log!("scriptspawn: {id:x} not done in time (task {:#x} status {})", l >> 8, l & 0xff);
+    // Drop our hold on the unfinished task with the same UNPIN the success path uses, on the
+    // same script thread that pinned it (UNPIN only releases our holder; it does not cancel the
+    // task, which the game may still finish). If that thread no longer runs jobs (or unload
+    // closed the queue) the hold is left, as before.
+    let rel = released.clone();
+    let freed = st::call_in(thread, want, Duration::from_secs(1), move || {
+        if rel.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        let mut h = holder;
+        let unpin: unsafe extern "system" fn(*mut u64) = unsafe { std::mem::transmute(base + UNPIN) };
+        unsafe { unpin(h.as_mut_ptr()) };
+        true
+    });
+    if freed.is_none() {
+        log!("scriptspawn: {id:x} task hold not released (script thread {thread} ran no job)");
+    }
     None
 }
 
@@ -204,16 +253,25 @@ pub fn run_tasks(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: Vec<Box<
         return (vec![None; n], 0);
     };
     let mut out: Vec<Option<Option<[u64; 2]>>> = holders.iter().map(|h| if h.is_some() { None } else { Some(None) }).collect();
+    let t0 = std::time::Instant::now();
+    // One flag per holder, swapped on the script thread just before that holder is released, so
+    // a poll job that ran after its call_in gave up, the next poll and the timeout release below
+    // never unpin the same holder twice.
+    let released: std::sync::Arc<Vec<std::sync::atomic::AtomicBool>> = std::sync::Arc::new((0..n).map(|_| std::sync::atomic::AtomicBool::new(false)).collect());
     for _ in 0..300 {
+        if t0.elapsed() > Duration::from_secs(10) {
+            break;
+        }
         let open: Vec<(usize, [u64; 4])> = holders.iter().enumerate().filter(|(i, _)| out[*i].is_none()).filter_map(|(i, h)| h.map(|h| (i, h))).collect();
         if open.is_empty() {
             break;
         }
+        let rel = released.clone();
         let done = st::call_in(thread, want, Duration::from_secs(5), move || {
             open.into_iter()
                 .filter_map(|(i, holder)| {
                     let q = crate::mem::read_bytes(resolve(holder[0] as u32), 0x40)?;
-                    if q[0x12] != 5 {
+                    if q[0x12] != 5 || rel[i].swap(true, std::sync::atomic::Ordering::SeqCst) {
                         return None;
                     }
                     let mut h = holder;
@@ -230,6 +288,27 @@ pub fn run_tasks(g: &Game, want: fn() -> bool, ty: u64, id: u64, cells: Vec<Box<
         }
         if !crate::nap(Duration::from_millis(16)) {
             break;
+        }
+    }
+    // Drop our hold on every task that did not finish, as run_task does: same UNPIN, same script
+    // thread, guarded by the per-holder flag.
+    let left: Vec<(usize, [u64; 4])> = holders.iter().enumerate().filter(|(i, _)| out[*i].is_none()).filter_map(|(i, h)| h.map(|h| (i, h))).collect();
+    if !left.is_empty() {
+        log!("scriptspawn: {id:x} {} of {n} tasks not done in time", left.len());
+        let count = left.len();
+        let rel = released.clone();
+        let freed = st::call_in(thread, want, Duration::from_secs(1), move || {
+            for (i, holder) in left {
+                if rel[i].swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    continue;
+                }
+                let mut h = holder;
+                let unpin: unsafe extern "system" fn(*mut u64) = unsafe { std::mem::transmute(base + UNPIN) };
+                unsafe { unpin(h.as_mut_ptr()) };
+            }
+        });
+        if freed.is_none() {
+            log!("scriptspawn: {id:x} {count} task holds not released (script thread {thread} ran no job)");
         }
     }
     (out.into_iter().map(Option::flatten).collect(), thread)

@@ -61,6 +61,34 @@ pub fn player_ped(g: &Game) -> Result<u64, String> {
     Err(why.join("; "))
 }
 
+/// The ped the player controls now, resolved the way the actions do (PLAYER_PED_ID on the script
+/// thread), as an entity address. `player_ped` reads the handle at local player + 0x9c and takes its
+/// pool slot even on a generation mismatch, so after a Play-as swap (CHANGE_PLAYER_TO_PED) it can
+/// name another ped (the original lead, or whoever reused the slot): the catalog's move / pose
+/// entries animated and filmed that ped. The cached ped is checked first; only on a mismatch is the
+/// ped pool scanned. Falls back to `player_ped` when the script thread does not answer.
+pub fn current_player_ped(g: &Game) -> Result<u64, String> {
+    let cached = player_ped(g);
+    let base = g.base;
+    let c = cached.as_ref().ok().copied();
+    let all = crate::people::peds_near(g, 0, [0.0; 3], f32::INFINITY);
+    let found = crate::scriptthread::run(move || {
+        let r = crate::scriptthread::native(crate::scriptthread::PLAYER_PED_ID, &[])?;
+        let h = [r[0], r[1]];
+        c.into_iter().chain(all).find(|&e| crate::scriptthread::handle_of(base, e) == h)
+    })
+    .flatten();
+    if let (Some(f), Some(c)) = (found, c)
+        && f != c
+    {
+        static NOTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if NOTED.swap(f, std::sync::atomic::Ordering::Relaxed) != f {
+            log!("player ped: cached {c:#x} is not PLAYER_PED_ID, using {f:#x}");
+        }
+    }
+    found.map_or(cached, Ok)
+}
+
 pub fn dump_pools(g: &Game) {
     for n in 0..16u64 {
         let Some(pool) = read::<u64>(g.base + g.build.offsets.entity_pools + n * 8).filter(|&p| ptr_ok(p)) else {

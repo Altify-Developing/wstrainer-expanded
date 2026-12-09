@@ -114,14 +114,14 @@ fn grid(ch: u32) -> Vec<(u32, u32, u32)> {
 }
 
 fn chosen() -> Result<(u32, u32, Shape), String> {
-    let (_, ch, tag) = lead().ok_or("not playing Jason or Lucia")?;
+    let (_, ch, tag) = lead().ok_or(tr("not playing Jason or Lucia"))?;
     if let Some((c, sh)) = S.lock().unwrap().want
         && c == ch
     {
         return Ok((ch, tag, sh));
     }
-    let o = *objects(ch, tag).first().ok_or("body state not found")?;
-    let sh = state(o, ch, tag).and_then(|(s, ..)| shape_at(s)).ok_or("body state moved, try again")?;
+    let o = *objects(ch, tag).first().ok_or(tr("body state not found"))?;
+    let sh = state(o, ch, tag).and_then(|(s, ..)| shape_at(s)).ok_or(tr("body state moved, try again"))?;
     let mut s = S.lock().unwrap();
     if !s.orig.iter().any(|x| x.0 == ch) {
         s.orig.push((ch, sh));
@@ -133,7 +133,7 @@ fn chosen() -> Result<(u32, u32, Shape), String> {
 fn write(ch: u32, tag: u32, sh: Shape) -> Result<(usize, bool), String> {
     let objs = objects(ch, tag);
     if objs.is_empty() {
-        return Err("body state not found".into());
+        return Err(tr("body state not found").into());
     }
     st::call(move || {
         let (mut n, mut held) = (0, false);
@@ -162,7 +162,7 @@ fn write(ch: u32, tag: u32, sh: Shape) -> Result<(usize, bool), String> {
         }
         (n, held)
     })
-    .ok_or_else(|| "the script thread did not answer".to_string())
+    .ok_or_else(|| tr("the script thread did not answer").to_string())
 }
 
 fn switch_here() -> Option<String> {
@@ -182,7 +182,7 @@ fn switch_here() -> Option<String> {
     match started {
         Some(Ok(true)) => {}
         Some(Err(why)) => return Some(why.into()),
-        _ => return Some("the switch did not start".into()),
+        _ => return Some(tr("the switch did not start").into()),
     }
     let t = std::time::Instant::now();
     loop {
@@ -201,17 +201,17 @@ fn switch_here() -> Option<String> {
 
 fn set(ch: u32, tag: u32, id: u32, sh: Shape) -> String {
     let (n, held) = match write(ch, tag, sh) {
-        Ok((0, _)) => return "body state busy, try again".into(),
+        Ok((0, _)) => return tr("body state busy, try again").into(),
         Ok(x) => x,
         Err(e) => return e,
     };
     log!("body: {ch:08x} set {sh:?} in {n} copies (held {held})");
     if held {
-        return "body set; the game holds it now, it changes after the mission (or the next sleep)".into();
+        return tr("body set; the game holds it now, it changes after the mission (or the next sleep)").into();
     }
     if let Some(why) = switch_here() {
         log!("body: no switch: {why}");
-        return format!("body set; it changes at the next sleep ({why})");
+        return format!("{} ({why})", tr("body set; it changes at the next sleep"));
     }
     crate::nap(std::time::Duration::from_millis(500));
     let stat = |k: u64| st::cmd(GET_STAT, &[u64::from(id), k]).map_or(-1, |r| r[0] as i32);
@@ -223,7 +223,7 @@ fn set(ch: u32, tag: u32, id: u32, sh: Shape) -> String {
     .flatten();
     let (m, w) = (stat(29), stat(14));
     log!("body: stats muscle {m} weight {w}, table {entry:?}");
-    if entry == Some((m, w)) { format!("body applied: muscle {m}%, weight {w}%") } else { "body set; it changes at the next sleep".into() }
+    if entry == Some((m, w)) { format!("{} {m}%, {} {w}%", tr("body applied: muscle"), tr("weight")) } else { tr("body set; it changes at the next sleep").into() }
 }
 
 pub fn apply(g: &Game) -> String {
@@ -248,7 +248,7 @@ pub fn step(k: usize, fwd: bool) -> String {
     };
     let g = grid(ch);
     if g.is_empty() {
-        return "the game's fitness table did not answer".into();
+        return tr("the game's fitness table did not answer").into();
     }
     let n = steps(&g)[k] as u32;
     let next = |v: u32| if fwd { (v + 1) % n } else { (v + n - 1) % n };
@@ -266,7 +266,7 @@ pub fn step(k: usize, fwd: bool) -> String {
         sh.kind = t;
     }
     S.lock().unwrap().want = Some((ch, sh));
-    format!("{} (Apply to change the body)", label(k))
+    format!("{} ({})", label(k), tr("Apply to change the body"))
 }
 
 fn steps(g: &[(u32, u32, u32)]) -> [usize; 3] {

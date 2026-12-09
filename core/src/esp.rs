@@ -24,8 +24,7 @@ const LOOT: u8 = 4;
 fn mask() -> u8 {
     MODES[MODE.load(Ordering::Relaxed) % MODES.len()].1
 }
-pub static RANGE: AtomicUsize = AtomicUsize::new(1);
-const RANGES: [f32; 4] = [50.0, 100.0, 200.0, 400.0];
+pub static RANGE: crate::values::F32 = crate::values::F32::new(100.0);
 
 const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;
 const IS_PED_A_COP: u64 = 0xCC53_2654_BF7A_E433;
@@ -48,10 +47,6 @@ pub fn label() -> String {
     format!("{}: {}", tr("ESP"), tr(MODES[MODE.load(Ordering::Relaxed) % MODES.len()].0))
 }
 
-pub fn range_label() -> String {
-    format!("{}: {} m", tr("ESP range"), RANGES[RANGE.load(Ordering::Relaxed) % 4])
-}
-
 pub fn cycle() -> String {
     MODE.store((MODE.load(Ordering::Relaxed) + 1) % MODES.len(), Ordering::Relaxed);
     label()
@@ -60,16 +55,6 @@ pub fn cycle() -> String {
 pub fn prev() -> String {
     MODE.store((MODE.load(Ordering::Relaxed) + MODES.len() - 1) % MODES.len(), Ordering::Relaxed);
     label()
-}
-
-pub fn prev_range() -> String {
-    RANGE.store((RANGE.load(Ordering::Relaxed) + 3) % 4, Ordering::Relaxed);
-    range_label()
-}
-
-pub fn cycle_range() -> String {
-    RANGE.store((RANGE.load(Ordering::Relaxed) + 1) % 4, Ordering::Relaxed);
-    range_label()
 }
 
 pub(crate) fn is_overlay(h: HWND) -> bool {
@@ -102,6 +87,10 @@ struct Cam {
     pos: [f32; 3],
     t: f32,
     aspect: f32,
+}
+
+pub(crate) fn view(g: &Game) -> Option<([f32; 3], [f32; 3])> {
+    camera(g).map(|c| (c.pos, c.fwd))
 }
 
 fn camera(g: &Game) -> Option<Cam> {
@@ -157,7 +146,7 @@ fn entities(g: &Game) -> Option<(u64, Vec<Ent>)> {
     let mode = mask();
     let me = crate::game::player_ped(g).ok()?;
     let at = crate::game::world_position(me)?;
-    let range = RANGES[RANGE.load(Ordering::Relaxed) % 4];
+    let range = RANGE.get();
     let mut v = Vec::new();
     if mode & PEOPLE != 0 {
         walk(g, 3, me, at, range, &mut v);
@@ -191,7 +180,7 @@ pub fn tick(g: &Game) {
         return;
     }
     let g = *g;
-    let r = crate::scriptthread::call(move || {
+    let r = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
         let t = Instant::now();
         let (_, ents) = entities(&g)?;
         let me = native(PLAYER_PED_ID, &[])?;
@@ -380,6 +369,8 @@ impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
             SelectObject(self.dc, self.old);
+            // the font is still selected: DeleteObject fails on it and one HFONT leaks per surface
+            SelectObject(self.dc, GetStockObject(SYSTEM_FONT));
             DeleteObject(self.bmp);
             DeleteObject(self.font);
             DeleteDC(self.dc);
@@ -566,7 +557,7 @@ pub fn command(g: &Game, a: &[&str]) -> String {
             let t = TAGS.lock().unwrap();
             let n = |bit: u8| t.as_ref().map_or(0, |t| t.values().filter(|&&v| v & bit != 0).count());
             let loot: Vec<String> = LOOT_SEEN.lock().unwrap().iter().map(|l| l.label.clone()).collect();
-            format!("{} / {}: {} classified, police {}, hostile {}, dead {}, mine {}; loot {}: {}", label(), range_label(), t.as_ref().map_or(0, HashMap::len), n(POLICE), n(HOSTILE), n(DEAD), n(MINE), loot.len(), loot.join(", "))
+            format!("{} / {}: {} classified, police {}, hostile {}, dead {}, mine {}; loot {}: {}", label(), crate::values::shown(crate::values::ESP_RANGE), t.as_ref().map_or(0, HashMap::len), n(POLICE), n(HOSTILE), n(DEAD), n(MINE), loot.len(), loot.join(", "))
         }
     }
 }
@@ -653,7 +644,7 @@ fn prop_label(n: &str) -> Option<(&'static str, u32)> {
 fn loot_scan(g: &Game) {
     let ptr = |a: u64| read::<u64>(a).filter(|&v| ptr_ok(v)).unwrap_or(0);
     let Some(at) = crate::game::player_ped(g).ok().and_then(crate::game::world_position) else { return };
-    let range = RANGES[RANGE.load(Ordering::Relaxed) % 4];
+    let range = RANGE.get();
     let pool = ptr(g.base + g.build.offsets.entity_pools + OBJECT_POOL * 8);
     let (storage, elem, cap, flags, occ) = (ptr(pool), u64::from(read::<u32>(pool + 8).unwrap_or(0)), read::<u32>(pool + 0xc).unwrap_or(0).min(40_000), ptr(pool + 0x28), read::<u32>(pool + 0x30).unwrap_or(0));
     if pool == 0 || storage == 0 || flags == 0 || occ == 0 || !(0x80..=0x1000).contains(&elem) {

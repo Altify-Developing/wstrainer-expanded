@@ -5,7 +5,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use windows_sys::Win32::Foundation::{FreeLibrary, HINSTANCE, HMODULE};
-use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetProcAddress, LoadLibraryExW, LoadLibraryW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 
 type Start = unsafe extern "C" fn(*const u16) -> i32;
@@ -163,6 +163,29 @@ fn first_in_process() -> bool {
     h.is_null() || unsafe { GetLastError() } != ERROR_ALREADY_EXISTS
 }
 
+static REAL_TBP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+fn real_tbp() -> usize {
+    *REAL_TBP.get_or_init(|| {
+        let name: Vec<u16> = "winmm.dll\0".encode_utf16().collect();
+        let m = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if m.is_null() {
+            return 0;
+        }
+        unsafe { GetProcAddress(m, c"timeBeginPeriod".as_ptr().cast()) }.map_or(0, |p| p as usize)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn timeBeginPeriod(period: u32) -> u32 {
+    let addr = real_tbp();
+    if addr == 0 {
+        return 0;
+    }
+    let real: extern "system" fn(u32) -> u32 = unsafe { std::mem::transmute(addr) };
+    real(period)
+}
+
 fn run(me: PathBuf) {
     let dll_dir = me.parent().map(Path::to_path_buf).unwrap_or_default();
     let dir = data_dir(&dll_dir);
@@ -170,6 +193,11 @@ fn run(me: PathBuf) {
     if !first_in_process() {
         log(&dir, &format!("{} stays idle: another worldsmith already runs in this process", me.display()));
         return;
+    }
+    if me.file_name().and_then(|s| s.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("winmm.dll")) {
+        if real_tbp() == 0 {
+            log(&dir, "winmm proxy: could not resolve system winmm!timeBeginPeriod (game timer unaffected)");
+        }
     }
     if EMBEDDED_CORE.is_some() {
         clean_old_install(&dll_dir);

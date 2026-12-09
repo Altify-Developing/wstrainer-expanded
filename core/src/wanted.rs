@@ -1,5 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::mem::{ptr_ok, read};
 use crate::scriptthread::{cmd, entity_cmd};
@@ -53,16 +54,16 @@ pub fn set_level(g: &Game, ped: u64, n: i32) -> bool {
 
 pub fn max_out(g: &Game, ped: u64) -> String {
     if NEVER.load(Ordering::Relaxed) {
-        return "never wanted is on".into();
+        return tr("never wanted is on").into();
     }
     let max = read::<i32>(g.base + MAX_LEVEL_GLOBAL).filter(|m| (1..=MAX_LEVEL).contains(m)).unwrap_or(MAX_LEVEL);
     if !set_level(g, ped, max) {
-        return "could not set the wanted level".into();
+        return tr("could not set the wanted level").into();
     }
     crate::nap(std::time::Duration::from_millis(500));
     match level(g, ped).unwrap_or(0) {
-        0 => "wanted level stays 0 (police ignore me is on)".into(),
-        n => format!("wanted level {n} of {max}"),
+        0 => tr("wanted level stays 0 (police ignore me is on)").into(),
+        n => tr("wanted level {n} of {max}").replacen("{n}", &n.to_string(), 1).replacen("{max}", &max.to_string(), 1),
     }
 }
 
@@ -106,7 +107,7 @@ pub(crate) fn heat_left(p: [u64; 2]) -> bool {
 pub fn clear_all() -> String {
     use crate::scriptthread::{PLAYER_PED_ID, native};
     crate::scriptthread::call(|| {
-        let Some(r) = native(PLAYER_PED_ID, &[]) else { return "no player".to_string() };
+        let Some(r) = native(PLAYER_PED_ID, &[]) else { return tr("no player").to_string() };
         let p = [r[0], r[1]];
         let before = records(p);
         if let Some(id) = native(0xC608_3B9E_AAA4_6238, &[p[0], p[1], 0, 0]).map(|r| r[0] as i32)
@@ -140,7 +141,7 @@ pub fn clear_all() -> String {
         native(0xF503_5A70_634E_D585, &[]);
         native(0x898F_4E90_4B06_F050, &[]);
         let after = records(p);
-        format!("wanted and heat cleared (records {:x} -> {:x}, law standing {:x} -> {:x})", before.0, after.0, before.1, after.1)
+        format!("{} ({} {:x} -> {:x}, {} {:x} -> {:x})", tr("wanted and heat cleared"), tr("records"), before.0, after.0, tr("law standing"), before.1, after.1)
     })
     .unwrap_or_else(|| "script thread not ready".into())
 }
@@ -172,12 +173,12 @@ pub fn prev_crime_tier() -> String {
 fn step_crime_tier(d: usize) -> String {
     use crate::scriptthread::{PLAYER_PED_ID, native};
     crate::scriptthread::call(move || {
-        let Some(r) = native(PLAYER_PED_ID, &[]) else { return "no player".to_string() };
+        let Some(r) = native(PLAYER_PED_ID, &[]) else { return tr("no player").to_string() };
         let p = [r[0], r[1]];
         let n = (crime_tier(p) + d) % CRIME_TIERS.len();
         set_crime_tier(p, n);
         CRIME_LOCK.store(n, Ordering::Relaxed);
-        format!("suspect stars {} (read back {})", n, crime_tier(p))
+        format!("{} {} ({} {})", tr("suspect stars"), n, tr("read back"), crime_tier(p))
     })
     .unwrap_or_else(|| "script thread not ready".into())
 }

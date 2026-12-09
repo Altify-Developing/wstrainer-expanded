@@ -34,7 +34,7 @@ fn embedded(name: &str) -> Option<Vec<u8>> {
     macro_rules! files {
         ($($f:literal),*) => { match name { $($f => Some(include_bytes!(concat!(env!("WORLDSMITH_DATA"), "/", $f)).to_vec()),)* _ => None } };
     }
-    files!("names.txt", "names2.txt", "vehicles.txt", "props.txt", "vehicle-names.txt", "property-names.tsv", "liveries.tsv", "unique-variants.tsv", "vehicle-presets.tsv", "ped-models.tsv", "weapon-models.txt")
+    files!("names.txt", "names2.txt", "vehicles.txt", "props.txt", "vehicle-names.txt", "property-names.tsv", "liveries.tsv", "unique-variants.tsv", "vehicle-presets.tsv", "ped-models.tsv", "weapon-models.txt", "wardrobe.txt", "appearance.txt", "emotes.tsv", "weapon-presets.txt", "prop-catalogue.tsv", "ipl-names.tsv", "animals.tsv", "director-catalog.tsv", "director-preset-beach-party.xml", "director-preset-outdoor-gym.xml", "director-preset-picnic.xml")
 }
 
 #[cfg(not(feature = "embed"))]
@@ -100,6 +100,46 @@ pub fn spawn(g: &Game) {
         }
         None => log!("props: {name}: spawn failed"),
     }
+}
+
+static RECENT: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+pub fn used(hash: u64) {
+    let mut r = RECENT.lock().unwrap();
+    r.retain(|&h| h != hash);
+    r.insert(0, hash);
+    r.truncate(20);
+}
+
+pub fn recent() -> Vec<u64> {
+    RECENT.lock().unwrap().clone()
+}
+
+pub fn count() -> usize {
+    STATE.lock().unwrap().spawned.len()
+}
+
+pub fn delete_last() -> String {
+    match STATE.lock().unwrap().spawned.pop() {
+        Some(o) => {
+            crate::spawn::release(o);
+            log!("props: deleted {o:#x}");
+            crate::lang::tr("Deleted the last prop").into()
+        }
+        None => crate::lang::tr("No prop of yours is out").into(),
+    }
+}
+
+pub fn delete_all() -> String {
+    let all = std::mem::take(&mut STATE.lock().unwrap().spawned);
+    if all.is_empty() {
+        return crate::lang::tr("No prop of yours is out").into();
+    }
+    for &o in &all {
+        crate::spawn::release(o);
+    }
+    log!("props: deleted {} props", all.len());
+    crate::lang::tr("Deleted {n} props of yours").replacen("{n}", &all.len().to_string(), 1)
 }
 
 pub fn remove_last() {

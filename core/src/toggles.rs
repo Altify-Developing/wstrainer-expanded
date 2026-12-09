@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-pub const NAMES: [&str; 44] = [
+pub const NAMES: [&str; 56] = [
     "No reload",
     "No ragdoll",
     "No fall damage",
@@ -51,8 +51,22 @@ pub const NAMES: [&str; 44] = [
     "Anyone can die",
     "No black bars",
     "Vignette",
+    "Hide prompts",
+    "No trains",
+    "No boats",
+    "No random police",
+    "NPCs hostile and armed",
+    "Random NPC weapons",
+    "Random vehicles",
+    "Also aircraft",
+    "Also boats",
+    "Position & FPS",
+    "Fast-forward the opening",
+    "No lower detail",
 ];
-const AMMO: usize = 0;
+pub(crate) const AMMO: usize = 0;
+/// Set = do not add Lucia's lower detail on clothes-off (the menu shows it inverted: "Add lower detail").
+pub const NO_LOWER: usize = 55;
 const RAGDOLL: usize = 1;
 const FALL: usize = 2;
 const FOCUS: usize = 3;
@@ -66,8 +80,8 @@ const EXPLOSIVE: usize = 10;
 const CAR_GOD: usize = 11;
 const CAR_FIX: usize = 12;
 const CAR_CLEAN: usize = 13;
-const SLOWMO: usize = 14;
-const FREEZE: usize = 15;
+pub const SLOWMO: usize = 14;
+pub(crate) const FREEZE: usize = 15;
 const REGEN: usize = 16;
 const IGNORED: usize = 17;
 const STAGGER: usize = 18;
@@ -85,7 +99,7 @@ pub(crate) const FIRST_PERSON: usize = 29;
 pub const WALLET: usize = 30;
 const SPEEDO: usize = 31;
 pub const FAST_RUN: usize = 32;
-const SEE_THROUGH: usize = 33;
+pub const SEE_THROUGH: usize = 33;
 pub const AGGRO: usize = 34;
 const FREECAM: usize = 35;
 const HIDE_HUD: usize = 36;
@@ -96,6 +110,17 @@ pub const RIOT: usize = 40;
 pub const ANYONE_DIES: usize = 41;
 const NO_BARS: usize = 42;
 pub const VIGNETTE_BIT: usize = 43;
+pub const HIDE_PROMPTS: usize = 44;
+pub const NO_TRAINS: usize = 45;
+const NO_BOATS: usize = 46;
+const NO_COPS: usize = 47;
+pub const HOSTILE: usize = 48;
+pub const CHAOS_WEAPONS: usize = 49;
+pub const CHAOS_CARS: usize = 50;
+pub const CHAOS_AIR: usize = 51;
+pub const CHAOS_BOATS: usize = 52;
+pub const POS_FPS: usize = 53;
+pub const FAST_OPENING: usize = 54;
 pub static DEV_OFF: AtomicU32 = AtomicU32::new(0);
 pub const DEV_SPEEDO: u32 = 1;
 pub const DEV_ALPHA: u32 = 2;
@@ -118,6 +143,10 @@ const SET_ENTITY_ALPHA: u64 = 0xE261_8458_F208_96D4;
 const RESET_ENTITY_ALPHA: u64 = 0xB886_2654_8BB4_610B;
 const SEE_THROUGH_ALPHA: u64 = 110;
 pub static SPEED: AtomicU32 = AtomicU32::new(0x7fc0_0000);
+static INFO: std::sync::Mutex<Option<(String, Instant, u32)>> = std::sync::Mutex::new(None);
+const GET_ENTITY_HEADING: u64 = 0x91D0_AAF8_3DCF_226A;
+const GET_CLOCK_HOURS: u64 = 0x3D4E_6E66_37D3_0DF7;
+const GET_CLOCK_MINUTES: u64 = 0x47DC_2440_B1E9_DDCE;
 static TOP_SPEED: AtomicU32 = AtomicU32::new(0);
 static GAME_FIRST_PERSON: AtomicBool = AtomicBool::new(false);
 const GET_VEHICLE_ESTIMATED_MAX_SPEED: u64 = 0x6EAD_60F4_01AD_0CBB;
@@ -151,6 +180,8 @@ const FIRE_PROOF: u64 = 2;
 const PED_DENSITY: [u64; 3] = [0x20E1_0293_D13A_DD21, 0x1DF5_91DA_54F2_AAC0, 0x5E3F_C767_85AA_9EBC];
 const TRAFFIC_DENSITY: [u64; 3] = [0x03D8_4ECC_9F9C_8B14, 0x6F1E_15F3_E06E_2BBB, 0x48E2_4B32_73B0_167D];
 const SET_RANDOM_TRAINS: u64 = 0x817D_5675_EEA9_3911;
+const SET_RANDOM_BOATS: u64 = 0xB1C9_2478_0BB2_BB92;
+const SET_CREATE_RANDOM_COPS: u64 = 0xFDB2_AC92_EFD1_974D;
 const HAS_NITROUS: u64 = 0xCAC4_3A3D_F623_52DD;
 const FIT_NITROUS: u64 = 0xF8D9_720A_B963_3C40;
 const SET_NITROUS_LEVEL: u64 = 0xF860_8BD9_6BB7_A1E7;
@@ -178,14 +209,38 @@ const SET_ENTITY_ROTATION: u64 = 0x0121_BBE1_6337_CEB2;
 const SET_VEHICLE_ON_GROUND_PROPERLY: u64 = 0xFE1F_80AD_8D9C_CCDA;
 const SET_VEHICLE_FORWARD_SPEED: u64 = 0x60ED_0918_0606_D50B;
 const SET_PETROL_LEVEL_FRACTION: u64 = 0x27AF_2B2C_B362_AC7B;
-const GET_PETROL_CAPACITY_AND_LEVEL: u64 = 0x9D38_25FF_88C2_ACF0;
+pub(crate) const GET_PETROL_CAPACITY_AND_LEVEL: u64 = 0x9D38_25FF_88C2_ACF0;
 const SET_WEATHER_TYPE: u64 = 0x01F6_A4A5_A6E8_B0E5;
 const SET_WEATHER_TYPE_FROZEN: u64 = 0x247E_EB50_28B5_3208;
 const CLEAR_WEATHER_TYPE_PERSIST: u64 = 0xECE1_B516_27A2_01A3;
 const CLEAR_OVERRIDE_WEATHER: u64 = 0x9001_C33C_7F5C_670E;
 const GET_RAIN_LEVEL: u64 = 0x3ECF_DDB4_6CE4_A0B3;
-pub const WEATHERS: [(&str, &str); 8] = [("Game", ""), ("Sunny", "am_sunny"), ("Clear", "am_clear"), ("Overcast", "am_overcast"), ("Fog", "am_fog"), ("Rain", "am_heavyrain"), ("Storm", "thunderstorm"), ("Hurricane", "am_hurricane")];
+pub const WEATHERS: [(&str, &str); 20] = [
+    ("Game", ""),
+    ("Sunny", "am_sunny"),
+    ("Clear", "am_clear"),
+    ("Clouds", "am_clouds"),
+    ("Light overcast", "am_overcast_light"),
+    ("Overcast", "am_overcast"),
+    ("Misty", "am_misty"),
+    ("Fog", "am_fog"),
+    ("Drizzle", "am_drizzle"),
+    ("Light rain", "am_rain"),
+    ("Rain", "am_heavyrain"),
+    ("Hail", "am_hail"),
+    ("Thunder", "am_thunder"),
+    ("Storm", "thunderstorm"),
+    ("Hurricane", "am_hurricane"),
+    ("Sandstorm", "sandstorm"),
+    ("Sleet", "sleet"),
+    ("Light snow", "snowlight"),
+    ("Snow", "snow"),
+    ("Blizzard", "blizzard"),
+];
 pub static WEATHER: AtomicU32 = AtomicU32::new(0);
+static WEATHER_SEEN: AtomicU32 = AtomicU32::new(0);
+static NEXT_WEATHER_CHECK: AtomicU64 = AtomicU64::new(0);
+const WEATHER_NOW: u64 = 0x09D5_557C_AEFD_E2C9;
 pub const LEVELS: [f32; 4] = [1.0, 0.5, 0.25, 0.0];
 pub static LEVEL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 const SET_RAGDOLL_BLOCKING_FLAGS: u64 = 0x988D_727B_D996_A138;
@@ -206,8 +261,10 @@ pub const REFUEL: u32 = 4;
 pub const FILTHY: u32 = 8;
 static ONCE: AtomicU32 = AtomicU32::new(0);
 
+/// Asked every worker tick (larp context, height, handling editor): bounded so a stalled script
+/// thread does not freeze the menu; no answer counts as on foot.
 pub fn in_vehicle() -> bool {
-    crate::scriptthread::call(|| {
+    crate::scriptthread::call_for(crate::scriptthread::POLL, || {
         let p = native(PLAYER_PED_ID, &[])?;
         native(GET_VEHICLE_PED_IS_USING, &[p[0], p[1], 0]).map(|r| r[0] != 0)
     })
@@ -307,21 +364,66 @@ pub fn prev_weather() -> String {
     set_weather(i)
 }
 
+fn weather_now() -> u32 {
+    native(WEATHER_NOW, &[]).map_or(0, |r| r[0] as u32)
+}
+
+fn force_weather(ty: &str) -> u32 {
+    native(SET_WEATHER_TYPE, &[u64::from(crate::garage::joaat(ty)), 1, 1, 0, f(0.0), 0, 1]);
+    native(SET_WEATHER_TYPE_FROZEN, &[1]);
+    weather_now()
+}
+
 pub fn set_weather(i: usize) -> String {
     let (name, ty) = WEATHERS[i % WEATHERS.len()];
+    if !ty.is_empty() {
+        ON.fetch_and(!(1 << NO_RAIN), Ordering::Relaxed);
+    }
+    WEATHER_SEEN.store(0, Ordering::Relaxed);
     crate::scriptthread::call(move || {
         if ty.is_empty() {
             native(SET_WEATHER_TYPE_FROZEN, &[0]);
             native(CLEAR_WEATHER_TYPE_PERSIST, &[]);
             native(CLEAR_OVERRIDE_WEATHER, &[]);
-        } else {
-            native(SET_WEATHER_TYPE, &[u64::from(crate::garage::joaat(ty)), 1, 1, 0, f(0.0), 0, 1]);
-            native(SET_WEATHER_TYPE_FROZEN, &[1]);
+            return format!("{}: {name}", tr("weather"));
         }
-        let now = native(0x09D5_557C_AEFD_E2C9, &[]).map_or(0, |r| r[0] as u32);
-        if ty.is_empty() || now == crate::garage::joaat(ty) || (ty == "thunderstorm" && now == 0xfa4d_667f) { format!("weather: {name}") } else { format!("weather: {name} did not take ({now:#x})") }
+        let before = weather_now();
+        let now = force_weather(ty);
+        WEATHER_SEEN.store(now, Ordering::Relaxed);
+        crate::log!("weather: {ty} set, the game reads {now:#x} (was {before:#x})");
+        if now == crate::garage::joaat(ty) || (now != before && now != 0) { format!("{}: {name}", tr("weather")) } else { tr("weather: {name} did not take ({now})").replacen("{name}", name, 1).replacen("{now}", &format!("{now:#x}"), 1) }
     })
-    .unwrap_or_else(|| "script thread not ready".into())
+    .unwrap_or_else(|| tr("script thread not ready").into())
+}
+
+fn hold_weather() {
+    let i = WEATHER.load(Ordering::Relaxed) as usize % WEATHERS.len();
+    if i == 0 {
+        return;
+    }
+    let t = now_ms();
+    if t < NEXT_WEATHER_CHECK.load(Ordering::Relaxed) {
+        return;
+    }
+    NEXT_WEATHER_CHECK.store(t + 1000, Ordering::Relaxed);
+    let seen = WEATHER_SEEN.load(Ordering::Relaxed);
+    if seen == 0 || weather_now() != seen {
+        let now = force_weather(WEATHERS[i].1);
+        if seen == 0 {
+            crate::log!("weather: {} put in, the game reads {now:#x}", WEATHERS[i].1);
+        }
+        WEATHER_SEEN.store(now, Ordering::Relaxed);
+    }
+}
+
+pub fn weather_key() -> &'static str {
+    WEATHERS[WEATHER.load(Ordering::Relaxed) as usize % WEATHERS.len()].1
+}
+
+pub fn weather_from_key(key: &str) {
+    let i = WEATHERS.iter().position(|w| !key.is_empty() && w.1 == key).unwrap_or(0);
+    WEATHER.store(i as u32, Ordering::Relaxed);
+    WEATHER_SEEN.store(0, Ordering::Relaxed);
 }
 
 pub fn gauge() -> Option<(f32, f32)> {
@@ -329,6 +431,32 @@ pub fn gauge() -> Option<(f32, f32)> {
     let top = f32::from_bits(TOP_SPEED.load(Ordering::Relaxed)) * 3.6;
     let fp = FIRST_PERSON_ON.load(Ordering::Relaxed) || GAME_FIRST_PERSON.load(Ordering::Relaxed);
     (is_on(SPEEDO) && s.is_finite() && !fp).then(|| (s * 3.6, dial_top(top.max(s * 3.6))))
+}
+
+fn pos_fps(c: &Ctx) {
+    let mut info = INFO.lock().unwrap();
+    let now = Instant::now();
+    let (text, at, frames) = info.get_or_insert_with(|| (String::new(), now, 0));
+    *frames += 1;
+    let dt = (now - *at).as_secs_f32();
+    if dt < 0.25 && !text.is_empty() {
+        return;
+    }
+    let Some(p) = native(GET_ENTITY_COORDS, &[c.ped[0], c.ped[1], 0]) else { return };
+    let p = vec_of(&p);
+    let h = native(GET_ENTITY_HEADING, &c.ped).map_or(0.0, |r| f32::from_bits(r[0] as u32)).to_degrees().rem_euclid(360.0);
+    let clock = native(GET_CLOCK_HOURS, &[]).zip(native(GET_CLOCK_MINUTES, &[])).map_or(String::new(), |(h, m)| format!("{:02}:{:02}", h[0] as u32, m[0] as u32));
+    let fps = if text.is_empty() { 0.0 } else { *frames as f32 / dt };
+    *text = format!("X {:.1}  Y {:.1}  Z {:.1}   {:.0}\u{00b0}   {clock}   {:.0} FPS", p[0], p[1], p[2], h, fps);
+    *at = now;
+    *frames = 0;
+}
+
+pub fn info_line() -> Option<String> {
+    if !is_on(POS_FPS) {
+        return None;
+    }
+    INFO.lock().unwrap().as_ref().map(|i| i.0.clone()).filter(|t| !t.is_empty())
 }
 
 fn dial_top(kmh: f32) -> f32 {
@@ -350,12 +478,21 @@ pub fn fuel() -> Option<String> {
     .flatten()
 }
 
+/// The proofs the damage-proof toggles hold (what playerx puts back after its melee blast shield).
+pub fn proof_bits() -> u64 {
+    proof_bits_of(ON.load(Ordering::Relaxed))
+}
+
+fn proof_bits_of(on: u64) -> u64 {
+    [(PROOFS, EXPLOSION_PROOF), (BULLET, BULLET_PROOF), (FIRE, FIRE_PROOF)].iter().filter(|(i, _)| on >> i & 1 == 1).fold(0, |a, (_, b)| a | b)
+}
+
 pub fn bits() -> u64 {
     ON.load(Ordering::Relaxed)
 }
 
 pub fn set_bits(b: u64) {
-    ON.store(b & ((1 << NAMES.len()) - 1) & !(1 << FREECAM) & !(1 << POWER) & !(1 << JETPACK) & !(1 << RIOT) & !(1 << ANYONE_DIES), Ordering::Relaxed);
+    ON.store(b & ((1 << NAMES.len()) - 1) & !(1 << FREECAM) & !(1 << POWER) & !(1 << JETPACK) & !(1 << RIOT) & !(1 << ANYONE_DIES) & !(1 << SLOWMO) & !(0x1f << HOSTILE), Ordering::Relaxed);
 }
 
 fn law() -> u64 {
@@ -365,7 +502,6 @@ fn law() -> u64 {
 fn apply(i: usize, c: &Ctx, first: bool, slow: bool) {
     let sticky = first || slow;
     match i {
-        AMMO if sticky => ent(SET_PED_INFINITE_AMMO_CLIP, c.ped, &[1]),
         RAGDOLL if sticky => ent(SET_PED_CAN_RAGDOLL, c.ped, &[0]),
         FALL if sticky => {
             native(SET_PLAYER_DEFENSE_TYPE_MODIFIER, &[c.player, FALL_DAMAGE_TYPE, f(0.0)]);
@@ -376,6 +512,7 @@ fn apply(i: usize, c: &Ctx, first: bool, slow: bool) {
                 ent(ENABLE_WEAPON_SELECTION, c.ped, &[0]);
             }
             native(DISABLE_PLAYER_FIRING, &[c.player, 0]);
+            crate::weapons::keep_armed(c.ped);
         }
         CRIME if first => crate::wanted::CRIME_LOCK.store(crate::wanted::crime_tier(c.ped), Ordering::Relaxed),
         CRIME if sticky => {
@@ -406,8 +543,17 @@ fn apply(i: usize, c: &Ctx, first: bool, slow: bool) {
                 native(id, &[f(level(1))]);
             });
             if sticky {
-                native(SET_RANDOM_TRAINS, &[u64::from(level(1) > 0.0)]);
+                native(SET_RANDOM_TRAINS, &[u64::from(level(1) > 0.0 && !is_on(NO_TRAINS))]);
             }
+        }
+        NO_TRAINS if sticky => {
+            native(SET_RANDOM_TRAINS, &[0]);
+        }
+        NO_BOATS if sticky => {
+            native(SET_RANDOM_BOATS, &[0]);
+        }
+        NO_COPS if sticky => {
+            native(SET_CREATE_RANDOM_COPS, &[0]);
         }
         NITROUS => {
             if let Some(v) = c.veh {
@@ -457,6 +603,8 @@ fn apply(i: usize, c: &Ctx, first: bool, slow: bool) {
                 GAME_FIRST_PERSON.store(native(IS_FIRST_PERSON_CAMERA_ACTIVE, &[1, 0, 0]).is_some_and(|r| r[0] & 0xff != 0), Ordering::Relaxed);
             }
         }
+        POS_FPS => pos_fps(c),
+        FAST_OPENING if first => crate::mission::set_opening(true),
         SEE_THROUGH if sticky && !dev_off(DEV_ALPHA) => ent(SET_ENTITY_ALPHA, c.ped, &[SEE_THROUGH_ALPHA, 0]),
         FREECAM => free_cam(c, first),
         STRENGTH if !dev_off(DEV_STRENGTH) => strength(c),
@@ -530,7 +678,7 @@ fn no_bars() {
 
 const TC_TASK: u64 = 0x0049_4C90;
 const TC_UPDATE: u64 = 0x052A_9590;
-const TC_VIGNETTE: u64 = 0x0AB4_8D40 + 0x2E2 * 4;
+const TC_KEYFRAME: u64 = 0x0AB4_8D40;
 const TC_TASK_CODE: [u8; 16] = [0x48, 0x83, 0xec, 0x28, 0xe8, 0xf7, 0x48, 0xe1, 0x04, 0xb0, 0x01, 0x48, 0x83, 0xc4, 0x28, 0xc3];
 pub const VIGNETTES: [(&str, [f32; 4]); 8] = [
     ("Game", [0.0; 4]),
@@ -542,17 +690,56 @@ pub const VIGNETTES: [(&str, [f32; 4]); 8] = [
     ("Cyan", [0.251, 0.933, 1.0, 0.6]),
     ("Orange", [1.0, 0.455, 0.024, 0.6]),
 ];
+const VIGNETTE_VARS: [u32; 4] = [0x2e2, 0x2e3, 0x2e4, 0x2e5];
 pub static VIGNETTE: AtomicU32 = AtomicU32::new(0);
-const SLOT: usize = 0x80;
-const PRESETS: usize = 0x90;
+pub const GRAPHICS: [(&str, &[(u32, f32)]); 8] = [
+    ("Depth of field", &[(0x298, 0.0), (0x29b, 0.0), (0x29f, 0.0), (0x2a0, 0.0), (0x2a1, 0.0)]),
+    ("Motion blur", &[(0x291, 0.0), (0x293, 0.0), (0x2a6, 0.0)]),
+    ("Colour filter", &[
+        (0x2bb, 1.0), (0x2bc, 1.0), (0x2bd, 1.0),
+        (0x2c2, 0.0), (0x2c3, 0.0), (0x2c4, 0.0), (0x2d8, 0.0), (0x2d9, 0.0), (0x2da, 0.0), (0x2db, 0.0),
+    ]),
+    ("White balance tint", &[(0x436, 0.0)]),
+    ("Chromatic aberration", &[(0x336, 0.0), (0x337, 0.0)]),
+    ("Tint red", &[(0x2a7, 0.0)]),
+    ("Tint green", &[(0x2a8, 0.0)]),
+    ("Tint blue", &[(0x2a9, 0.0)]),
+];
+const DOF: usize = 0;
+const CHROMA: usize = 4;
+pub const GRAPHICS_MAX: u32 = 1000;
+pub static GRAPHICS_PCT: [AtomicU32; 8] = [const { AtomicU32::new(100) }; 8];
+const LIST: usize = 0x80;
+const ENTRIES: usize = 4 + 5 + 3 + 10 + 1 + 2 + 3;
+const SKIP_VAR: u32 = 1 << 31;
+/// Threads inside the picture stub (lock inc on entry, lock dec before ret), so vignette_off
+/// knows when its page may be retired. Between the code and LIST.
+const BUSY: usize = 0x78;
 static VIGNETTE_AT: AtomicU64 = AtomicU64::new(0);
-static VIGNETTE_SLOT: AtomicU64 = AtomicU64::new(0);
+static VIGNETTE_LIST: AtomicU64 = AtomicU64::new(0);
+/// The vignette stub page (kept after vignette_off, for retiring it).
+static VIGNETTE_PAGE: AtomicU64 = AtomicU64::new(0);
 static VIGNETTE_FAILED: AtomicBool = AtomicBool::new(false);
+static PICKS: AtomicU64 = AtomicU64::new(0);
+static LISTED: AtomicU64 = AtomicU64::new(u64::MAX);
+
+fn sync_picture_bit() {
+    PICKS.fetch_add(1, Ordering::Relaxed);
+    let game = VIGNETTE.load(Ordering::Relaxed) == 0 && GRAPHICS_PCT.iter().all(|p| p.load(Ordering::Relaxed) == 100);
+    if game { ON.fetch_and(!(1 << VIGNETTE_BIT), Ordering::Relaxed) } else { ON.fetch_or(1 << VIGNETTE_BIT, Ordering::Relaxed) };
+}
+/// Vignette stub pages whose hook is out but which are not retired yet: turned off on the script
+/// thread (which must not wait), or still busy after 1 s. Retired by the next vignette_off off
+/// the script thread, at the latest at unload (lib.rs ws_stop), so free_retired can free them.
+static VIGNETTE_PENDING: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
+fn vignette_pending() -> std::sync::MutexGuard<'static, Vec<u64>> {
+    VIGNETTE_PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 pub fn set_vignette(k: usize) {
-    let k = k % VIGNETTES.len();
-    VIGNETTE.store(k as u32, Ordering::Relaxed);
-    if k == 0 { ON.fetch_and(!(1 << VIGNETTE_BIT), Ordering::Relaxed) } else { ON.fetch_or(1 << VIGNETTE_BIT, Ordering::Relaxed) };
+    VIGNETTE.store((k % VIGNETTES.len()) as u32, Ordering::Relaxed);
+    sync_picture_bit();
 }
 
 pub fn step_vignette(fwd: bool) -> String {
@@ -565,57 +752,243 @@ pub fn vignette_label() -> String {
     format!("{}: {}", tr("Vignette"), tr(VIGNETTES[VIGNETTE.load(Ordering::Relaxed) as usize % VIGNETTES.len()].0))
 }
 
+pub fn set_graphics(k: usize, pct: u32) {
+    GRAPHICS_PCT[k].store(pct.min(GRAPHICS_MAX), Ordering::Relaxed);
+    sync_picture_bit();
+}
+
+pub fn graphics_pct(k: usize) -> u32 {
+    GRAPHICS_PCT[k].load(Ordering::Relaxed)
+}
+
+pub fn graphics_next(p: u32, fwd: bool) -> u32 {
+    let step = |p: u32| if p < 200 { 5 } else if p < 500 { 25 } else { 50 };
+    match (fwd, p) {
+        (true, GRAPHICS_MAX..) => 0,
+        (true, p) => (p / step(p) + 1) * step(p),
+        (false, 0) => GRAPHICS_MAX,
+        (false, p) => (p - 1) / step(p - 1) * step(p - 1),
+    }
+}
+
+pub fn graphics_at(k: usize) -> (usize, usize) {
+    let (now, mut p, mut i, mut at) = (graphics_pct(k), 0, 0, 0);
+    loop {
+        if p <= now {
+            at = i;
+        }
+        p = graphics_next(p, true);
+        if p == 0 {
+            return (at, i + 1);
+        }
+        i += 1;
+    }
+}
+
+pub fn step_graphics(k: usize, fwd: bool) -> String {
+    set_graphics(k, graphics_next(graphics_pct(k), fwd));
+    graphics_label(k)
+}
+
+pub fn graphics_label(k: usize) -> String {
+    match graphics_pct(k) {
+        100 => format!("{}: {}", tr(GRAPHICS[k].0), tr("Game")),
+        p => format!("{}: {p}%", tr(GRAPHICS[k].0)),
+    }
+}
+
+pub fn reset_graphics() -> String {
+    GRAPHICS_PCT[2..].iter().for_each(|p| p.store(100, Ordering::Relaxed));
+    sync_picture_bit();
+    tr("Colours back to the game's").into()
+}
+
+fn fixed(k: usize, pct: u32) -> Option<[(u32, f32); 5]> {
+    match k {
+        DOF => {
+            let f = if pct == 0 { 64.0 } else { (800.0 / pct as f32).min(64.0) };
+            Some([(0x298, 1.0), (0x29b, f), (0x29f, 0.0), (0x2a0, if pct == 0 { 0.0 } else { 500.0 }), (0x2a1, if pct == 0 { 10000.0 } else { 1000.0 })])
+        }
+        CHROMA => {
+            let c = 0.05 * pct as f32 / 100.0;
+            Some([(0x336, c), (0x337, c), (0, 0.0), (0, 0.0), (0, 0.0)])
+        }
+        _ => None,
+    }
+}
+
+fn picture_list(v: usize, pct: [u32; 8]) -> [[u32; 4]; ENTRIES] {
+    let e = |var: u32, n: f32, k: f32, on: bool| [if on { var } else { var | SKIP_VAR }, n.to_bits(), k.to_bits(), 0];
+    let mut l = [[0; 4]; ENTRIES];
+    let p = VIGNETTES[v % VIGNETTES.len()].1;
+    for i in 0..4 {
+        l[i] = e(VIGNETTE_VARS[i], p[i], 0.0, v % VIGNETTES.len() != 0);
+    }
+    let mut i = 4;
+    for (k, g) in GRAPHICS.iter().enumerate() {
+        let on = pct[k] != 100;
+        let fx = fixed(k, pct[k]);
+        for (j, &(var, n)) in g.1.iter().enumerate() {
+            l[i] = match fx {
+                Some(f) => e(f[j].0, f[j].1, 0.0, on),
+                None => e(var, n, pct[k] as f32 / 100.0, on),
+            };
+            i += 1;
+        }
+    }
+    l
+}
+
 fn vignette(on: bool) {
     if !on {
         return vignette_off();
     }
-    let k = (VIGNETTE.load(Ordering::Relaxed) as usize % VIGNETTES.len()).max(1);
-    if VIGNETTE_AT.load(Ordering::SeqCst) == 0 && !VIGNETTE_FAILED.load(Ordering::Relaxed) {
+    let pct = std::array::from_fn(graphics_pct);
+    let list = picture_list(VIGNETTE.load(Ordering::Relaxed) as usize, pct);
+    if VIGNETTE_AT.load(Ordering::SeqCst) == 0 && !VIGNETTE_FAILED.load(Ordering::Relaxed) && !crate::STOP.load(Ordering::Relaxed) {
         let b = crate::scriptthread::game_base();
         let site = b + TC_TASK;
+        adopt_leftover(b, site);
         let ok = crate::mem::read::<[u8; 16]>(site) == Some(TC_TASK_CODE)
             && crate::vmhook::patch_with(site, u64::from_le_bytes(TC_TASK_CODE[..8].try_into().unwrap()), |t, _| {
-                VIGNETTE_SLOT.store(t + SLOT as u64, Ordering::SeqCst);
-                vignette_stub(b, t, k)
+                VIGNETTE_LIST.store(t + LIST as u64, Ordering::SeqCst);
+                VIGNETTE_PAGE.store(t, Ordering::SeqCst);
+                picture_stub(b, t, &list)
             }, 3);
         if ok {
             VIGNETTE_AT.store(site, Ordering::SeqCst);
-            crate::log!("toggles: vignette {} (timecycle task hooked)", VIGNETTES[k].0);
+            crate::log!("toggles: picture vars held (timecycle task hooked)");
         } else {
-            VIGNETTE_SLOT.store(0, Ordering::SeqCst);
+            VIGNETTE_LIST.store(0, Ordering::SeqCst);
             VIGNETTE_FAILED.store(true, Ordering::Relaxed);
-            crate::log!("toggles: vignette stays the game's, unexpected code at {site:#x}");
+            crate::log!("toggles: vignette and graphics stay the game's, unexpected code at {site:#x}");
         }
     }
-    let slot = VIGNETTE_SLOT.load(Ordering::SeqCst);
-    if slot != 0 {
-        let t = slot - SLOT as u64;
-        unsafe { (*(slot as *const AtomicU64)).store(t + (PRESETS + 16 * k) as u64, Ordering::SeqCst) };
+    let at = VIGNETTE_LIST.load(Ordering::SeqCst);
+    let now = PICKS.load(Ordering::Relaxed);
+    if at != 0 && LISTED.swap(now, Ordering::Relaxed) != now {
+        for (i, x) in list.iter().enumerate() {
+            for f in [1, 2, 0] {
+                unsafe { (*((at + 16 * i as u64 + 4 * f) as *const AtomicU32)).store(x[f as usize], Ordering::SeqCst) };
+            }
+        }
     }
 }
 
-fn vignette_stub(b: u64, t: u64, k: usize) -> Vec<u8> {
-    let mut c = vec![0x48, 0x83, 0xec, 0x28, 0x48, 0xb8];
+fn adopt_leftover(b: u64, site: u64) {
+    let Some(j) = crate::mem::read::<[u8; 5]>(site).filter(|j| j[0] == 0xe9) else { return };
+    let to = (site + 5).wrapping_add_signed(i64::from(i32::from_le_bytes(j[1..5].try_into().unwrap())));
+    let mut head = [0x48, 0x83, 0xec, 0x28, 0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0];
+    head[6..].copy_from_slice(&(b + TC_UPDATE).to_le_bytes());
+    // a stub from before the busy count starts with the head; a newer one has its lock inc first
+    if crate::mem::read::<[u8; 14]>(to) == Some(head) || crate::mem::read::<[u8; 14]>(to + 8) == Some(head) {
+        unsafe { crate::vmhook::store_code(site, u64::from_le_bytes(TC_TASK_CODE[..8].try_into().unwrap())) };
+        crate::log!("toggles: an earlier core's picture stub was still hooked; taken over");
+    }
+}
+
+/// `lock inc` (0x05) / `lock dec` (0x0d) qword [rip + to BUSY], appended to `c`.
+fn busy_count(c: &mut Vec<u8>, op: u8) {
+    c.extend([0xf0, 0x48, 0xff, op]);
+    let next = c.len() + 4;
+    c.extend(((BUSY as i64 - next as i64) as i32).to_le_bytes());
+}
+
+fn picture_stub(b: u64, t: u64, list: &[[u32; 4]; ENTRIES]) -> Vec<u8> {
+    let mut c = vec![];
+    busy_count(&mut c, 0x05);
+    c.extend([0x48, 0x83, 0xec, 0x28, 0x48, 0xb8]);
     c.extend((b + TC_UPDATE).to_le_bytes());
-    c.extend([0xff, 0xd0, 0x48, 0xb8]);
-    c.extend((t + SLOT as u64).to_le_bytes());
-    c.extend([0x48, 0x8b, 0x00, 0x0f, 0x10, 0x00, 0x48, 0xb8]);
-    c.extend((b + TC_VIGNETTE).to_le_bytes());
-    c.extend([0x0f, 0x11, 0x00, 0xb0, 0x01, 0x48, 0x83, 0xc4, 0x28, 0xc3]);
-    c.resize(SLOT, 0xcc);
-    c.extend((t + (PRESETS + 16 * k) as u64).to_le_bytes());
-    c.resize(PRESETS, 0);
-    c.extend(VIGNETTES.iter().flat_map(|p| p.1).flat_map(f32::to_le_bytes));
+    c.extend([0xff, 0xd0, 0x48, 0xb9]);
+    c.extend((b + TC_KEYFRAME).to_le_bytes());
+    c.extend([0x48, 0xba]);
+    c.extend((t + LIST as u64).to_le_bytes());
+    c.extend([0x41, 0xb8]);
+    c.extend((ENTRIES as u32).to_le_bytes());
+    c.extend([
+        0x8b, 0x02, 0x85, 0xc0, 0x78, 0x1c,
+        0xf3, 0x0f, 0x10, 0x04, 0x81, 0xf3, 0x0f, 0x10, 0x4a, 0x04, 0xf3, 0x0f, 0x5c, 0xc1, 0xf3, 0x0f, 0x59, 0x42, 0x08,
+        0xf3, 0x0f, 0x58, 0xc1, 0xf3, 0x0f, 0x11, 0x04, 0x81,
+        0x48, 0x83, 0xc2, 0x10, 0x41, 0xff, 0xc8, 0x75, 0xd5,
+        0xb0, 0x01,
+    ]);
+    busy_count(&mut c, 0x0d);
+    c.extend([0x48, 0x83, 0xc4, 0x28, 0xc3]);
+    c.resize(BUSY, 0xcc);
+    // BUSY starts at 0
+    c.resize(LIST, 0);
+    c.extend(list.iter().flatten().flat_map(|x| x.to_le_bytes()));
     c
 }
 
 pub fn vignette_off() {
     let site = VIGNETTE_AT.swap(0, Ordering::SeqCst);
     if site != 0 {
-        VIGNETTE_SLOT.store(0, Ordering::SeqCst);
+        VIGNETTE_LIST.store(0, Ordering::SeqCst);
+        LISTED.store(u64::MAX, Ordering::Relaxed);
         unsafe { crate::vmhook::store_code(site, u64::from_le_bytes(TC_TASK_CODE[..8].try_into().unwrap())) };
-        crate::log!("toggles: vignette back to the game's (timecycle task restored)");
+        crate::log!("toggles: vignette and graphics back to the game's (timecycle task restored)");
+        let page = VIGNETTE_PAGE.load(Ordering::SeqCst);
+        if page != 0 {
+            let mut p = vignette_pending();
+            if !p.contains(&page) {
+                p.push(page);
+            }
+        }
     }
+    // the script thread must not wait here (the timecycle task may wait on it): its pages wait
+    // in VIGNETTE_PENDING for the next call off the script thread (at the latest, the unload)
+    if !crate::scriptthread::on_script_thread() {
+        retire_vignette_pages();
+    }
+}
+
+/// The pending pages to look at now: each once, never the page the hook currently jumps into
+/// (`active`, after the vignette was turned on again and reused that page).
+fn pages_to_retire(pending: Vec<u64>, active: Option<u64>) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::with_capacity(pending.len());
+    for p in pending {
+        if p != 0 && Some(p) != active && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn active_vignette_page() -> Option<u64> {
+    (VIGNETTE_AT.load(Ordering::SeqCst) != 0).then(|| VIGNETTE_PAGE.load(Ordering::SeqCst))
+}
+
+/// Retires every pending vignette page once no thread is inside it (waits up to 1 s per page,
+/// counted by the stub's BUSY slot). A page still busy stays pending (logged).
+fn retire_vignette_pages() {
+    let list = pages_to_retire(std::mem::take(&mut *vignette_pending()), active_vignette_page());
+    if list.is_empty() {
+        return;
+    }
+    // a thread that has just taken the jump has not counted itself yet
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut kept = Vec::new();
+    for page in list {
+        let busy = unsafe { &*((page + BUSY as u64) as *const AtomicU64) };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let mut idle = true;
+        while busy.load(Ordering::SeqCst) != 0 {
+            if std::time::Instant::now() > end {
+                idle = false;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if !idle {
+            crate::log!("toggles: vignette stub still busy after 1 s; its page is kept");
+            kept.push(page);
+        } else if active_vignette_page() != Some(page) {
+            // (turned on again meanwhile and reusing this page: it is in use, leave it)
+            crate::vmhook::retire_page(page);
+        }
+    }
+    vignette_pending().extend(kept);
 }
 
 fn restore(i: usize, c: &Ctx) {
@@ -632,7 +1005,16 @@ fn restore(i: usize, c: &Ctx) {
             native(SET_WEATHER_TYPE_FROZEN, &[0]);
         }
         TRAFFIC => {
-            native(SET_RANDOM_TRAINS, &[1]);
+            native(SET_RANDOM_TRAINS, &[u64::from(!is_on(NO_TRAINS))]);
+        }
+        NO_TRAINS => {
+            native(SET_RANDOM_TRAINS, &[u64::from(!is_on(TRAFFIC))]);
+        }
+        NO_BOATS => {
+            native(SET_RANDOM_BOATS, &[1]);
+        }
+        NO_COPS => {
+            native(SET_CREATE_RANDOM_COPS, &[1]);
         }
         FIRE_AMMO => {
             native(SET_FIRE_AMMO, &[c.player, 0]);
@@ -652,7 +1034,8 @@ fn restore(i: usize, c: &Ctx) {
         SLOWMO => {
             native(SET_TIME_SCALE, &[f(1.0)]);
         }
-        FREEZE => {
+        // Lock time at (worldx) holds the clock too: it lets it run when it goes off
+        FREEZE if crate::worldx::clock_may_run(false, crate::worldx::time_locked()) => {
             native(PAUSE_CLOCK, &[0, 0]);
         }
         REGEN => {
@@ -665,6 +1048,8 @@ fn restore(i: usize, c: &Ctx) {
             native(SET_GAMEPLAY_CAM_BASE_VIEW_MODE, &[u64::from(VIEW_MODE.load(Ordering::Relaxed))]);
         }
         SPEEDO => SPEED.store(f32::NAN.to_bits(), Ordering::Relaxed),
+        POS_FPS => *INFO.lock().unwrap() = None,
+        FAST_OPENING => crate::mission::set_opening(false),
         SEE_THROUGH => ent(RESET_ENTITY_ALPHA, c.ped, &[]),
         FREECAM => cam_off(),
         JETPACK => jet_off(c.ped),
@@ -677,6 +1062,8 @@ fn restore(i: usize, c: &Ctx) {
 }
 
 pub fn tick() {
+    crate::flycar::frame();
+    hold_weather();
     let (on, done) = (ON.load(Ordering::Relaxed), DONE.load(Ordering::Relaxed));
     if on == 0 && done == 0 && ONCE.load(Ordering::Relaxed) == 0 {
         return;
@@ -685,7 +1072,7 @@ pub fn tick() {
     let ped = [p[0], p[1]];
     let player = native(GET_PLAYER_INDEX, &[]).map_or(0, |r| r[0]);
     let veh = native(GET_VEHICLE_PED_IS_USING, &[ped[0], ped[1], 0]).map(|r| [r[0], r[1]]).filter(|v| v[0] != 0);
-    let proofs = [(PROOFS, EXPLOSION_PROOF), (BULLET, BULLET_PROOF), (FIRE, FIRE_PROOF)].iter().filter(|(i, _)| on >> i & 1 == 1).fold(0, |a, (_, b)| a | b);
+    let proofs = proof_bits_of(on);
     let c = Ctx { ped, player, veh, proofs };
     let once = ONCE.swap(0, Ordering::Relaxed);
     if let Some(v) = c.veh {
@@ -809,24 +1196,8 @@ const SET_ENTITY_COLLISION: u64 = 0xF6BA_C473_0990_7DF6;
 const SET_ENTITY_COORDS_NO_OFFSET: u64 = 0x53E2_5C7A_DC65_CCAE;
 const SET_ENTITY_HEADING: u64 = 0xBA3B_9AE4_30D4_63F9;
 const GET_GROUND_Z_AND_NORMAL: u64 = 0x9CE6_1954_D5D6_3565;
-pub const FLY: [(&str, f32); 4] = [("Slow", 4.0), ("Normal", 12.0), ("Fast", 35.0), ("Very fast", 90.0)];
-pub static FLY_SPEED: AtomicU32 = AtomicU32::new(1);
+pub static FLY_MPS: crate::values::F32 = crate::values::F32::new(12.0);
 static FLYING: std::sync::Mutex<Option<[u64; 2]>> = std::sync::Mutex::new(None);
-
-pub fn fly_label() -> String {
-    format!("{}: {}", tr("Noclip / fly speed"), tr(FLY[FLY_SPEED.load(Ordering::Relaxed) as usize % FLY.len()].0))
-}
-
-pub fn prev_fly() -> String {
-    let n = FLY.len() as u32;
-    FLY_SPEED.store((FLY_SPEED.load(Ordering::Relaxed) + n - 1) % n, Ordering::Relaxed);
-    fly_label()
-}
-
-pub fn cycle_fly() -> String {
-    FLY_SPEED.store((FLY_SPEED.load(Ordering::Relaxed) + 1) % FLY.len() as u32, Ordering::Relaxed);
-    fly_label()
-}
 
 fn hold(e: [u64; 2], on: bool) {
     ent(FREEZE_ENTITY_POSITION, e, &[u64::from(on)]);
@@ -847,8 +1218,8 @@ fn fly(c: &Ctx) {
     }
     hold(e, true);
     let Some(r) = native(GET_GAMEPLAY_CAM_ROT, &[2]) else { return };
-    let [pitch, _, yaw] = vec_of(&r).map(f32::to_radians);
-    ent(SET_ENTITY_HEADING, e, &[f(yaw.to_degrees())]);
+    let [pitch, _, yaw] = vec_of(&r);
+    ent(SET_ENTITY_HEADING, e, &[f(yaw)]);
     if crate::menu::is_open() {
         return;
     }
@@ -857,8 +1228,8 @@ fn fly(c: &Ctx) {
     if fwd == 0.0 && right == 0.0 && up == 0.0 {
         return;
     }
-    let step = FLY[FLY_SPEED.load(Ordering::Relaxed) as usize % FLY.len()].1 * dt * if crate::pressed(0x10) { 3.0 } else { 1.0 };
-    let (f3, r3) = ([yaw.sin() * pitch.cos(), yaw.cos() * pitch.cos(), pitch.sin()], [yaw.cos(), -yaw.sin(), 0.0]);
+    let step = FLY_MPS.get() * dt * if crate::pressed(0x10) { 3.0 } else { 1.0 };
+    let (f3, r3) = ([-yaw.sin() * pitch.cos(), yaw.cos() * pitch.cos(), pitch.sin()], [yaw.cos(), yaw.sin(), 0.0]);
     let Some(p) = native(GET_ENTITY_COORDS, &[e[0], e[1], 0]) else { return };
     let p = vec_of(&p);
     let to: [f32; 3] = std::array::from_fn(|i| p[i] + step * (f3[i] * fwd + r3[i] * right + if i == 2 { up } else { 0.0 }));
@@ -997,14 +1368,14 @@ fn jetpack(c: &Ctx, sticky: bool) {
         ent(SET_PED_CAN_RAGDOLL, c.ped, &[0]);
     }
     let Some(r) = native(GET_GAMEPLAY_CAM_ROT, &[2]) else { return };
-    let [pitch, _, yaw] = vec_of(&r).map(f32::to_radians);
+    let [pitch, _, yaw] = vec_of(&r);
     let k = |vk: u16| if crate::pressed(vk) && !crate::menu::is_open() { 1.0 } else { 0.0 };
     let (fwd, right, up) = (k(0x57) - k(0x53), k(0x44) - k(0x41), k(0x20) - k(0x11));
-    let speed = FLY[FLY_SPEED.load(Ordering::Relaxed) as usize % FLY.len()].1 * if crate::pressed(0x10) { 3.0 } else { 1.0 };
-    let (f3, r3) = ([yaw.sin() * pitch.cos(), yaw.cos() * pitch.cos(), pitch.sin()], [yaw.cos(), -yaw.sin(), 0.0]);
+    let speed = FLY_MPS.get() * if crate::pressed(0x10) { 3.0 } else { 1.0 };
+    let (f3, r3) = ([-yaw.sin() * pitch.cos(), yaw.cos() * pitch.cos(), pitch.sin()], [yaw.cos(), yaw.sin(), 0.0]);
     let v: [f32; 3] = std::array::from_fn(|i| speed * (f3[i] * fwd + r3[i] * right + if i == 2 { up } else { 0.0 }));
     if fwd != 0.0 {
-        ent(SET_ENTITY_HEADING, c.ped, &[f(yaw.to_degrees())]);
+        ent(SET_ENTITY_HEADING, c.ped, &[f(yaw)]);
     }
     ent(SET_ENTITY_VELOCITY, c.ped, &crate::scriptthread::v3(v));
 }
@@ -1021,11 +1392,15 @@ const SET_CAM_ACTIVE: u64 = 0x9EC7_FF37_78D6_A435;
 const RENDER_SCRIPT_CAMS: u64 = 0x1B6B_D1B0_CCD7_EE98;
 const SET_CAM_COORD: u64 = 0x611B_6219_0611_82BE;
 const SET_CAM_ROT: u64 = 0xF528_78E6_9C20_597E;
-const DESTROY_CAM: u64 = 0x2802_AEBA_B198_1F49;
 const SET_FOCUS_POS_AND_VEL: u64 = 0x99BA_BF1D_DA09_1077;
-const CLEAR_FOCUS: u64 = 0x1B6C_1041_7933_5083;
 const GET_GAMEPLAY_CAM_COORD: u64 = 0xF467_A691_A6AC_DFDF;
+const ADD_CONTROL_REQUEST: u64 = 0xFCF5_21AB_E199_E7EF;
+const NO_PLAYER_CONTROL: u64 = 0x250A_2665;
+static CAM_CONTROL: AtomicU64 = AtomicU64::new(0);
 static CAM: AtomicU64 = AtomicU64::new(0);
+static CAM_FOV: AtomicU32 = AtomicU32::new(0);
+const GET_GAMEPLAY_CAM_FOV: u64 = 0x3113_91AF_0956_91A5;
+const SET_CAM_FOV: u64 = 0x7726_2BD6_D899_91A6;
 static CAM_AT: std::sync::Mutex<([f32; 3], Option<[u64; 2]>)> = std::sync::Mutex::new(([0.0; 3], None));
 
 fn free_cam(c: &Ctx, first: bool) {
@@ -1035,14 +1410,21 @@ fn free_cam(c: &Ctx, first: bool) {
     let mut cam = CAM.load(Ordering::Relaxed);
     if first || cam == 0 {
         let Some(at) = native(GET_GAMEPLAY_CAM_COORD, &[]).map(|r| vec_of(&r)) else { return };
+        let fov = native(GET_GAMEPLAY_CAM_FOV, &[]).map_or(0.0, |r| f32::from_bits(r[0] as u32)) / fov_factor();
+        CAM_FOV.store(fov.to_bits(), Ordering::Relaxed);
+        crate::unstick::drop_cams();
         cam = native(CREATE_CAMERA, &[DEFAULT_SCRIPTED_CAMERA, 0]).map_or(0, |r| r[0] & 0xffff_ffff);
         if cam == 0 || cam == 0xffff_ffff {
             ON.fetch_and(!(1 << FREECAM), Ordering::Relaxed);
             return crate::log!("toggles: free camera not created, turned off");
         }
         CAM.store(cam, Ordering::Relaxed);
+        crate::unstick::remember_cam(cam);
         let e = c.veh.unwrap_or(c.ped);
         ent(FREEZE_ENTITY_POSITION, e, &[1]);
+        if let Some(h) = native(ADD_CONTROL_REQUEST, &[NO_PLAYER_CONTROL, 2, 0]).map(|r| r[0] & 0xffff_ffff).filter(|&h| h != 0) {
+            CAM_CONTROL.store(h, Ordering::Relaxed);
+        }
         *CAM_AT.lock().unwrap() = (at, Some(e));
         let v = crate::scriptthread::v3(at);
         native(SET_CAM_COORD, &[cam, v[0], v[1], 0]);
@@ -1059,11 +1441,11 @@ fn free_cam(c: &Ctx, first: bool) {
     native(SET_CAM_ROT, &[cam, rv[0], rv[1], 2, 0]);
     let mut at = CAM_AT.lock().unwrap();
     if !crate::menu::is_open() {
-        let [pitch, _, yaw] = rot.map(f32::to_radians);
+        let [pitch, _, yaw] = rot;
         let k = |vk: u16| if crate::pressed(vk) { 1.0 } else { 0.0 };
         let (fwd, right, up) = (k(0x57) - k(0x53), k(0x44) - k(0x41), k(0x20) - k(0x11));
-        let step = FLY[FLY_SPEED.load(Ordering::Relaxed) as usize % FLY.len()].1 * CAM_SPEED * dt * if crate::pressed(0x10) { 3.0 } else { 1.0 };
-        let (f3, r3) = ([yaw.sin() * pitch.cos(), yaw.cos() * pitch.cos(), pitch.sin()], [yaw.cos(), -yaw.sin(), 0.0]);
+        let step = FLY_MPS.get() * CAM_SPEED * dt * if crate::pressed(0x10) { 3.0 } else { 1.0 };
+        let (f3, r3) = ([-yaw.sin() * pitch.cos(), yaw.cos() * pitch.cos(), pitch.sin()], [yaw.cos(), yaw.sin(), 0.0]);
         for i in 0..3 {
             at.0[i] += step * (f3[i] * fwd + r3[i] * right + if i == 2 { up } else { 0.0 });
         }
@@ -1071,45 +1453,101 @@ fn free_cam(c: &Ctx, first: bool) {
     let v = crate::scriptthread::v3(at.0);
     native(SET_CAM_COORD, &[cam, v[0], v[1], 0]);
     native(SET_FOCUS_POS_AND_VEL, &[v[0], v[1], 0, 0]);
+    let fov = f32::from_bits(CAM_FOV.load(Ordering::Relaxed));
+    if fov > 0.0 {
+        native(SET_CAM_FOV, &[cam, u64::from((fov * fov_factor()).clamp(1.0, 130.0).to_bits())]);
+    }
+}
+
+fn fov_factor() -> f32 {
+    crate::fov::STEPS[crate::fov::PICK.load(Ordering::Relaxed) % crate::fov::STEPS.len()] as f32 / 100.0
 }
 
 const CAM_SPEED: f32 = 0.33;
 
 fn cam_off() {
-    let cam = CAM.swap(0, Ordering::Relaxed);
-    if cam != 0 {
-        native(RENDER_SCRIPT_CAMS, &[0, 0, 3000, 1, 0, 0]);
-        native(SET_CAM_ACTIVE, &[cam, 0]);
-        native(DESTROY_CAM, &[cam, 0]);
-        native(CLEAR_FOCUS, &[]);
-    }
+    CAM.store(0, Ordering::Relaxed);
     if let Some(e) = CAM_AT.lock().unwrap().1.take() {
         ent(FREEZE_ENTITY_POSITION, e, &[0]);
     }
+    CAM_CONTROL.store(0, Ordering::Relaxed);
+    crate::unstick::here();
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn vignette_stub_layout() {
-        use super::{PRESETS, SLOT, VIGNETTES};
+    fn pending_vignette_pages_skip_the_active_one() {
+        use super::pages_to_retire;
+        assert_eq!(pages_to_retire(vec![], None), Vec::<u64>::new());
+        assert_eq!(pages_to_retire(vec![0x1000, 0x2000], None), vec![0x1000, 0x2000]);
+        assert_eq!(pages_to_retire(vec![0x1000, 0x2000], Some(0x2000)), vec![0x1000], "hooked again on that page");
+        assert_eq!(pages_to_retire(vec![0x1000, 0, 0x1000], Some(0x3000)), vec![0x1000], "zero and repeats dropped");
+    }
+
+    #[test]
+    fn picture_stub_counts_threads_in_and_out() {
+        let l = super::picture_list(2, [100; 8]);
+        let c = super::picture_stub(0x1_4000_0000, 0x1_3000_0000, &l);
+        // both lock inc / lock dec address BUSY, relative to the next instruction
+        let locks: Vec<usize> = (0..super::BUSY - 8).filter(|&i| c[i..i + 3] == [0xf0, 0x48, 0xff]).collect();
+        assert_eq!(locks.len(), 2);
+        assert_eq!((c[locks[0] + 3], c[locks[1] + 3]), (0x05, 0x0d));
+        for i in locks {
+            let disp = i32::from_le_bytes(c[i + 4..i + 8].try_into().unwrap()) as i64;
+            assert_eq!(i as i64 + 8 + disp, super::BUSY as i64);
+        }
+        // returns 1 in al after the count goes down, as the game's own code does
+        let ret = c.iter().position(|&b| b == 0xc3).unwrap();
+        assert_eq!(c[ret - 14..ret - 9], [0xb0, 0x01, 0xf0, 0x48, 0xff]);
+        assert_eq!(c[ret - 4..=ret], [0x48, 0x83, 0xc4, 0x28, 0xc3]);
+        assert!(ret < super::BUSY);
+        assert_eq!(c[super::BUSY..super::BUSY + 8], [0; 8]);
+    }
+
+    #[test]
+    fn picture_stub_layout() {
+        use super::{BUSY, ENTRIES, GRAPHICS, LIST, SKIP_VAR, VIGNETTES};
+        assert_eq!(ENTRIES, 4 + GRAPHICS.iter().map(|g| g.1.len()).sum::<usize>());
         let (b, t) = (0x7ff0_0000_0000, 0x7fef_0000_0000);
-        let c = super::vignette_stub(b, t, 5);
+        let l = super::picture_list(5, [0, 50, 100, 100, 200, 100, 100, 100]);
+        let c = super::picture_stub(b, t, &l);
         let q = |at: usize| u64::from_le_bytes(c[at..at + 8].try_into().unwrap());
-        assert_eq!(c[..6], [0x48, 0x83, 0xec, 0x28, 0x48, 0xb8]);
-        assert_eq!(q(6), b + 0x052a_9590);
-        assert_eq!(c[14..18], [0xff, 0xd0, 0x48, 0xb8]);
-        assert_eq!(q(18), t + SLOT as u64);
-        assert_eq!(c[26..34], [0x48, 0x8b, 0x00, 0x0f, 0x10, 0x00, 0x48, 0xb8]);
-        assert_eq!(q(34), b + 0x0ab4_98c8);
-        assert_eq!(c[42..52], [0x0f, 0x11, 0x00, 0xb0, 0x01, 0x48, 0x83, 0xc4, 0x28, 0xc3]);
-        assert!(c[52..SLOT].iter().all(|&x| x == 0xcc));
-        assert_eq!(q(SLOT), t + PRESETS as u64 + 16 * 5);
-        assert_eq!(c.len(), PRESETS + 16 * VIGNETTES.len());
-        let f = |at: usize| f32::from_le_bytes(c[at..at + 4].try_into().unwrap());
-        let pink = PRESETS + 16 * 5;
-        assert_eq!((VIGNETTES[5].0, f(pink), f(pink + 12)), ("Pink", 1.0, 0.6));
-        assert_eq!((VIGNETTES[1].0, f(PRESETS + 16 + 12)), ("Off", 0.0));
-        assert!(c.len() <= 0x1000);
+        assert_eq!(c[..8], [0xf0, 0x48, 0xff, 0x05, 0x70, 0, 0, 0], "lock inc qword [rip + 0x70] = BUSY");
+        assert_eq!(c[8..14], [0x48, 0x83, 0xec, 0x28, 0x48, 0xb8]);
+        assert_eq!(q(14), b + 0x052a_9590);
+        assert_eq!(q(0x1a), b + 0x0ab4_8d40);
+        assert_eq!(q(0x24), t + LIST as u64);
+        assert_eq!(u32::from_le_bytes(c[0x2e..0x32].try_into().unwrap()) as usize, ENTRIES);
+        assert_eq!(c[0x5b..0x5f], [0x75, 0xd5, 0xb0, 0x01]);
+        assert_eq!(c[0x5f..0x67], [0xf0, 0x48, 0xff, 0x0d, 0x11, 0, 0, 0], "lock dec qword [rip + 0x11] = BUSY");
+        assert_eq!(c[0x67..0x6c], [0x48, 0x83, 0xc4, 0x28, 0xc3]);
+        assert!(c[0x6c..BUSY].iter().all(|&x| x == 0xcc));
+        assert!(c[BUSY..LIST].iter().all(|&x| x == 0));
+        assert_eq!(c.len(), LIST + 16 * ENTRIES);
+        let e = |i: usize| {
+            let w = |f: usize| u32::from_le_bytes(c[LIST + 16 * i + 4 * f..][..4].try_into().unwrap());
+            (w(0), f32::from_bits(w(1)), f32::from_bits(w(2)))
+        };
+        assert_eq!((VIGNETTES[5].0, e(0), e(3)), ("Pink", (0x2e2, 1.0, 0.0), (0x2e5, 0.6, 0.0)));
+        assert_eq!((e(4), e(5), e(8)), ((0x298, 1.0, 0.0), (0x29b, 64.0, 0.0), (0x2a1, 10000.0, 0.0)));
+        assert_eq!((GRAPHICS[1].0, e(10)), ("Motion blur", (0x293, 0.0, 0.5)));
+        assert_eq!(e(12).0, 0x2bb | SKIP_VAR);
+        assert_eq!((GRAPHICS[4].0, e(23), e(24)), ("Chromatic aberration", (0x336, 0.1, 0.0), (0x337, 0.1, 0.0)));
+        assert_eq!((GRAPHICS[7].0, e(27)), ("Tint blue", (0x2a9 | SKIP_VAR, 0.0, 1.0)));
+        assert!(super::picture_list(0, [100; 8]).iter().all(|x| x[0] & SKIP_VAR != 0));
+        use super::graphics_next as n;
+        assert_eq!((n(100, true), n(195, true), n(200, true), n(475, true), n(500, true), n(1000, true)), (105, 200, 225, 500, 550, 0));
+        assert_eq!((n(105, false), n(200, false), n(225, false), n(500, false), n(550, false), n(0, false)), (100, 195, 200, 475, 500, 1000));
+        let mut p = 0;
+        let mut seen = 1;
+        while n(p, true) != 0 {
+            assert_eq!(n(n(p, true), false), p);
+            p = n(p, true);
+            seen += 1;
+        }
+        assert_eq!(seen, 41 + 12 + 10);
     }
 }
+
+pub const RESET_ENTITY_ALPHA_ID: u64 = 0xB886_2654_8BB4_610B;

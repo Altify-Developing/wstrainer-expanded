@@ -1,5 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::mem::{ptr_ok, read, read_bytes};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -118,21 +119,21 @@ pub fn refresh(g: &Game) {
         }
     }
     let bank: i64 = bank_stacks(&all).iter().map(|x| x.1).sum();
-    *BALANCES.lock().unwrap() = format!("cash ${} / ${}, bank ${bank}", cash[0], cash[1]);
+    *BALANCES.lock().unwrap() = tr("cash ${a} / ${b}, bank ${bank}").replacen("{a}", &cash[0].to_string(), 1).replacen("{b}", &cash[1].to_string(), 1).replacen("{bank}", &bank.to_string(), 1);
 }
 
 pub fn empty_bank(g: &Game) -> String {
     let Ok(ped) = crate::game::player_ped(g) else { return "no player".into() };
     let stacks = bank_stacks(&crate::garage::items(g, ped));
     if stacks.is_empty() {
-        return "the bank is already empty".into();
+        return tr("the bank is already empty").into();
     }
     let total: i64 = stacks.iter().map(|x| x.1).sum();
     let failed = stacks.iter().filter(|s| crate::garage::remove_item(g, ped, s.0).is_err()).count();
     std::thread::sleep(std::time::Duration::from_millis(500));
     refresh(g);
     crate::log!("wallet: bank emptied (${total}, {failed} stacks refused)");
-    if failed == 0 { format!("bank emptied (${total} gone)") } else { format!("{failed} of {} bank stacks refused", stacks.len()) }
+    if failed == 0 { format!("{} (${total} {})", tr("bank emptied"), tr("gone")) } else { tr("{failed} of {n} bank stacks refused").replacen("{failed}", &failed.to_string(), 1).replacen("{n}", &stacks.len().to_string(), 1) }
 }
 
 #[cfg(test)]
@@ -155,7 +156,7 @@ mod tests {
     #[test]
     fn walks_items() {
         use crate::garage::Item;
-        let it = |ptr, hash, parent, slot| Item { ptr, hash, parent, slot };
+        let it = |ptr, hash, parent, slot| Item { ptr, hash, parent, slot, key: [0; 16] };
         let all = [it(1, 0x48C5_8E62, 0, 0), it(2, 0x4F31_C2D3, 1, CHARACTER_SLOTS[1]), it(3, 0x7B78_A969, 2, 0), it(4, 0xED7F_9A66, 3, 0), it(5, CASH, 4, SLOT), it(6, BANKS, 1, 0), it(7, ACCOUNT, 6, 0), it(8, CASH, 7, BANK_SLOT), it(9, CASH, 6, BANK_SLOT)];
         assert_eq!(character_of(&all, 4), Some(1));
         assert_eq!(character_of(&all, 7), None);

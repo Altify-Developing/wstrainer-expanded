@@ -6,7 +6,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 
 pub static KEY_FP: AtomicU16 = AtomicU16::new(0x74);
-pub static PAD_FP: AtomicU32 = AtomicU32::new(PAD_RB | PAD_DPAD_DOWN);
+pub static PAD_FP: AtomicU32 = AtomicU32::new(0);
+pub static PAD_ACT: AtomicU32 = AtomicU32::new(0);
 
 pub const PAD_CHOICES: [(u32, &str, &str); 6] = [
     (0, "Off", ""),
@@ -17,16 +18,42 @@ pub const PAD_CHOICES: [(u32, &str, &str); 6] = [
     (PAD_LB | PAD_RB, "LB", "RB"),
 ];
 
-pub fn pad_choice() -> usize {
-    let m = PAD_FP.load(Ordering::Relaxed);
+fn choice(m: &AtomicU32) -> usize {
+    let m = m.load(Ordering::Relaxed);
     PAD_CHOICES.iter().position(|c| c.0 == m).unwrap_or(0)
 }
 
-pub fn step_pad(fwd: bool) -> String {
+pub fn pad_choice() -> usize {
+    choice(&PAD_FP)
+}
+
+pub fn act_choice() -> usize {
+    choice(&PAD_ACT)
+}
+
+fn step(m: &AtomicU32, other: &AtomicU32, fwd: bool) -> String {
     let n = PAD_CHOICES.len();
-    let k = (pad_choice() + if fwd { 1 } else { n - 1 }) % n;
-    PAD_FP.store(PAD_CHOICES[k].0, Ordering::Relaxed);
+    let mut k = choice(m);
+    loop {
+        k = (k + if fwd { 1 } else { n - 1 }) % n;
+        if k == 0 || PAD_CHOICES[k].0 != other.load(Ordering::Relaxed) {
+            break;
+        }
+    }
+    m.store(PAD_CHOICES[k].0, Ordering::Relaxed);
     pad_label(k)
+}
+
+pub fn step_pad(fwd: bool) -> String {
+    step(&PAD_FP, &PAD_ACT, fwd)
+}
+
+pub fn step_act(fwd: bool) -> String {
+    step(&PAD_ACT, &PAD_FP, fwd)
+}
+
+pub fn act_down() -> bool {
+    !crate::padmenu::active() && pad_held(PAD_ACT.load(Ordering::Relaxed))
 }
 
 pub fn pad_label(k: usize) -> String {
@@ -117,10 +144,21 @@ pub fn pad_buttons() -> u32 {
     all
 }
 
-pub fn down() -> bool {
+pub fn pad_axes() -> (f32, f32, f32, f32) {
+    let Some(get) = xinput() else { return (0.0, 0.0, 0.0, 0.0) };
+    let mut st = State::default();
+    if (0..4).all(|slot| unsafe { get(slot, &mut st) } != 0) {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let axis = |v: i16| if v.unsigned_abs() < 7849 { 0.0 } else { f32::from(v) / 32767.0 };
+    let g = &st.gamepad;
+    (axis(g.thumb_lx), axis(g.thumb_ly), f32::from(g.left_trigger) / 255.0, f32::from(g.right_trigger) / 255.0)
+}
+
+pub fn down() -> Option<&'static str> {
     let key = KEY_FP.load(Ordering::Relaxed);
     if key != 0 && !crate::menu::is_open() && crate::pressed(key) {
-        return true;
+        return Some("key");
     }
-    !crate::padmenu::active() && pad_held(PAD_FP.load(Ordering::Relaxed))
+    (!crate::padmenu::active() && pad_held(PAD_FP.load(Ordering::Relaxed))).then_some("controller")
 }

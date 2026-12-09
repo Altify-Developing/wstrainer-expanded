@@ -51,20 +51,21 @@ pub fn activate(g: &Game, k: usize, over: bool) -> String {
     let saved = SLOTS.lock().unwrap().get(k).copied().flatten();
     match saved {
         Some(s) if !over => {
+            crate::menu::left(g, e);
             if !crate::spawn::teleport(g, e, s.p) {
-                return "teleport failed".into();
+                return tr("teleport failed").into();
             }
             crate::scriptthread::entity_cmd(g.base, e, SET_ENTITY_HEADING, &[u64::from(s.heading.to_bits())]);
             if car {
                 crate::scriptthread::entity_cmd(g.base, e, crate::scriptthread::SET_VEHICLE_ON_GROUND_PROPERLY, &[0, 0, 0]);
             }
-            format!("at slot {}{}", k + 1, if car { ", with your car" } else { "" })
+            format!("{} {}{}", tr("at slot"), k + 1, if car { tr(", with your car") } else { "" })
         }
         _ => {
-            let Some(p) = crate::game::world_position(e) else { return "no position".into() };
+            let Some(p) = crate::game::world_position(e) else { return tr("no position").into() };
             let heading = crate::scriptthread::entity_cmd(g.base, e, GET_ENTITY_HEADING, &[]).map_or(0.0, |r| f32::from_bits(r[0] as u32));
             SLOTS.lock().unwrap()[k] = Some(Slot { p, heading, car });
-            format!("saved slot {}: {:.0}, {:.0}, {:.0}", k + 1, p[0], p[1], p[2])
+            format!("{} {}: {:.0}, {:.0}, {:.0}", tr("saved slot"), k + 1, p[0], p[1], p[2])
         }
     }
 }

@@ -9,8 +9,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 const EXPECT: u64 = u64::from_le_bytes([0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48]);
-const CHEST_BONE: u32 = 0xB9F6_05FE;
-const BUTT: [u32; 2] = [0x3082_960E, 0xB2A7_CDA2];
+/// Left breast and its mirror (bones 495 / 502 on Lucia's skeleton).
+const CHEST_BONES: [u32; 2] = [0xB9F6_05FE, 0x9588_B38E];
+/// Left butt bones (77 MH_L_Butt, 76) and their mirrors (83, 82).
+const BUTT: [u32; 4] = [0x3082_960E, 0xB2A7_CDA2, 0xA6CB_B422, 0x3BCC_5A51];
 const MAX_RECS: usize = 8;
 
 pub const NAMES: [&str; 6] = ["Off", "Half", "Game", "1.5x", "2x", "3x"];
@@ -21,8 +23,14 @@ pub const PART: [&str; 2] = ["Chest physics", "Butt physics"];
 static SCALED: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
 static AT: AtomicU64 = AtomicU64::new(0);
+/// The site last hooked (kept after unhook): remove retires its stub page.
+static SITE: AtomicU64 = AtomicU64::new(0);
 static GATEWAY: AtomicU64 = AtomicU64::new(0);
 static FACTOR: [AtomicU32; 2] = [AtomicU32::new(0x3f80_0000), AtomicU32::new(0x3f80_0000)];
+static SIDE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+pub fn tune(k: usize) -> f32 {
+    f32::from_bits(if k < 2 { FACTOR[k].load(Ordering::Relaxed) } else { SIDE.load(Ordering::Relaxed) })
+}
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 static KIND: Mutex<Option<HashMap<u64, u8>>> = Mutex::new(None);
 
@@ -34,17 +42,34 @@ struct Saved {
 }
 
 fn scaled(w: f32, f: f32) -> Option<f32> {
-    (w.is_finite() && (0.0..=1.0).contains(&w)).then(|| (w * f).clamp(0.0, 3.0))
+    (w.is_finite() && (0.0..=1.0).contains(&w)).then(|| (w * f).clamp(0.0, 50.0))
 }
 
-fn lateral(g: f32, f: f32) -> Option<f32> {
-    (g.is_finite() && (0.0..=16.0).contains(&g)).then_some(g * f.sqrt())
+fn lateral(g: f32, s: f32) -> Option<f32> {
+    (g.is_finite() && (0.0..=16.0).contains(&g)).then_some(g * s)
 }
 
-fn classify(list: impl IntoIterator<Item = u32>, sec: u32, butt: [Option<u32>; 2]) -> u8 {
+fn preset(p: usize, k: usize) -> (f32, f32) {
+    let f = FACTORS[k];
+    match p {
+        0 => (f, 1.0),
+        _ if f > 1.0 => (1.0 + (f - 1.0) * 0.5, f.sqrt()),
+        _ => (f, 1.0),
+    }
+}
+
+fn preset_now(p: usize) -> Option<usize> {
+    let close = |a: f32, b: f32| (a - b).abs() < 0.005;
+    (0..LEVELS[p]).find(|&k| {
+        let (a, s) = preset(p, k);
+        close(a, tune(p)) && (p == 0 || close(s, tune(2)))
+    })
+}
+
+fn classify(list: impl IntoIterator<Item = u32>, sec: [Option<u32>; 2], butt: [Option<u32>; 4]) -> u8 {
     let mut k = 0;
     for b in list {
-        if b == sec {
+        if sec.contains(&Some(b)) {
             return 2;
         }
         if butt.contains(&Some(b)) {
@@ -55,30 +80,48 @@ fn classify(list: impl IntoIterator<Item = u32>, sec: u32, butt: [Option<u32>; 2
 }
 
 pub fn label(p: usize) -> String {
-    format!("{}: {}", tr(PART[p]), tr(NAMES[LEVEL[p].load(Ordering::Relaxed) % NAMES.len()]))
+    format!("{}: {}", tr(PART[p]), preset_now(p).map_or(tr("Custom"), |k| tr(NAMES[k])))
 }
 
 pub fn cycle(g: &Game, p: usize) -> String {
-    set(g, p, (LEVEL[p].load(Ordering::Relaxed) + 1) % LEVELS[p]);
+    set(g, p, preset_now(p).map_or(GAME, |k| (k + 1) % LEVELS[p]));
     label(p)
 }
 
 pub const LEVELS: [usize; 2] = [6, 5];
 
 pub fn prev(g: &Game, p: usize) -> String {
-    set(g, p, (LEVEL[p].load(Ordering::Relaxed) + LEVELS[p] - 1) % LEVELS[p]);
+    set(g, p, preset_now(p).map_or(GAME, |k| (k + LEVELS[p] - 1) % LEVELS[p]));
     label(p)
 }
 
 pub fn set(g: &Game, p: usize, k: usize) {
     let k = k.min(LEVELS[p] - 1);
-    LEVEL[p].store(k, Ordering::Relaxed);
-    FACTOR[p].store(FACTORS[k].to_bits(), Ordering::SeqCst);
+    let (a, side) = preset(p, k);
+    FACTOR[p].store(a.to_bits(), Ordering::SeqCst);
+    if p == 1 {
+        SIDE.store(side.to_bits(), Ordering::SeqCst);
+    }
+    apply(g);
+}
+
+pub fn set_tune(g: &Game, k: usize, v: f32) {
+    let v = if v.is_finite() { v.max(0.0) } else { 1.0 };
+    if k < 2 { FACTOR[k].store(v.to_bits(), Ordering::SeqCst) } else { SIDE.store(v.to_bits(), Ordering::SeqCst) }
+    apply(g);
+}
+
+fn apply(g: &Game) {
+    for p in 0..2 {
+        if let Some(k) = preset_now(p) {
+            LEVEL[p].store(k, Ordering::Relaxed);
+        }
+    }
     if AT.load(Ordering::SeqCst) != 0 {
         let [c, b] = SCALED.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
         log!("body physics: scaled {c} chest and {b} butt node calls since the last change");
     }
-    if LEVEL.iter().all(|l| l.load(Ordering::Relaxed) == GAME) {
+    if (0..3).all(|k| tune(k) == 1.0) {
         unhook();
     } else if AT.load(Ordering::SeqCst) == 0 {
         install(g);
@@ -94,6 +137,7 @@ fn install(g: &Game) {
     }, 2);
     if ok {
         AT.store(site, Ordering::SeqCst);
+        SITE.store(site, Ordering::SeqCst);
         log!("body physics: hooked ({} / {})", label(0), label(1));
     } else {
         log!("body physics: not hooked");
@@ -118,12 +162,19 @@ fn unhook() {
     }
 }
 
+/// stress.rs: whether the code hook is in.
+pub fn hooked() -> bool {
+    AT.load(Ordering::SeqCst) != 0
+}
+
 pub fn remove() {
     unhook();
     std::thread::sleep(std::time::Duration::from_millis(200));
     while IN_FLIGHT.load(Ordering::SeqCst) != 0 {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    // also covers a page from an earlier runtime unhook: the detour count is drained too
+    crate::vmhook::retire(SITE.load(Ordering::SeqCst));
 }
 
 extern "system" fn detour(node: u64, a2: u64, a3: u64, a4: u64, ctx: u64) -> u64 {
@@ -142,7 +193,11 @@ extern "system" fn detour(node: u64, a2: u64, a3: u64, a4: u64, ctx: u64) -> u64
 
 fn before(node: u64, ctx: u64) -> Option<Saved> {
     let f = FACTOR.each_ref().map(|a| f32::from_bits(a.load(Ordering::Relaxed)));
-    if f == [1.0, 1.0] || crate::toggles::dev_off(crate::toggles::DEV_JIGGLE) || !ptr_ok(node) {
+    // Bigger body parts move proportionally more: the physics gain times sqrt(size).
+    let size = read::<u64>(ctx + 0xd0).filter(|_| ptr_ok(ctx)).map_or([1.0; 2], crate::bodyscale::physics_gain);
+    let f = [f[0] * size[0], f[1] * size[1]];
+    let side = f32::from_bits(SIDE.load(Ordering::Relaxed));
+    if (f == [1.0, 1.0] && side == 1.0) || crate::toggles::dev_off(crate::toggles::DEV_JIGGLE) || !ptr_ok(node) {
         return None;
     }
     let n = read_bytes(node, 0x140)?;
@@ -170,18 +225,18 @@ fn before(node: u64, ctx: u64) -> Option<Saved> {
         1 => f[1],
         _ => return None,
     };
-    if f == 1.0 {
+    let side = if kind == 1 { side } else { 1.0 };
+    if f == 1.0 && side == 1.0 {
         return None;
     }
-    let fw = if kind == 1 && f > 1.0 { 1.0 + (f - 1.0) * 0.5 } else { f };
     let old = u32::from_le_bytes(n[0xcc..0xd0].try_into().unwrap());
-    let new = scaled(f32::from_bits(old), fw)?.to_bits();
+    let new = scaled(f32::from_bits(old), f)?.to_bits();
     let at = node + 0xcc;
     unsafe { &*(at as *const AtomicU32) }.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).ok()?;
     SCALED[usize::from(kind == 1)].fetch_add(1, Ordering::Relaxed);
     let mut s = Saved { w: Some((at, old, new)), ..Saved::default() };
-    if kind == 1 && f > 1.0 {
-        boost_sideways(&n, f, &mut s);
+    if side != 1.0 {
+        boost_sideways(&n, side, &mut s);
     }
     Some(s)
 }
@@ -211,8 +266,11 @@ fn kind(n: &[u8], ctx: u64) -> Option<u8> {
         return None;
     }
     let s = read::<u64>(ctx + 0xc8)?;
-    let Some(sec) = bone_index(s, CHEST_BONE)? else { return Some(0) };
-    let butt = [bone_index(s, BUTT[0])?, bone_index(s, BUTT[1])?];
+    let sec = [bone_index(s, CHEST_BONES[0])?, bone_index(s, CHEST_BONES[1])?];
+    if sec == [None, None] {
+        return Some(0);
+    }
+    let butt = [bone_index(s, BUTT[0])?, bone_index(s, BUTT[1])?, bone_index(s, BUTT[2])?, bone_index(s, BUTT[3])?];
     let blob = u64::from_le_bytes(n[0x98..0xa0].try_into().unwrap());
     let off = u64::from(u16::from_le_bytes([n[0x108], n[0x109]]));
     let count = usize::from(u16::from_le_bytes([n[0x10a], n[0x10b]]));
@@ -270,7 +328,7 @@ mod tests {
         assert_eq!(scaled(0.6, 0.0), Some(0.0));
         assert_eq!(scaled(0.6, 0.5), Some(0.3));
         assert_eq!(scaled(0.5, 4.0), Some(2.0));
-        assert_eq!(scaled(1.0, 6.0), Some(3.0));
+        assert_eq!(scaled(1.0, 60.0), Some(50.0));
         assert_eq!(scaled(1.5, 2.0), None);
         assert_eq!(scaled(-0.1, 2.0), None);
         assert_eq!(scaled(f32::NAN, 2.0), None);
@@ -278,17 +336,20 @@ mod tests {
 
     #[test]
     fn sideways_gain_and_parts() {
-        assert_eq!(lateral(3.0, 4.0), Some(6.0));
-        assert_eq!(lateral(1.0, 2.25), Some(1.5));
+        assert_eq!(lateral(3.0, 2.0), Some(6.0));
+        assert_eq!(lateral(1.0, 1.5), Some(1.5));
+        assert_eq!((preset(0, GAME), preset(1, GAME)), ((1.0, 1.0), (1.0, 1.0)));
+        assert_eq!(preset(1, 4), (1.5, 2.0f32.sqrt()));
+        assert_eq!(preset(0, 0), (0.0, 1.0));
         assert_eq!(lateral(-1.0, 2.0), None);
         assert_eq!(lateral(100.0, 2.0), None);
         assert_eq!(lateral(f32::NAN, 2.0), None);
-        let butt = [Some(0x4c), Some(0x52)];
-        assert_eq!(classify([0x1ef, 0x1f0], 0x1ef, butt), 2);
-        assert_eq!(classify([0x10, 0x52, 0x53], 0x1ef, butt), 1);
-        assert_eq!(classify([0x139, 0x200], 0x1ef, butt), 0);
-        assert_eq!(classify([0x4c], 0x1ef, [None, None]), 0);
-        assert_eq!(classify([], 0x1ef, butt), 0);
+        let butt = [Some(0x4c), Some(0x52), None, None];
+        assert_eq!(classify([0x1ef, 0x1f0], [Some(0x1ef), None], butt), 2);
+        assert_eq!(classify([0x10, 0x52, 0x53], [Some(0x1ef), None], butt), 1);
+        assert_eq!(classify([0x139, 0x200], [Some(0x1ef), None], butt), 0);
+        assert_eq!(classify([0x4c], [Some(0x1ef), None], [None; 4]), 0);
+        assert_eq!(classify([], [Some(0x1ef), None], butt), 0);
     }
 
     #[test]

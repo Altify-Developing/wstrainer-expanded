@@ -26,6 +26,11 @@ pub fn tr(s: &'static str) -> &'static str {
     cur().and_then(|l| l.strings.binary_search_by_key(&s, |e| e.0).ok().map(|i| l.strings[i].1)).unwrap_or(s)
 }
 
+/// As `tr` for a string known only at run time (plugins): None when untranslated.
+pub fn lookup(s: &str) -> Option<&'static str> {
+    cur().and_then(|l| l.strings.binary_search_by_key(&s, |e| e.0).ok().map(|i| l.strings[i].1))
+}
+
 pub fn english<R>(f: impl FnOnce() -> R) -> R {
     ENGLISH.with(|e| {
         let was = e.replace(true);
