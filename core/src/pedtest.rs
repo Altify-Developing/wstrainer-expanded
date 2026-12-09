@@ -472,11 +472,12 @@ fn step(r: &mut Run) -> bool {
                 Some(p) => {
                     let female = c.row.get("sex") == "female";
                     probe_row(&mut c.row, &p, female);
+                    log!("pedtest: {} skeleton found by {}", c.row.get("model"), crate::bodyscale::probe_by());
                     crate::bodyscale::probe_clear();
                     later(r, Stage::ClothesOff, STEP);
                 }
                 None if waited > PROBE_WAIT => {
-                    c.row.fail("skeleton", "no skeleton update seen for this person (not drawn?)");
+                    c.row.fail("skeleton", crate::bodyscale::probe_miss());
                     crate::bodyscale::probe_clear();
                     later(r, Stage::ClothesOff, STEP);
                 }

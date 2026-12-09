@@ -1389,7 +1389,8 @@ fn before(ctx: u64, args: [u64; 3]) {
     // moves.rs: workout moves and poses on any ped's skeleton
     crate::moves::on_pose(ctx, mat);
     crate::height::on_pose(ctx, mat);
-    if mat == PT_MAT.load(Ordering::Relaxed) {
+    let pt = PT_MAT.load(Ordering::Relaxed);
+    if pt != 0 && probe_match(mat, pt) {
         probe_ped(ctx);
     }
     let Some(who) = TARGET.iter().position(|t| t.load(Ordering::Relaxed) == mat) else { return };
@@ -1566,9 +1567,58 @@ static PT_WRITE: Mutex<Option<(u64, u64, [u32; 3], [u32; 3])>> = Mutex::new(None
 pub fn probe_start(g: &Game, ent: u64) -> bool {
     *PT_OUT.lock().unwrap() = None;
     *PT_WRITE.lock().unwrap() = None;
+    PT_NEAR.store(f32::INFINITY.to_bits(), Ordering::SeqCst);
+    PT_BY.store(0, Ordering::SeqCst);
     PT_MAT.store(if ent != 0 { ent + 0x40 } else { 0 }, Ordering::SeqCst);
     ensure_hook(g);
     hooked()
+}
+
+/// Closest other skeleton (m) seen while probing; 1 = matched by address, 2 = by matrix.
+static PT_NEAR: AtomicU32 = AtomicU32::new(0x7f80_0000);
+static PT_BY: AtomicU32 = AtomicU32::new(0);
+
+/// Same 4x4 entity matrix within `tol` per element (translation included).
+fn same_matrix(a: &[f32; 16], b: &[f32; 16], tol: f32) -> bool {
+    a.iter().chain(b).all(|x| x.is_finite()) && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol)
+}
+
+/// The pose block belongs to the probed ped: its matrix pointer is the ped's (ent + 0x40), or
+/// it points at a copy of that matrix (NPC pose blocks do not always point into the entity;
+/// the player's does). Records the closest miss for the timeout message.
+fn probe_match(mat: u64, pt: u64) -> bool {
+    if mat == pt {
+        PT_BY.store(1, Ordering::Relaxed);
+        return true;
+    }
+    let (Some(a), Some(b)) = (read::<[f32; 16]>(mat), read::<[f32; 16]>(pt)) else { return false };
+    if same_matrix(&a, &b, 1e-3) {
+        PT_BY.store(2, Ordering::Relaxed);
+        return true;
+    }
+    let d = ((a[12] - b[12]).powi(2) + (a[13] - b[13]).powi(2) + (a[14] - b[14]).powi(2)).sqrt();
+    if d.is_finite() && d < f32::from_bits(PT_NEAR.load(Ordering::Relaxed)) {
+        PT_NEAR.store(d.to_bits(), Ordering::Relaxed);
+    }
+    false
+}
+
+/// Why the probe has no result yet, for the pedtest timeout message.
+pub fn probe_miss() -> String {
+    if PT_OUT.lock().unwrap().as_ref().is_some_and(|p| p.write == "pending") {
+        return "skeleton seen, scale write never checked (update did not finish)".into();
+    }
+    let d = f32::from_bits(PT_NEAR.load(Ordering::Relaxed));
+    if d.is_finite() { format!("no skeleton update seen for this person (closest other skeleton {d:.2} m)") } else { "no skeleton update seen for this person (no other skeleton updated)".into() }
+}
+
+/// How the probed ped's skeleton was found: "address", "matrix" or "-".
+pub fn probe_by() -> &'static str {
+    match PT_BY.load(Ordering::Relaxed) {
+        1 => "address",
+        2 => "matrix",
+        _ => "-",
+    }
 }
 
 /// The finished probe, once its scale write has been checked.
@@ -1628,7 +1678,13 @@ fn probe_ped(ctx: u64) {
 }
 
 fn probe_after(ctx: u64) {
-    let Ok(mut w) = PT_WRITE.try_lock() else { return };
+    // skip the lock entirely when nothing is pending (every skeleton update runs this)
+    if PT_MAT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    // lock, not try_lock: a parallel update holding it for a moment must not leave the write
+    // "pending" for good (the pose block may never be updated again)
+    let mut w = PT_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some((c, slot, orig, new)) = *w else { return };
     if c != ctx {
         return;
@@ -2635,6 +2691,23 @@ fn bone_lookup(s: u64, hash: u32) -> Option<Option<(u32, u32, u32)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_matrix_match() {
+        let mut a = [0.0f32; 16];
+        a[0] = 1.0;
+        a[5] = 1.0;
+        a[10] = 1.0;
+        a[12] = 100.0;
+        a[15] = 1.0;
+        let mut b = a;
+        assert!(same_matrix(&a, &b, 1e-3));
+        b[12] += 0.5;
+        assert!(!same_matrix(&a, &b, 1e-3));
+        b = a;
+        b[3] = f32::NAN;
+        assert!(!same_matrix(&a, &b, 1e-3));
+    }
 
     #[test]
     fn joaat_matches_known_bones() {

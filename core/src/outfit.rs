@@ -264,6 +264,10 @@ pub fn dress_back(g: &Game, ped: [u64; 2]) -> usize {
         mine.into_iter().map(|x| (x.1, x.2)).collect()
     };
     JOBS.lock().unwrap().retain(|j| j.0 != ped);
+    // A lower-detail donor run still in progress ends with restore(), which takes off every kit
+    // not in its "before" list: the pieces put back here. Let it finish first (pedtest dressed
+    // back ~1.5 s after undress while the donor run was still restoring: "0 of 3 pieces back").
+    wait_lower_worker();
     remove_detail(ped);
     let n = dress(g, ped, &mine);
     crate::bodyscale::outfit_changed(entity_of(g, ped).unwrap_or(0));
@@ -872,6 +876,18 @@ fn queue_lower(g: &Game, ped: [u64; 2], slot: u32, donors: Donors) {
             lower_detail(&g, ped, slot, donors);
         }
     }));
+}
+
+/// Waits for the donor worker's current job (its queue for the ped was already dropped).
+fn wait_lower_worker() {
+    let t = WORKER.lock().unwrap().take();
+    if let Some(t) = t {
+        if t.thread().id() == std::thread::current().id() {
+            *WORKER.lock().unwrap() = Some(t);
+            return;
+        }
+        let _ = t.join();
+    }
 }
 
 fn tags(g: &Game, e: u64) -> Option<(u32, u64, Vec<u8>)> {
