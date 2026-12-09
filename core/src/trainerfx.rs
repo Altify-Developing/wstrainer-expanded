@@ -128,6 +128,18 @@ pub fn set_waves(k: usize) -> String {
     label(WAVE)
 }
 
+/// Whether the Waves row is on something other than "game": it then owns the game's wave scaler
+/// and World > Calm water (worldx.rs) leaves it alone.
+pub(crate) fn waves_on() -> bool {
+    WAVE_K.load(Ordering::Relaxed) != 0
+}
+
+/// The scale to write when the Waves row has just gone back to "game": Calm water's if that row
+/// is on (it gets the scaler back at once, not on its next 2 s tick), else the game's 1.0.
+fn scale_handed_back(calm: Option<f32>) -> f32 {
+    calm.unwrap_or(1.0)
+}
+
 /// You fall over (ragdoll) for about 4 s.
 pub fn ragdoll_me() -> String {
     let ok = crate::scriptthread::call(|| {
@@ -276,7 +288,7 @@ fn apply_effects() {
         native(SET_CALMED_WAVE_HEIGHT_SCALER, &[f(WAVES[wave].0)]);
         s.waved = true;
     } else if std::mem::take(&mut s.waved) {
-        native(SET_CALMED_WAVE_HEIGHT_SCALER, &[f(1.0)]);
+        native(SET_CALMED_WAVE_HEIGHT_SCALER, &[f(scale_handed_back(crate::worldx::calm_scale()))]);
     }
 }
 
@@ -332,6 +344,12 @@ mod tests {
         reset();
         assert_eq!((TC_K.load(Ordering::Relaxed), FX_K.load(Ordering::Relaxed), WAVE_K.load(Ordering::Relaxed)), (0, 0, 0));
         assert!(IDS.iter().all(|&i| !label(i).is_empty() && !help(i).is_empty()));
+    }
+
+    #[test]
+    fn waves_hands_the_scaler_back_to_calm_water() {
+        assert_eq!(scale_handed_back(None), 1.0, "Calm water on game: the game's own height");
+        assert_eq!(scale_handed_back(Some(0.4)), 0.4, "Calm water on: its height, not 1.0");
     }
 
     #[test]

@@ -236,14 +236,32 @@ fn clock(lock: Option<u64>, undo: bool) {
     }
 }
 
+/// The scale Calm water asks for, None when it is on "game". For the trainer's Waves row
+/// (trainerfx.rs), which sets the same scaler and hands it back to this one when it goes off.
+pub(crate) fn calm_scale() -> Option<f32> {
+    calm_scale_of(WAVE_K.load(Ordering::Relaxed))
+}
+
+fn calm_scale_of(k: usize) -> Option<f32> {
+    (k != 0).then(|| WAVE_SCALES[k % WAVE_SCALES.len()])
+}
+
+/// What Calm water writes to the wave scaler this tick, if anything. The game has one scaler and
+/// two rows set it: this one every 2 s, the trainer's Waves row every frame. With both on, the
+/// sea jumped to Calm water's height for a frame every 2 s, Waves going off put the game's 1.0
+/// back over Calm water, and Calm water going off put 1.0 over Waves for a frame. Now the Waves
+/// row owns the scaler while it is on (`trainer_on`): Calm water neither sets nor undoes then.
+fn calm_write(wv: usize, undo: bool, trainer_on: bool) -> Option<f32> {
+    if trainer_on {
+        return None;
+    }
+    calm_scale_of(wv).or(undo.then_some(1.0))
+}
+
 /// Script thread: set the wave scale (or put the game's 1.0 back on undo); a failed call
 /// switches Calm water off.
 fn waves(wv: usize, undo: bool) {
-    let scale = match wv {
-        0 if undo => 1.0,
-        0 => return,
-        k => WAVE_SCALES[k % WAVE_SCALES.len()],
-    };
+    let Some(scale) = calm_write(wv, undo, crate::trainerfx::waves_on()) else { return };
     if native(SET_CALMED_WAVE_HEIGHT_SCALER, &[f(scale)]).is_none() {
         wave_fail();
     }
@@ -458,6 +476,23 @@ mod tests {
         // no script thread in tests: call_for returns None at once
         super::apply(0, 0, false, None, 0, 14);
         assert_eq!(super::UNDO.swap(0, Ordering::Relaxed) & 14, 14);
+    }
+
+    #[test]
+    fn calm_water_leaves_the_scaler_to_the_waves_row() {
+        use super::{WAVE_SCALES, calm_scale_of, calm_write};
+        // alone: its scale each tick, the game's 1.0 once when it goes off, else nothing
+        assert_eq!(calm_write(2, false, false), Some(WAVE_SCALES[2]));
+        assert_eq!(calm_write(0, true, false), Some(1.0));
+        assert_eq!(calm_write(0, false, false), None);
+        // with the trainer's Waves row on: never, neither its scale nor the undo
+        assert_eq!(calm_write(2, false, true), None);
+        assert_eq!(calm_write(1, true, true), None);
+        assert_eq!(calm_write(0, true, true), None);
+        // what the Waves row hands back when it goes off
+        assert_eq!(calm_scale_of(0), None);
+        assert_eq!(calm_scale_of(1), Some(0.0));
+        assert_eq!(calm_scale_of(2), Some(WAVE_SCALES[2]));
     }
 
     #[test]
