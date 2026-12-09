@@ -287,6 +287,7 @@ pub extern "C" fn ws_stop() {
             if pinned { "worldsmith core pinned in memory (not freed) so they cannot crash the game" } else { "pinning the core FAILED" }
         );
     }
+    racers::shutdown();
     wallet::restore();
     handling::restore_all();
     handling_lab::restore_all();
