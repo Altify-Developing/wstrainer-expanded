@@ -49,14 +49,14 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 81] = [
+const COMMANDS: [&str; 84] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "face", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
     // dev verbs (bodyscale::run_line, director, moves, ...)
-    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace",
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop",
 ];
 
-const HELP: [&str; 9] = [
+const HELP: [&str; 10] = [
     "/passmission, /skipobj, /unlock map|skills, /maxskills, /nosave (game saves blocked during story actions)",
     "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /dv, /fix, /clean, /flip",
@@ -65,6 +65,7 @@ const HELP: [&str; 9] = [
     "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
     "/flip auto, /loadout save|load <n>, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
     "/sky, /skyv (300 m up; in vehicle), /tpv [x y z] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /map (Altify M.A.P)",
+    "/lua <code> (one line of Lua), /luarun <file> (scripts/<file>.lua), /luastop",
     "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
 ];
 
@@ -515,6 +516,9 @@ pub(crate) fn dev(g: &Game, line: &str) -> String {
         // any chat command from devcmd.txt: `chat car <name>`, `chat getin`, `chat tpnear ...`
         Some("chat") => run(g, line.trim_start()[4..].trim()),
         Some("combat") => crate::combat::run_line(line),
+        Some("lua") => crate::lua::run_code(line.trim_start()[3..].trim()),
+        Some("luarun") => crate::lua::run_file(w.get(1).copied().unwrap_or("")),
+        Some("luastop") => crate::lua::stop_all(),
         _ => crate::bodyscale::run_line(g, line),
     }
 }

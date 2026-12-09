@@ -92,6 +92,7 @@ mod trainerx;
 mod trainerfx;
 mod tpx;
 mod racers;
+mod lua;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -240,6 +241,8 @@ pub extern "C" fn ws_stop() {
     spawn::release_all();
     outfit::release_kits();
     scriptthread::remove();
+    // no script frame can run now: drop every Lua script and the state
+    lua::shutdown();
     events::shutdown();
     robbery::shutdown();
     gamethread::remove();
@@ -314,6 +317,7 @@ fn run() {
             director::tick(&g);
             robbery::tick(&g);
             racers::tick(&g);
+            lua::tick(&g);
             nosave::tick();
             events::tick(&g);
             spawn::trim_tick();
