@@ -63,9 +63,50 @@ fn cats() -> Vec<String> {
 pub const MAP_DLL: &str = "altify_map.dll";
 pub const LUA_DLL: &str = "altify_lua.dll";
 
+fn install_hint(dll: &str) -> String {
+    format!("{}: {dll} -> mods\\worldsmith\\plugins", tr("Install the plugin"))
+}
+
 /// A plugin's chat verb, or which DLL to install when no plugin answers it.
 pub fn via_plugin(line: &str, dll: &str) -> String {
-    crate::plugin::verb(false, line).unwrap_or_else(|| format!("{}: {dll} -> mods\\worldsmith\\plugins", tr("Install the plugin")))
+    crate::plugin::verb(false, line).unwrap_or_else(|| install_hint(dll))
+}
+
+/// The two key rows: (verb the plugin answers its label to, its DLL).
+const KEY_ROWS: [(&str, &str); 2] = [("mapkey", MAP_DLL), ("luakey", LUA_DLL)];
+/// Their labels as the plugins last gave them. A label used to be asked from the plugin each
+/// time the row was drawn or indexed: plugin code ran on the overlay window's thread 20 times a
+/// second with the menu's lock held, next to the worker running the same plugin's verbs, and a
+/// plugin that answered by asking worldsmith for anything behind that lock would have hung both.
+/// Now only the worker asks (`tick`, and right after a key change) and the rows show the copy.
+static KEY_LABELS: std::sync::Mutex<[Option<String>; 2]> = std::sync::Mutex::new([None, None]);
+
+fn key_label(k: usize) -> String {
+    KEY_LABELS.lock().unwrap_or_else(|p| p.into_inner())[k].clone().unwrap_or_else(|| install_hint(KEY_ROWS[k].1))
+}
+
+fn set_key_label(k: usize, label: String) {
+    KEY_LABELS.lock().unwrap_or_else(|p| p.into_inner())[k] = Some(label);
+}
+
+/// Worker thread, no lock held: asks the plugins for the key rows' labels.
+fn refresh_key_labels() {
+    for (k, (verb, dll)) in KEY_ROWS.iter().enumerate() {
+        let label = via_plugin(verb, dll);
+        set_key_label(k, label);
+    }
+}
+
+/// Worker tick: the key rows' labels, once a second while the menu is open (and once at the start).
+pub fn tick() {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let next = NEXT.load(Ordering::Relaxed);
+    if now < next || (next != 0 && !crate::menu::is_open()) {
+        return;
+    }
+    NEXT.store(now + 1000, Ordering::Relaxed);
+    refresh_key_labels();
 }
 
 fn near_cat() -> Option<String> {
@@ -80,9 +121,9 @@ pub fn label(i: usize) -> String {
         WAYPOINT_CAR => tr("Waypoint in vehicle").into(),
         NEAREST => format!("{}: {}", tr("Nearest of"), near_cat().unwrap_or_else(|| "-".into())),
         MAP => "Altify M.A.P".into(),
-        MAP_KEY => via_plugin("mapkey", MAP_DLL),
+        MAP_KEY => key_label(0),
         LUA => tr("Lua console").into(),
-        LUA_KEY => via_plugin("luakey", LUA_DLL),
+        LUA_KEY => key_label(1),
         _ => String::new(),
     }
 }
@@ -127,9 +168,13 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
             label(i)
         }
         (MAP, _) => via_plugin("map", MAP_DLL),
-        (MAP_KEY, fwd) => via_plugin(if fwd { "mapkey next" } else { "mapkey off" }, MAP_DLL),
+        (MAP_KEY | LUA_KEY, fwd) => {
+            let (verb, dll) = KEY_ROWS[usize::from(i == LUA_KEY)];
+            let r = via_plugin(&format!("{verb} {}", if fwd { "next" } else { "off" }), dll);
+            refresh_key_labels();
+            r
+        }
         (LUA, _) => via_plugin("luaconsole", LUA_DLL),
-        (LUA_KEY, fwd) => via_plugin(if fwd { "luakey next" } else { "luakey off" }, LUA_DLL),
         _ => String::new(),
     }
 }
@@ -357,6 +402,17 @@ mod tests {
             assert!(!super::label(i).is_empty() && !super::help(i).is_empty(), "{i}");
         }
         assert_eq!(super::END - super::BASE, super::IDS.len());
+    }
+
+    #[test]
+    fn key_rows_show_the_copy_the_worker_took() {
+        // no plugin is asked when a row is drawn: before the worker's first look the row says
+        // which DLL to install, afterwards what the plugin answered then
+        assert!(super::label(super::LUA_KEY).contains(super::LUA_DLL));
+        super::set_key_label(1, "Lua console key: F4".into());
+        assert_eq!(super::label(super::LUA_KEY), "Lua console key: F4");
+        assert!(super::label(super::MAP_KEY).contains(super::MAP_DLL) || !super::label(super::MAP_KEY).is_empty());
+        assert_eq!(super::KEY_ROWS.map(|r| r.0), ["mapkey", "luakey"]);
     }
 
     #[test]
