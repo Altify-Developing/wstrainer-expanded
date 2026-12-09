@@ -519,10 +519,9 @@ pub(crate) fn dev(g: &Game, line: &str) -> String {
         // any chat command from devcmd.txt: `chat car <name>`, `chat getin`, `chat tpnear ...`
         Some("chat") => run(g, line.trim_start()[4..].trim()),
         Some("combat") => crate::combat::run_line(line),
-        Some("lua") => crate::lua::run_code(line.trim_start()[3..].trim()),
-        Some("luarun") => crate::lua::run_file(w.get(1).copied().unwrap_or("")),
-        Some("luastop") => crate::lua::stop_all(),
-        Some("luaconsole") => crate::luaconsole::toggle(),
+        // the Altify Lua Executor plugin answers these first (plugin::verb above) when installed
+        Some("lua" | "luarun" | "luastop" | "luaconsole" | "luakey") => crate::tpx::via_plugin(line, crate::tpx::LUA_DLL),
+        Some("mapkey") => crate::tpx::via_plugin(line, crate::tpx::MAP_DLL),
         _ => crate::bodyscale::run_line(g, line),
     }
 }

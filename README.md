@@ -231,7 +231,10 @@ its own overlay and matched to the game's own screen math, so the boxes sit exac
 | **→ / Enter** | open, run, switch |
 | **← / Backspace** | back |
 | **F6** | do what the prompt suggests |
-| **F4** | open / close the Lua console (script list, code editor, output; Esc closes) |
+| **F2** | open / close Altify M.A.P (plugin: altify_map.dll) |
+| **F4** | open / close the Altify Lua Executor console (plugin: altify_lua.dll) |
+
+Plugins: put plugin DLLs in `mods\worldsmith\plugins\`; they load with worldsmith and Menu > Plugins lists them with their versions. Altify M.A.P (https://github.com/Altify-Developing/altify-map) and the Altify Lua Executor (https://github.com/Altify-Developing/altify-lua) are plugins.
 
 Numpad works too (8 / 2 / 4 / 6 move, 5 open or run, 0 back). Your settings are saved between sessions.
 

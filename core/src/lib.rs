@@ -15,8 +15,6 @@ pub(crate) fn guard<R: Default>(what: &'static str, f: impl FnOnce() -> R) -> R 
 }
 
 mod actions;
-mod altmap;
-mod brand;
 mod body;
 mod bodyscale;
 mod build;
@@ -94,8 +92,7 @@ mod trainerx;
 mod trainerfx;
 mod tpx;
 mod racers;
-mod lua;
-mod luaconsole;
+mod locations;
 mod plugin;
 
 use std::path::PathBuf;
@@ -273,7 +270,6 @@ pub extern "C" fn ws_stop() {
     vehmods::restore_all();
     toggles::shutdown();
     camerafov::shutdown();
-    altmap::shutdown();
     worldx::shutdown();
     combat::shutdown();
     toggles::vignette_off();
@@ -288,8 +284,6 @@ pub extern "C" fn ws_stop() {
     spawn::release_all();
     outfit::release_kits();
     scriptthread::remove();
-    // no script frame can run now: drop every Lua script and the state
-    lua::shutdown();
     gamethread::remove();
     jiggle::remove();
     nosave::remove();
@@ -335,8 +329,6 @@ fn run() {
         }
     }
     settings::load(&g);
-    guard("altmap load", altmap::load);
-    guard("luaconsole load", luaconsole::load);
     props::load();
     guard("plugins load", || plugin::load_all(&g));
     // spawned.txt: drop records earlier sessions left and those already deleted
@@ -348,8 +340,6 @@ fn run() {
     while nap(Duration::from_millis(50)) {
         guard("worker tick", || {
             menu::tick(&g);
-            altmap::tick(&g);
-            luaconsole::tick();
             chat::tick(&g);
             esp::tick(&g);
             garage::tick(&g);
@@ -365,7 +355,6 @@ fn run() {
             director::tick(&g);
             robbery::tick(&g);
             racers::tick(&g);
-            lua::tick(&g);
             plugin::tick(&g);
             nosave::tick();
             events::tick(&g);

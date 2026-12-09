@@ -4,8 +4,8 @@
 //! versioned C ABI table (`abi::Api`) through its `worldsmith_plugin_init`. Plugins register
 //! per-frame script-thread ticks, an overlay picture, a key handler, chat and devcmd verbs, and
 //! call natives, teleport, settings and the rest through the table. Every call into a plugin is
-//! guarded against panics and counted; unload (core unload or hot swap) closes the gate, waits
-//! for calls in flight, calls each plugin's shutdown, then frees the DLLs before the hooks go.
+//! guarded against panics and counted; unload (core unload or hot swap) calls each plugin's
+//! `unloading`, closes the gate, waits for calls in flight, calls each plugin's shutdown, then frees the DLLs before the hooks go.
 //!
 //! The `abi` module is the contract: plugins copy it (see the altify-map and altify-lua repos).
 
@@ -121,6 +121,9 @@ pub mod abi {
         /// Called once at unload, after the host stopped calling the plugin's callbacks. Join any
         /// thread the plugin started: its code is unmapped right after.
         pub shutdown: Option<ShutdownFn>,
+        /// Called once at unload before `shutdown`, while every callback (the script-thread tick
+        /// too) still runs: give the game back what the plugin holds (cameras, frozen entities).
+        pub unloading: Option<ShutdownFn>,
     }
 
     /// The host's table. Every function takes the plugin's own `handle` first.
@@ -208,6 +211,7 @@ struct Plugin {
     description: &'static str,
     module: usize,
     shutdown: Option<ShutdownFn>,
+    unloading: Option<ShutdownFn>,
     api: Box<Api>,
     overlay: Overlay,
     key: u32,
@@ -543,7 +547,7 @@ fn ui_state_for(me: Option<usize>) -> u32 {
         b |= UI_CHAT_VISIBLE;
     }
     let other_plugin = lock(&PLUGINS).iter().enumerate().any(|(i, p)| Some(i) != me && p.overlay.visible);
-    if other_plugin || crate::altmap::is_open() || crate::luaconsole::is_open() {
+    if other_plugin {
         b |= UI_OTHER_OVERLAY;
     }
     if crate::game_focused() {
@@ -559,8 +563,6 @@ unsafe extern "C" fn api_ui_state(h: *mut c_void) -> u32 {
 fn taken_by_host(vk: u32) -> bool {
     let vk16 = vk as u16;
     [crate::menu::KEY_OPEN.load(Ordering::Relaxed), crate::menu::KEY_ACT.load(Ordering::Relaxed)].contains(&vk16)
-        || Some(vk16) == crate::luaconsole::active_key()
-        || (crate::altmap::open_key() != 0 && crate::altmap::open_key() == vk16)
 }
 
 fn taken_for(me: Option<usize>, vk: u32) -> bool {
@@ -649,7 +651,9 @@ unsafe fn cstr(p: *const std::ffi::c_char) -> String {
 }
 
 /// Checks a plugin's answer to init: Ok((name, version, description, shutdown)) or why not.
-fn check_info(info: Option<&PluginInfo>) -> Result<(String, String, String, Option<ShutdownFn>), String> {
+type Checked = (String, String, String, Option<ShutdownFn>, Option<ShutdownFn>);
+
+fn check_info(info: Option<&PluginInfo>) -> Result<Checked, String> {
     let Some(info) = info else { return Err("init returned nothing (the plugin refused this host)".into()) };
     if !compatible(info.abi_version) {
         return Err(format!("built for plugin ABI {}.{}, this worldsmith has {ABI_MAJOR}.{ABI_MINOR}", info.abi_version >> 16, info.abi_version & 0xffff));
@@ -661,7 +665,7 @@ fn check_info(info: Option<&PluginInfo>) -> Result<(String, String, String, Opti
     if name.trim().is_empty() {
         return Err("plugin has no name".into());
     }
-    Ok((name, version, desc, info.shutdown))
+    Ok((name, version, desc, info.shutdown, info.unloading))
 }
 
 fn refuse(file: &str, why: &str) {
@@ -707,6 +711,7 @@ pub fn load_all(g: &Game) {
             description: "",
             module: module as usize,
             shutdown: None,
+            unloading: None,
             api: new_api(handle_of(index)),
             overlay: Overlay::default(),
             key: 0,
@@ -715,13 +720,13 @@ pub fn load_all(g: &Game) {
         let api: *const Api = &*lock(&PLUGINS)[index].api;
         let info = enter("plugin init", || unsafe { init(api) } as usize) as *const PluginInfo;
         match check_info(unsafe { info.as_ref() }) {
-            Ok((name, version, desc, shutdown)) => {
+            Ok((name, version, desc, shutdown, unloading)) => {
                 let desc: &'static str = Box::leak(desc.into_boxed_str());
                 log!("plugins: loaded {name} {version} ({file}.dll)");
                 lock(&LISTED).push(Listed { label: format!("{name}  {version}"), help: desc });
                 let mut ps = lock(&PLUGINS);
                 let p = &mut ps[index];
-                (p.name, p.version, p.description, p.shutdown) = (name, version, desc, shutdown);
+                (p.name, p.version, p.description, p.shutdown, p.unloading) = (name, version, desc, shutdown, unloading);
             }
             Err(why) => {
                 // drop what init registered; the module stays mapped (its init may have left threads)
@@ -753,6 +758,11 @@ fn forget(index: usize) {
 /// shut each down, free the DLLs. A call that never returns keeps its DLL and the core mapped.
 pub fn unload_all() {
     use windows_sys::Win32::Foundation::FreeLibrary;
+    // first, with the gate still open: each plugin gives back what it holds in the game
+    let unloading: Vec<ShutdownFn> = lock(&PLUGINS).iter().filter(|p| p.module != 0).filter_map(|p| p.unloading).collect();
+    for f in unloading {
+        enter("plugin unloading", || unsafe { f() });
+    }
     OPEN.store(false, Ordering::SeqCst);
     let end = Instant::now() + UNLOAD_WAIT;
     while IN_FLIGHT.load(Ordering::SeqCst) != 0 && Instant::now() < end {
@@ -955,6 +965,64 @@ pub fn activate(i: usize) -> String {
     label(i)
 }
 
+/// Menu strings the first-party plugins (Altify M.A.P, the Altify Lua Executor) translate through
+/// `Api::translate`: kept in translations/*.toml although no host code shows them any more.
+pub const PLUGIN_STRINGS: &[&str] = &[
+    "(taken by the menu)",
+    "+300 m",
+    "All layers",
+    "Altify M.A.P key",
+    "Altify marker: not on the game's map",
+    "Altify markers",
+    "Arrows / WASD pan  ·  + / - zoom  ·  Tab next pin  ·  Enter card  ·  T teleport  ·  V in vehicle  ·  H +300 m  ·  L layers  ·  / search  ·  M done  ·  P pin  ·  F follow  ·  R measure  ·  G 3D  ·  Esc close",
+    "Confidence",
+    "Coordinates",
+    "Distance",
+    "Done",
+    "Enter show / hide",
+    "Enter: the full card",
+    "Fly to pin",
+    "From camera",
+    "HIDDEN",
+    "In vehicle",
+    "L to edit",
+    "Layer",
+    "Layers",
+    "Lua console key",
+    "Mark done",
+    "No locations.json beside the log: build it with map_locations.py",
+    "No pin selected: Tab picks the nearest",
+    "Not done",
+    "Notes",
+    "R again marks the second point",
+    "Remove pin",
+    "Source",
+    "Starting the map camera...",
+    "Up / Down move  ·  Enter / Space show or hide  ·  A show all  ·  Esc or L back",
+    "WASD move  ·  Q / E down / up  ·  mouse or arrows look  ·  Z / C roll  ·  Shift fast  ·  + / - speed  ·  1 top-down  2 orbit  3 first-person  4 free  ·  Tab pin  ·  F fly to  ·  B back to you  ·  P pin  ·  R measure  ·  L layers  ·  / search  ·  G flat  ·  O pause  ·  Esc exit",
+    "You",
+    "dropped",
+    "first-person",
+    "following you",
+    "found",
+    "free flight",
+    "free look",
+    "game paused",
+    "height",
+    "interior",
+    "no ground in view: 300 m ahead",
+    "no",
+    "not paused",
+    "orbit",
+    "time stopped",
+    "top-down",
+    "type to search  ·  Up / Down pick  ·  Enter fly to it  ·  Esc back",
+    "type to search  ·  Up / Down pick  ·  Enter go to it  ·  Esc back",
+    "yes",
+    "your pin",
+    "zoom",
+];
+
 #[cfg(test)]
 mod tests {
 
@@ -967,7 +1035,7 @@ mod tests {
         assert!(!compatible((ABI_MAJOR + 1) << 16));
         assert!(!compatible(ABI_MAJOR << 16 | (ABI_MINOR + 1)));
         assert!(check_info(None).is_err());
-        let bad = PluginInfo { abi_version: 2 << 16, size: std::mem::size_of::<PluginInfo>() as u32, name: c"x".as_ptr(), version: c"1".as_ptr(), description: std::ptr::null(), shutdown: None };
+        let bad = PluginInfo { abi_version: 2 << 16, size: std::mem::size_of::<PluginInfo>() as u32, name: c"x".as_ptr(), version: c"1".as_ptr(), description: std::ptr::null(), shutdown: None, unloading: None };
         assert!(check_info(Some(&bad)).unwrap_err().contains("ABI 2.0"));
         let good = PluginInfo { abi_version: ABI_VERSION, ..bad };
         assert_eq!(check_info(Some(&good)).unwrap().0, "x");
