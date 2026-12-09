@@ -215,7 +215,11 @@ fn spawn_all(g: &Game, n: usize, mode: Mode, dist: f32, cars: &[(String, u64)]) 
             log!("racers: {name} did not spawn");
             continue;
         };
-        crate::nap(Duration::from_millis(800));
+        if !crate::nap(Duration::from_millis(800)) {
+            // unloading: no driver or task now, and no car left behind that nothing would remove
+            crate::spawn::delete_vehicles(g, &[car]);
+            break;
+        }
         crate::spawn::vehicle_to_world(g, car, at, dir);
         let heading = dir[1].atan2(dir[0]).to_degrees() - 90.0;
         let Some((ped, thread)) = crate::people::spawn_driver(g, [at[0] + 3.0, at[1], at[2] + 1.0], heading) else {
@@ -286,16 +290,35 @@ fn remove(g: &Game, list: Vec<Racer>) {
         if !crate::people::handle_ok(ped) {
             continue;
         }
-        crate::people::on_ped_thread(x.thread, move || {
+        let ran = crate::people::on_ped_thread(x.thread, move || {
             if native(DOES_ENTITY_EXIST, &ped).is_none_or(|r| r[0] & 0xff == 0) {
                 return;
             }
             let mut e = ped;
             native(0x066C_9A3A_33F1_0EBF, &[e.as_mut_ptr() as u64]);
         });
+        // no script thread took the job in 5 s (paused, loading): the other drivers would each
+        // wait as long; the cars still go below
+        if ran.is_none() {
+            log!("racers: the script thread is not running jobs, drivers left to the game");
+            break;
+        }
     }
     let cars: Vec<u64> = list.iter().map(|x| x.car).collect();
     crate::spawn::delete_vehicles(g, &cars);
+}
+
+/// Unload: the racers still out go with the mod (nothing would despawn them afterwards). Runs
+/// after the background jobs are joined, while the script and game thread hooks are still in.
+pub fn shutdown() {
+    let (g, list) = {
+        let mut r = RACERS.lock().unwrap_or_else(|p| p.into_inner());
+        (r.0, std::mem::take(&mut r.1))
+    };
+    if let (Some(g), false) = (g, list.is_empty()) {
+        log!("racers: unload, removing {}", list.len());
+        remove(&g, list);
+    }
 }
 
 /// `racers status`: each racer's distance from you and speed over one second (m/s).
