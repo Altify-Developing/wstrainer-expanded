@@ -57,7 +57,7 @@ const COMMANDS: [&str; 86] = [
 ];
 
 const HELP: [&str; 10] = [
-    "/passmission, /skipobj, /unlock map|skills, /maxskills, /nosave (game saves blocked during story actions)",
+    "/passmission, /skipobj, /unlock map|skills, /maxskills, /nosave (game saves blocked during story actions), /freeroam on|off, /perf [reset]",
     "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /callcar [list|n], /dv, /fix, /clean, /flip",
     "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
@@ -512,6 +512,7 @@ pub(crate) fn dev(g: &Game, line: &str) -> String {
     let w: Vec<&str> = line.split_whitespace().collect();
     match w.first().copied() {
         Some("dir") => crate::director::devcmd(g, &w[1..]),
+        Some("perf") => crate::perf::command(&w[1..]),
         Some("tp") => crate::teleports::to_coords(g, line),
         Some("event") => crate::events::run_line(g, line),
         Some("rob") => crate::robbery::run_line(g, line),
@@ -574,6 +575,12 @@ fn run(g: &Game, line: &str) -> String {
         ("unlock", []) => crate::storyx::unlock(g, ""),
         ("unlock", [w, ..]) => crate::storyx::unlock(g, w),
         ("nosave", _) => crate::nosave::toggle_hold(),
+        ("freeroam", [] ) => crate::freeroam::status(),
+        ("freeroam", [w, ..]) => match w.to_ascii_lowercase().as_str() {
+            "on" | "1" => crate::freeroam::set(g, true),
+            "off" | "0" => crate::freeroam::set(g, false),
+            _ => "usage: /freeroam on|off".into(),
+        },
         ("heal", _) => row(g, "Heal"),
         ("armor" | "armour", _) => row(g, "Armor"),
         ("god", _) => row(g, "Invincible (god mode)"),
@@ -696,7 +703,27 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 /// The box as premultiplied BGRA pixels: (width, height, pixels).
+/// The overlay asks every 50 ms; the text changes far less often: the last picture is kept and
+/// returned while the text and the height are the same.
 pub fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
+    static FRAME: std::sync::Mutex<Option<(String, (i32, i32, Vec<u32>))>> = std::sync::Mutex::new(None);
+    let key = render_key(client_h)?;
+    if let Some((k, f)) = FRAME.lock().unwrap().as_ref()
+        && *k == key
+    {
+        return Some(f.clone());
+    }
+    let out = paint(client_h);
+    *FRAME.lock().unwrap() = out.clone().map(|f| (key, f));
+    out
+}
+
+fn render_key(client_h: i32) -> Option<String> {
+    let lines = shown();
+    (!lines.is_empty()).then(|| format!("{lines:?}{}{client_h}", chat().open))
+}
+
+fn paint(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::Graphics::Gdi::*;
     let lines = shown();

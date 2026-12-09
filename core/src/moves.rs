@@ -17,7 +17,7 @@
 use crate::locate::Game;
 use crate::mem::{ptr_ok, read};
 use crate::scriptthread::{self as st, native};
-use std::collections::HashMap;
+use crate::perf::FastMap as HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use crate::log;
 use crate::posetune;
@@ -706,8 +706,8 @@ fn start(g: &Game, ped: u64, what: What, k: f32, speed: f32, sway: bool) -> Resu
         pose_stop(g, ped);
     }
     freeze(g, ped, speed);
-    let run = Run { what, k: safe_k(k), speed: speed.clamp(0.25, 3.0), sway, phase: 0.0, at: Instant::now(), stopping: false, wrote: HashMap::new() };
-    RUNS.lock().unwrap().get_or_insert_with(HashMap::new).insert(ped, run);
+    let run = Run { what, k: safe_k(k), speed: speed.clamp(0.25, 3.0), sway, phase: 0.0, at: Instant::now(), stopping: false, wrote: HashMap::default() };
+    RUNS.lock().unwrap().get_or_insert_with(HashMap::default).insert(ped, run);
     ACTIVE.store(true, Ordering::SeqCst);
     Ok(())
 }
@@ -1196,7 +1196,7 @@ pub fn on_pose(ctx: u64, mat: u64) {
         return;
     }
     let Ok(mut lay) = LAYOUTS.try_lock() else { return };
-    let lay = lay.get_or_insert_with(HashMap::new);
+    let lay = lay.get_or_insert_with(HashMap::default);
     let key = tracks ^ skel.rotate_left(16);
     if !lay.contains_key(&key) {
         if lay.len() > 32 {
@@ -1361,7 +1361,7 @@ fn build(tracks: u64, s: u64) -> Option<Layout> {
     }
     let rec = |b: u32| read::<[u16; 6]>(tracks + 0x20 + 12 * u64::from(b));
     // lanes used by exactly one bone (shared lanes are left alone)
-    let mut uses: HashMap<u16, u32> = HashMap::new();
+    let mut uses: HashMap<u16, u32> = HashMap::default();
     for b in 0..total {
         if let Some(w) = rec(b) {
             for i in [w[0], w[1]] {

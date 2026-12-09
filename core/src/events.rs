@@ -791,7 +791,7 @@ fn resident(g: &Game, h: u64) -> Option<u64> {
 
 /// Read-only: ids of live script threads running program `h` (thread init stores the program
 /// hash at +0x2B8 and the id at +0x348; state at +0x344, 0 = free). None: build not recognised.
-fn threads_of(g: &Game, h: u64) -> Option<Vec<u32>> {
+pub(crate) fn threads_of(g: &Game, h: u64) -> Option<Vec<u32>> {
     use crate::mem::read;
     let b = g.base;
     if !store_ok(b) {

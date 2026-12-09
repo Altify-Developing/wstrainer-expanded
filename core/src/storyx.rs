@@ -16,8 +16,9 @@ pub const PASS: usize = BASE;
 pub const MAP: usize = BASE + 1;
 pub const SKILLS: usize = BASE + 2;
 pub const BLOCK_SAVES: usize = BASE + 3;
-pub const END: usize = BASE + 4;
-pub const IDS: [usize; 4] = [PASS, MAP, SKILLS, BLOCK_SAVES];
+pub const FREEROAM: usize = BASE + 4;
+pub const END: usize = BASE + 5;
+pub const IDS: [usize; 5] = [PASS, MAP, SKILLS, BLOCK_SAVES, FREEROAM];
 
 /// Seconds the save guard stays up after a pass: the pass screen and the flow controller's
 /// autosave come some seconds after the last stage.
@@ -43,6 +44,7 @@ pub fn label(t: usize) -> String {
         MAP => tr("Reveal the whole map").into(),
         SKILLS => tr("Max skills").into(),
         BLOCK_SAVES => format!("{}: {}", tr("Block game saves"), if crate::nosave::held() { tr("on") } else { tr("off") }),
+        FREEROAM => format!("{}: {}", tr("Freeroam"), if crate::freeroam::on() { tr("on") } else { tr("off") }),
         _ => String::new(),
     }
 }
@@ -53,6 +55,7 @@ pub fn help(t: usize) -> &'static str {
         MAP => "Hides the map fog for this session. Saves are blocked 1 min; scripts may bring the fog back",
         SKILLS => "Stamina never drains, best aim and driving for this session (not saved, reset on death or switch)",
         BLOCK_SAVES => "On: every game save and autosave is refused until you turn it off. Progress is then lost on quit",
+        FREEROAM => "Open world only: holds back story missions, their markers and story calls, skips cutscenes. Game saves are blocked while on, so progress is lost on quit",
         _ => "",
     }
 }
@@ -63,6 +66,7 @@ pub fn activate(g: &Game, t: usize) -> String {
         MAP => reveal_map(),
         SKILLS => max_skills(),
         BLOCK_SAVES => crate::nosave::toggle_hold(),
+        FREEROAM => crate::freeroam::set(g, !crate::freeroam::on()),
         _ => String::new(),
     }
 }

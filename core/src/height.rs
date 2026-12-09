@@ -15,7 +15,7 @@
 
 use crate::locate::Game;
 use crate::mem::{ptr_ok, read};
-use std::collections::{HashMap, HashSet};
+use crate::perf::{FastMap as HashMap, FastSet as HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 
@@ -228,7 +228,7 @@ pub fn step(g: &Game, id: usize, up: bool) -> String {
 fn set_model(m: u32, i: usize) {
     {
         let mut g = MODELS.lock().unwrap();
-        let s = g.get_or_insert_with(HashMap::new);
+        let s = g.get_or_insert_with(HashMap::default);
         if i == ONE {
             s.remove(&m);
         } else {
@@ -244,7 +244,7 @@ fn nearest_step(k: f32) -> usize {
 
 fn set_ped(ped: u64, k: f32) {
     let mut s = PEDS.lock().unwrap();
-    s.get_or_insert_with(HashMap::new).insert(ped, nearest_step(k));
+    s.get_or_insert_with(HashMap::default).insert(ped, nearest_step(k));
     drop(s);
     publish();
 }
@@ -277,6 +277,16 @@ pub fn reset_all() {
 
 /// Worker tick (menu thread): who is played and the partner, vehicle and moves.rs state.
 pub fn tick(g: &Game) {
+    // nothing scaled and nothing to undo: the pose hook skips every ped, so no pause list either
+    // (tick_now keeps ACTIVE current every 500 ms)
+    if !ACTIVE.load(Ordering::Relaxed) {
+        if SNAP.read().unwrap().as_ref().is_some_and(|s| !s.paused.is_empty())
+            && let Some(s) = SNAP.write().unwrap().as_mut()
+        {
+            s.paused.clear();
+        }
+        return tick_slow(g);
+    }
     // a moves.rs pose takes the pelvis lane: check every tick, it is cheap
     // one lock at a time: never hold SNAP/WHO while waiting for RUN (the pose hook holds RUN)
     let mut peds: Vec<u64> = SNAP.read().unwrap().iter().flat_map(|s| s.peds.keys().copied()).collect();
@@ -288,6 +298,10 @@ pub fn tick(g: &Game) {
     if let Some(s) = SNAP.write().unwrap().as_mut() {
         s.paused = paused;
     }
+    tick_slow(g);
+}
+
+fn tick_slow(g: &Game) {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     {
         let mut l = LAST.lock().unwrap();
@@ -307,7 +321,10 @@ fn tick_now(g: &Game) {
     static PARTNER_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     {
         let mut t = PARTNER_AT.lock().unwrap();
-        if t.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3)) {
+        // a pool scan plus a script-thread job: every 3 s while heights are in use or the menu is
+        // open (its partner row), every 15 s otherwise
+        let every = std::time::Duration::from_secs(if ACTIVE.load(Ordering::Relaxed) || crate::menu::is_open() { 3 } else { 15 });
+        if t.is_none_or(|t| t.elapsed() > every) {
             *t = Some(std::time::Instant::now());
             w[1] = partner(g, me).unwrap_or((0, 0));
         }
@@ -680,7 +697,7 @@ fn build(tracks: u64, s: u64) -> Option<Lay> {
         return None;
     }
     let rec = |b: u32| read::<[u16; 6]>(tracks + 0x20 + 12 * u64::from(b));
-    let mut uses: HashMap<u16, u32> = HashMap::new();
+    let mut uses: HashMap<u16, u32> = HashMap::default();
     for b in 0..total {
         if let Some(w) = rec(b) {
             for i in [w[0], w[1]] {

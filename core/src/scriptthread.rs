@@ -105,6 +105,7 @@ extern "system" fn on_tick() {
     IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     if OPEN.load(Ordering::SeqCst) && BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
         ON_SCRIPT.with(|c| c.set(true));
+        let t0 = std::time::Instant::now();
         crate::guard("script thread tick", || {
             if elected() {
                 let jobs = QUEUE.try_lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
@@ -116,11 +117,13 @@ extern "system" fn on_tick() {
                 crate::padmenu::frame();
                 crate::character::tick();
                 crate::worldx::frame();
+                crate::freeroam::frame();
                 crate::guard("plugin frame", crate::plugin::frame);
             }
             run_affine();
             crate::people::tick();
         });
+        crate::perf::SCRIPT_FRAME.add(t0.elapsed().as_nanos() as u64);
         ON_SCRIPT.with(|c| c.set(false));
         BUSY.store(false, Ordering::SeqCst);
     }

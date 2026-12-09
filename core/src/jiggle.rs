@@ -141,7 +141,9 @@ pub fn remove() {
 extern "system" fn detour(node: u64, a2: u64, a3: u64, a4: u64, ctx: u64) -> u64 {
     IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     let original: extern "system" fn(u64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(GATEWAY.load(Ordering::SeqCst) as usize) };
+    let t0 = std::time::Instant::now();
     let saved = crate::guard("body physics", || before(node, ctx));
+    crate::perf::JIGGLE_HOOK.add(t0.elapsed().as_nanos() as u64);
     let r = original(node, a2, a3, a4, ctx);
     if let Some(s) = saved {
         for (at, old, new) in s.w.into_iter().chain(s.gains.into_iter().take(s.n)) {

@@ -274,7 +274,7 @@ const SECTIONS: [(&str, &str, &[usize]); 53] = [
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
     ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, crate::teleports::TYPE, crate::trainerx::INTO_NEAREST, crate::tpx::SKY, crate::tpx::SKY_CAR, crate::tpx::WAYPOINT_CAR, crate::tpx::NEAREST, crate::tpx::MAP, crate::tpx::MAP_KEY, crate::tpx::LUA, crate::tpx::LUA_KEY]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
-    ("Story", "Skip checkpoint, pass mission, auto-skip on fail, skip cutscenes, reveal map, max skills, block saves", &[62, crate::storyx::PASS, TOGGLE + 28, TOGGLE + 27, crate::storyx::MAP, crate::storyx::SKILLS, crate::storyx::BLOCK_SAVES, SUB + 42]),
+    ("Story", "Skip checkpoint, pass mission, auto-skip on fail, skip cutscenes, reveal map, max skills, block saves", &[62, crate::storyx::PASS, TOGGLE + 28, TOGGLE + 27, crate::storyx::MAP, crate::storyx::SKILLS, crate::storyx::BLOCK_SAVES, crate::storyx::FREEROAM, SUB + 42]),
     ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + crate::toggles::HIDE_PROMPTS, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE]),
     ("Menu", "Menu position, language, keys, plugins, reset everything, unload worldsmith", &[42, 98, SUB + 24, SUB + 52, 80, 91]),
     ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
@@ -1562,8 +1562,8 @@ pub fn tick(g: &Game) {
     let press = KEYS.lock().unwrap().pop_front();
     let mut job: Option<Box<dyn FnOnce() -> String>> = None;
     crate::outfit::note_player(g);
-    crate::bodyscale::tick(g);
-    crate::height::tick(g);
+    crate::perf::time(&crate::perf::SECTIONS[crate::perf::S_BODY], || crate::bodyscale::tick(g));
+    crate::perf::time(&crate::perf::SECTIONS[crate::perf::S_HEIGHT], || crate::height::tick(g));
     crate::race::tick();
     refresh_here(g);
     watch(g);
@@ -2025,6 +2025,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
     }
 }
 
+#[derive(Debug)]
 enum Tail {
     None,
     Toggle(bool),
@@ -2181,7 +2182,7 @@ const PANEL: u32 = 0x1a0f26;
 const DIM: u32 = 0xa898bc;
 
 fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
-    unsafe {
+    {
         let (title, lines, sel, total, first, win, status, hint, foot_keys) = {
             let m = MENU.lock().unwrap();
             let glow = |r: &Row| matches!(r, Row::Action(32)) && TRACKED.load(Ordering::Relaxed);
@@ -2241,6 +2242,30 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             }
             t.as_ref().filter(|(s, at)| !s.is_empty() && (s == "working..." || at.elapsed().as_secs() < 4 + (s.chars().count() / 40) as u64)).map(|(s, _)| s.clone())
         };
+        // Everything the picture depends on. The overlay asks for a frame every 50 ms while the
+        // menu is open; most of those frames are the same picture, and painting it is a device
+        // context, fonts, a DIB and a per-pixel pass. Same key: the last picture, no GDI work.
+        let key = format!(
+            "{title:?}{lines:?}{sel}/{total}/{first}/{win}{status:?}{hint:?}{foot_keys}{toast:?}{client_h}/{}/{}/{}",
+            KEY_OPEN.load(Ordering::Relaxed),
+            crate::padmenu::active(),
+            crate::lang::code()
+        );
+        static FRAME: Mutex<Option<(String, (i32, i32, Vec<u32>))>> = Mutex::new(None);
+        if let Some((k, f)) = FRAME.lock().unwrap().as_ref()
+            && *k == key
+        {
+            return Some(f.clone());
+        }
+        let out = paint_menu(client_h, title, lines, sel, total, first, win, hint, foot_keys, toast);
+        *FRAME.lock().unwrap() = out.clone().map(|f| (key, f));
+        out
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_menu(client_h: i32, title: String, lines: Vec<(bool, String, Tail, bool)>, sel: usize, total: usize, first: usize, win: usize, hint: &'static str, foot_keys: i32, toast: Option<String>) -> Option<(i32, i32, Vec<u32>)> {
+    unsafe {
 
         let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);
         let s = |v: i32| (v as f32 * k).round() as i32;
@@ -2791,6 +2816,12 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
 }
 
 unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
+    let t0 = std::time::Instant::now();
+    unsafe { draw_inner(h, origin, client_w, client_h) };
+    crate::perf::OVERLAY.add(t0.elapsed().as_nanos() as u64);
+}
+
+unsafe fn draw_inner(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
     unsafe {
         let open = MENU.lock().unwrap().open;
         if !open && let Some((w, hh, pixels)) = crate::plugin::render(client_w, client_h) {
@@ -2824,7 +2855,13 @@ unsafe fn upload(h: HWND, dst: POINT, w: i32, hh: i32, pixels: Arc<Vec<u32>>) {
         let size = SIZE { cx: w, cy: hh };
         // A layered window keeps the picture it was given: upload a new one or a new place only.
         let mut uploaded = UPLOADED.lock().unwrap();
-        if uploaded.as_ref().is_some_and(|(p, at, sz)| Arc::ptr_eq(p, &pixels) && (at.x, at.y, sz.cx, sz.cy) == (dst.x, dst.y, size.cx, size.cy)) {
+        // same place and the same picture (the same Arc, or a fresh render with equal pixels: the
+        // chat box, HUD and menu re-render each tick; comparing is far cheaper than the upload)
+        if let Some((p, at, sz)) = uploaded.as_mut()
+            && (at.x, at.y, sz.cx, sz.cy) == (dst.x, dst.y, size.cx, size.cy)
+            && (Arc::ptr_eq(p, &pixels) || **p == *pixels)
+        {
+            *p = pixels;
             return;
         }
         let screen = GetDC(std::ptr::null_mut());
