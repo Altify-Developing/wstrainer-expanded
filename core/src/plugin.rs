@@ -22,7 +22,7 @@ pub mod abi {
 
     /// Major changes break plugins; minor ones only add fields at the end of `Api`.
     pub const ABI_MAJOR: u32 = 1;
-    pub const ABI_MINOR: u32 = 1;
+    pub const ABI_MINOR: u32 = 2;
     pub const ABI_VERSION: u32 = ABI_MAJOR << 16 | ABI_MINOR;
     pub const INIT_SYMBOL: &str = "worldsmith_plugin_init";
 
@@ -197,7 +197,19 @@ pub mod abi {
         /// Script thread: up to `max` peds (`kind` NEARBY_PEDS, the player left out) or vehicles
         /// (NEARBY_VEHICLES) within `r` m of x, y, z, into `out`. Returns how many, or an error.
         pub nearby: unsafe extern "C" fn(h: *mut c_void, kind: u32, x: f32, y: f32, z: f32, r: f32, out: *mut Nearby, max: u32) -> i32,
+
+        // ---- 1.2 ----
+        /// How this plugin's overlay shows: OVERLAY_HIDDEN, OVERLAY_FULL (takes the screen, as
+        /// `overlay_visible(1)`), or OVERLAY_HUD: drawn over the game and the menu's own corner
+        /// pictures without taking the screen. A HUD frame starts transparent; draw only what you
+        /// show and return 0 when there is nothing. HUDs of every plugin are layered together;
+        /// they are not drawn while the menu or a full overlay is up.
+        pub overlay_layer: unsafe extern "C" fn(h: *mut c_void, mode: u32),
     }
+
+    pub const OVERLAY_HIDDEN: u32 = 0;
+    pub const OVERLAY_FULL: u32 = 1;
+    pub const OVERLAY_HUD: u32 = 2;
 
     pub const NEARBY_PEDS: u32 = 0;
     pub const NEARBY_VEHICLES: u32 = 1;
@@ -235,6 +247,8 @@ struct Callback<F> {
 struct Overlay {
     f: Option<(DrawFn, usize)>,
     visible: bool,
+    /// A HUD layer (OVERLAY_HUD), not a full-screen overlay.
+    hud: bool,
     dirty: bool,
     cache: Option<(i32, i32, Arc<Vec<u32>>)>,
 }
@@ -396,6 +410,21 @@ unsafe extern "C" fn api_overlay_visible(h: *mut c_void, on: i32) {
         && let Some(p) = lock(&PLUGINS).get_mut(i)
     {
         p.overlay.visible = on != 0;
+        p.overlay.hud = false;
+        p.overlay.dirty = true;
+        if !p.overlay.visible {
+            p.overlay.cache = None;
+        }
+    }
+    crate::menu::poke();
+}
+
+unsafe extern "C" fn api_overlay_layer(h: *mut c_void, mode: u32) {
+    if let Some(i) = index_of(h)
+        && let Some(p) = lock(&PLUGINS).get_mut(i)
+    {
+        p.overlay.visible = matches!(mode, OVERLAY_FULL | OVERLAY_HUD);
+        p.overlay.hud = mode == OVERLAY_HUD;
         p.overlay.dirty = true;
         if !p.overlay.visible {
             p.overlay.cache = None;
@@ -587,7 +616,8 @@ fn ui_state_for(me: Option<usize>) -> u32 {
     if crate::chat::visible() {
         b |= UI_CHAT_VISIBLE;
     }
-    let other_plugin = lock(&PLUGINS).iter().enumerate().any(|(i, p)| Some(i) != me && p.overlay.visible);
+    // a HUD layer leaves the screen to everyone else
+    let other_plugin = lock(&PLUGINS).iter().enumerate().any(|(i, p)| Some(i) != me && p.overlay.visible && !p.overlay.hud);
     if other_plugin {
         b |= UI_OTHER_OVERLAY;
     }
@@ -870,6 +900,7 @@ fn new_api(handle: *mut c_void) -> Box<Api> {
         place_entity: api_place_entity,
         ped_action: api_ped_action,
         nearby: api_nearby,
+        overlay_layer: api_overlay_layer,
     })
 }
 
@@ -1134,19 +1165,98 @@ pub fn on_key(vk: u16, down: bool, alt: bool) -> bool {
     keys.into_iter().any(|(f, user)| enter("plugin key", || unsafe { f(user as *mut c_void, u32::from(vk), i32::from(down), i32::from(alt)) }) == 1)
 }
 
-/// Whether a plugin overlay is up (menu.rs keeps the overlay window ticking).
+/// Whether a plugin overlay or HUD is up (menu.rs keeps the overlay window ticking).
 pub fn overlay_visible() -> bool {
     OPEN.load(Ordering::SeqCst) && PLUGINS.try_lock().is_ok_and(|p| p.iter().any(|p| p.overlay.visible && p.overlay.f.is_some()))
 }
 
-/// Overlay window thread (menu.rs draw): the first visible plugin overlay's picture, full client size.
+/// The pictures of every HUD layer that drew something, full client size, in load order.
+pub fn render_huds(client_w: i32, client_h: i32) -> Vec<Arc<Vec<u32>>> {
+    if !OPEN.load(Ordering::SeqCst) || client_w <= 0 || client_h <= 0 {
+        return Vec::new();
+    }
+    let huds: Vec<(usize, DrawFn, usize, Option<Arc<Vec<u32>>>)> = match PLUGINS.try_lock() {
+        Ok(ps) => ps
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.overlay.visible && p.overlay.hud)
+            .filter_map(|(i, p)| {
+                let (f, user) = p.overlay.f?;
+                let fresh = !p.overlay.dirty && p.overlay.cache.as_ref().is_some_and(|c| (c.0, c.1) == (client_w, client_h));
+                Some((i, f, user, if fresh { p.overlay.cache.as_ref().map(|c| c.2.clone()) } else { None }))
+            })
+            .collect(),
+        Err(_) => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for (i, f, user, cached) in huds {
+        if let Some(c) = cached {
+            if !c.is_empty() {
+                out.push(c);
+            }
+            continue;
+        }
+        // nothing drawn: an empty picture is cached so the frame is not composited for it
+        let px = Arc::new(draw_into(f, user, client_w, client_h).unwrap_or_default());
+        if let Some(p) = lock(&PLUGINS).get_mut(i) {
+            p.overlay.dirty = false;
+            p.overlay.cache = Some((client_w, client_h, px.clone()));
+        }
+        if !px.is_empty() {
+            out.push(px);
+        }
+    }
+    out
+}
+
+/// One full-client picture: the menu's own picture (`base`: x, y in the client, w, h, pixels)
+/// with the HUD layers over it. Premultiplied BGRA, source over.
+pub fn compose(client_w: i32, client_h: i32, base: Option<(i32, i32, i32, i32, &[u32])>, huds: &[Arc<Vec<u32>>]) -> Vec<u32> {
+    let (cw, ch) = (client_w.max(0) as usize, client_h.max(0) as usize);
+    let mut out = vec![0u32; cw * ch];
+    if let Some((x0, y0, w, h, px)) = base {
+        for y in 0..h.max(0) {
+            let ty = y0 + y;
+            if ty < 0 || ty as usize >= ch {
+                continue;
+            }
+            for x in 0..w.max(0) {
+                let tx = x0 + x;
+                if tx >= 0 && (tx as usize) < cw
+                    && let Some(&p) = px.get((y * w + x) as usize)
+                {
+                    out[ty as usize * cw + tx as usize] = p;
+                }
+            }
+        }
+    }
+    let n = out.len();
+    for hud in huds.iter().filter(|h| h.len() == n) {
+        for (d, &s) in out.iter_mut().zip(hud.iter()) {
+            let a = s >> 24;
+            if a == 0 {
+                continue;
+            }
+            if a == 255 {
+                *d = s;
+                continue;
+            }
+            let inv = 255 - a;
+            let ch = |sh: u32| ((s >> sh & 0xff) + (*d >> sh & 0xff) * inv / 255).min(255) << sh;
+            *d = ch(24) | ch(16) | ch(8) | ch(0);
+        }
+    }
+    out
+}
+
+/// Overlay window thread (menu.rs draw): the first visible full-screen plugin overlay's picture.
 pub fn render(client_w: i32, client_h: i32) -> Option<(i32, i32, Arc<Vec<u32>>)> {
     if !OPEN.load(Ordering::SeqCst) || client_w <= 0 || client_h <= 0 {
         return None;
     }
     let (i, f, user, cached) = {
         let ps = PLUGINS.try_lock().ok()?;
-        let (i, p) = ps.iter().enumerate().find(|(_, p)| p.overlay.visible && p.overlay.f.is_some())?;
+        let (i, p) = ps.iter().enumerate().find(|(_, p)| p.overlay.visible && !p.overlay.hud && p.overlay.f.is_some())?;
         let (f, user) = p.overlay.f?;
         let fresh = !p.overlay.dirty && p.overlay.cache.as_ref().is_some_and(|c| (c.0, c.1) == (client_w, client_h));
         (i, f, user, if fresh { p.overlay.cache.clone() } else { None })
@@ -1409,12 +1519,13 @@ mod tests {
 
     #[test]
     fn abi_1_1_keeps_1_0_plugins() {
-        assert_eq!(ABI_VERSION, 1 << 16 | 1);
+        assert_eq!(ABI_VERSION, 1 << 16 | 2);
         assert!(compatible(1 << 16), "a 1.0 plugin still loads");
         assert!(compatible(1 << 16 | 1));
         // 1.1 fields come after every 1.0 field: a 1.0 plugin's smaller table is a prefix
         assert!(std::mem::offset_of!(Api, spawn_ped) > std::mem::offset_of!(Api, ground_z));
-        assert_eq!(std::mem::offset_of!(Api, nearby) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
+        assert!(std::mem::offset_of!(Api, overlay_layer) > std::mem::offset_of!(Api, nearby), "1.2 after 1.1");
+        assert_eq!(std::mem::offset_of!(Api, overlay_layer) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
         assert_eq!(std::mem::size_of::<Nearby>(), 40);
     }
 
@@ -1472,6 +1583,50 @@ mod tests {
         let mut out = [Nearby::default(); 4];
         let a = new_api(std::ptr::null_mut());
         assert_eq!(unsafe { (a.nearby)(a.handle, 0, 0.0, 0.0, 0.0, 10.0, out.as_mut_ptr(), 4) }, ERR_BAD_ARGS, "bad handle");
+    }
+
+    #[test]
+    fn huds_layer_over_the_menu_picture() {
+        // a 4 x 2 client, the menu's 2 x 1 picture at (1, 1)
+        let base = [0xff00_00ffu32, 0x8000_0080];
+        let hud = Arc::new(vec![0, 0xffff_ffff, 0, 0, 0, 0, 0x8080_0000, 0]);
+        let out = compose(4, 2, Some((1, 1, 2, 1, &base)), &[hud]);
+        assert_eq!(out[1], 0xffff_ffff, "opaque HUD pixel");
+        assert_eq!(out[5], 0xff00_00ff, "menu pixel where the HUD is clear");
+        // half red over half blue: premultiplied source over
+        assert_eq!(out[6], 0xbf80_003f);
+        assert_eq!(out[0], 0, "clear stays clear");
+        let wrong = Arc::new(vec![0xffff_ffff; 3]);
+        assert_eq!(compose(4, 2, None, &[wrong]), vec![0; 8], "a HUD of another size is skipped");
+        let off = compose(2, 1, Some((1, 0, 2, 1, &base)), &[]);
+        assert_eq!(off, [0, 0xff00_00ff], "clipped at the edge");
+    }
+
+    #[test]
+    fn a_hud_does_not_take_the_screen() {
+        let _serial = serial();
+        OPEN.store(true, Ordering::SeqCst);
+        let index = {
+            let mut ps = lock(&PLUGINS);
+            let i = ps.len();
+            ps.push(Plugin { file: "hud".into(), name: "hud".into(), version: String::new(), description: "", module: 0, shutdown: None, unloading: None, api: new_api(handle_of(i)), overlay: Overlay::default(), key: 0, settings: Vec::new(), dead: false });
+            i
+        };
+        let a = unsafe { &*(api_of(index) as *const Api) };
+        unsafe extern "C" fn draw(_: *mut c_void, _: *mut Frame) -> i32 {
+            0
+        }
+        unsafe {
+            (a.on_overlay)(a.handle, draw, std::ptr::null_mut());
+            (a.overlay_layer)(a.handle, OVERLAY_HUD);
+        }
+        assert_eq!(ui_state_for(None) & UI_OTHER_OVERLAY, 0, "others still own the screen");
+        assert!(render(64, 64).is_none(), "not a full overlay");
+        unsafe { (a.overlay_layer)(a.handle, OVERLAY_FULL) };
+        assert_ne!(ui_state_for(None) & UI_OTHER_OVERLAY, 0);
+        unsafe { (a.overlay_layer)(a.handle, OVERLAY_HIDDEN) };
+        kill(index);
+        OPEN.store(false, Ordering::SeqCst);
     }
 
     #[test]
