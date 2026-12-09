@@ -140,7 +140,7 @@ pub fn heading_dir(h: f32) -> [f32; 2] {
 }
 
 /// The road node closest to `xy` and its forward direction, turned to agree with `fw`.
-fn road_node(g: &Game, xy: [f32; 2], z: f32, fw: [f32; 2]) -> Option<([f32; 3], [f32; 2])> {
+pub(crate) fn road_node(g: &Game, xy: [f32; 2], z: f32, fw: [f32; 2]) -> Option<([f32; 3], [f32; 2])> {
     let at = crate::scriptthread::v3([xy[0], xy[1], z]);
     let r = crate::scriptthread::call(move || {
         #[repr(C, align(16))]

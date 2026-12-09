@@ -298,7 +298,7 @@ const TOP: usize = 13;
 const SECTIONS: [(&str, &str, &[usize]); 69] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee, low gravity", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, crate::playerx::MOON, crate::trainerx::FORCE_FIELD, crate::trainerx::KILL_ME, crate::trainerfx::RAGDOLL, SUB + 46, SUB + 47, SUB + 54]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, crate::weaponmods::PART, crate::weaponmods::PART_TOGGLE, crate::trainerx::LOADOUT_SLOT, crate::trainerx::LOADOUT_SAVE, crate::trainerx::LOADOUT_LOAD, crate::trainerx::AIRSTRIKE, SUB + ATTACHMENTS, 190, 199, 192, 191, 197, 198, 200, 194, 195, SUB + 59]),
-    ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD, 202, 203, 204, SUB + 61, SUB + 60]),
+    ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD, crate::vehx::CALLBACK, 202, 203, 204, SUB + 61, SUB + 60]),
     ("Character & body", "Switch character, play as someone else, phone off, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, crate::phone::PHONE_OFF, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37, 242, 181]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards (formation, weapons), nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, crate::guardx::IDS[0], crate::guardx::IDS[1], crate::guardx::IDS[2], crate::guardx::IDS[3], crate::guardx::IDS[4], crate::guardx::IDS[5], 54, SUB + 66, 235, SUB + 64]),
     ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props, wind, blackout, calm water", &[55, 41, TOGGLE + 22, 31, TOGGLE + 15, crate::worldx::TIME_LOCK, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT, crate::worldx::WAVES, crate::trainerx::TIME_SCALE, crate::trainerx::SNOW, crate::trainerx::LIGHTNING, crate::trainerfx::TIMECYCLE, crate::trainerfx::POSTFX, crate::trainerfx::WAVE, crate::racers::IDS[0], crate::racers::IDS[1], crate::racers::IDS[2], crate::racers::IDS[3], crate::racers::IDS[4], SUB + 62, SUB + 63, SUB + 52, 230, 231, 236, SUB + 65, SUB + 55]),
@@ -310,7 +310,7 @@ const SECTIONS: [(&str, &str, &[usize]); 69] = [
     ("Menu", "Menu position, language, game speed with the menu open, keys, every value, reset everything, unload worldsmith", &[42, 98, SUB + 24, SUB + 68, 80, 91, NUMBER + crate::values::MENU_SPEED, SUB + ALL_VALUES]),
     ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
     ("Bullets", "Fire, explosive and nuke bullets, teleport gun, fun guns", &[TOGGLE + 37, TOGGLE + 10, 193, 196, 201]),
-    ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot, map mark", &[71, 22, 34, 20, 21, 32, 72, 208, 209]),
+    ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot, map mark", &[71, crate::vehx::CALLBACK, 22, 34, 20, 21, 32, 72, 208, 209]),
     ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous, drift, seat belt, drive on water, horn boost", &[30, 36, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7, crate::vehx::DRIFT, crate::vehx::BELT, crate::vehx::WATER, crate::vehx::HORN, crate::trainerx::AUTO_FLIP, crate::trainerx::STOP_CAR, crate::trainerx::CAR_HOP, crate::trainerfx::VEH_GUNS, crate::trainerfx::VEH_GUN_WEAPON, 207, 205]),
     ("Vehicle looks", "Clean or filthy, random looks, paint, rainbow paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, crate::vehx::RAINBOW, 18, 16, 17, 12, crate::vehlooks::IDS[0], crate::vehlooks::IDS[1], crate::vehlooks::IDS[2], crate::vehlooks::IDS[3], crate::vehlooks::IDS[4], 206]),
     ("Controls", "Engine, lights, doors, hazard lights, speedometer, flying car", &[67, 68, 69, 70, crate::trainerx::WINDOWS, crate::trainerfx::RADIO, crate::trainerfx::RADIO_SKIP, TOGGLE + 31, 219]),
@@ -1194,11 +1194,17 @@ pub(crate) fn spawn_unique(g: &Game, name: &str, hash: u64, size: f32, set: &str
         let v = crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed);
         let n = if v != 0 { crate::spawn::apply_vehicle_preset(g, v, item) } else { 0 };
         if n > 0 {
+            crate::pegasus::adopt(g, v, name);
         }
         return if n > 0 { format!("{r}, {set}") } else { format!("{r} ({set} {})", tr("not applied")) };
     }
     let v = crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed);
-    if v != 0 && crate::spawn::install_item(g, v, item) { format!("{r}, {set}") } else { format!("{r} ({set} {})", tr("not installed")) }
+    let ok = v != 0 && crate::spawn::install_item(g, v, item);
+    if ok {
+        // the installed set must not bring a tracker back
+        crate::pegasus::adopt(g, v, name);
+    }
+    if ok { format!("{r}, {set}") } else { format!("{r} ({set} {})", tr("not installed")) }
 }
 
 pub(crate) fn spawn_entry(g: &Game, kind: Kind, name: &str, hash: u64, size: f32) -> String {
@@ -1222,6 +1228,7 @@ pub(crate) fn spawn_entry(g: &Game, kind: Kind, name: &str, hash: u64, size: f32
         if let Some(v) = crate::spawn::spawn_vehicle_real(g, model, at, dir) {
             crate::nap(std::time::Duration::from_millis(1500));
             crate::spawn::vehicle_to_world(g, v, at, dir);
+            crate::pegasus::adopt(g, v, name);
             if crate::vehicle::air_start(g, v, model) {
                 return tr("spawned {name} in the air").replacen("{name}", name, 1);
             }

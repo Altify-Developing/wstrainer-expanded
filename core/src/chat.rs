@@ -49,8 +49,8 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 85] = [
-    "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
+const COMMANDS: [&str; 86] = [
+    "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "callcar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "face", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
     // dev verbs (bodyscale::run_line, director, moves, ...)
     "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole",
@@ -59,7 +59,7 @@ const COMMANDS: [&str; 85] = [
 const HELP: [&str; 10] = [
     "/passmission, /skipobj, /unlock map|skills, /maxskills, /nosave (game saves blocked during story actions)",
     "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
-    "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /dv, /fix, /clean, /flip",
+    "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /callcar [list|n], /dv, /fix, /clean, /flip",
     "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
     "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
     "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
@@ -560,6 +560,8 @@ fn run(g: &Game, line: &str) -> String {
         ("sky" | "skyv" | "tpv" | "tpnear" | "map", _) => crate::tpx::run_line(g, &std::iter::once(cmd.as_str()).chain(args.iter().copied()).collect::<Vec<_>>()),
         ("car" | "spawn" | "veh", _) => spawn_car(g, rest, false),
         ("givecar", _) => spawn_car(g, rest, true),
+        ("callcar", ["list", ..]) => crate::pegasus::list(g),
+        ("callcar", _) => crate::pegasus::call_back(g, rest),
         ("dv" | "delveh", _) => delete_vehicle(g),
         ("fix" | "repair", _) => row(g, "Fix vehicle"),
         ("clean", _) => toggle("Always clean vehicle"),

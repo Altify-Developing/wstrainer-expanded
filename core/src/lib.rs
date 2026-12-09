@@ -112,6 +112,7 @@ mod trainerfx;
 mod tpx;
 mod racers;
 mod locations;
+mod pegasus;
 mod plugin;
 
 use std::path::PathBuf;
