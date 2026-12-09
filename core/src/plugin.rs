@@ -22,7 +22,7 @@ pub mod abi {
 
     /// Major changes break plugins; minor ones only add fields at the end of `Api`.
     pub const ABI_MAJOR: u32 = 1;
-    pub const ABI_MINOR: u32 = 5;
+    pub const ABI_MINOR: u32 = 6;
     pub const ABI_VERSION: u32 = ABI_MAJOR << 16 | ABI_MINOR;
     pub const INIT_SYMBOL: &str = "worldsmith_plugin_init";
 
@@ -227,6 +227,16 @@ pub mod abi {
         /// Not on the script thread: dresses a ped this plugin spawned in an outfit (the game's
         /// outfit hash, as GET_EQUIPPED_OUTFIT_FOR_PED gives it).
         pub ped_outfit: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, outfit: u32) -> i32,
+
+        // ---- 1.6 ----
+        /// Not on the script thread: the player's look to `sink`, as `S=<sizes>;K=<kits>`: the
+        /// body and face slider code (bodyscale) and the worn kits `kit:variant,...` (hex), body
+        /// parts left out (so clothes taken off are simply missing).
+        pub player_look: unsafe extern "C" fn(h: *mut c_void, sink: Sink, ctx: *mut c_void) -> i32,
+        /// Not on the script thread: gives a ped this plugin spawned a look in that form. `S=`
+        /// sets its own body and face sizes (other peds of the model keep theirs), `S=` empty takes
+        /// them away; `K=` undresses it and puts those kits on. A part left out is left alone.
+        pub ped_look: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, look: Str) -> i32,
     }
 
     pub const OVERLAY_HIDDEN: u32 = 0;
@@ -321,6 +331,45 @@ static PED_MOVES: Mutex<Vec<PedMove>> = Mutex::new(Vec::new());
 static PED_MOVES_BUSY: AtomicBool = AtomicBool::new(false);
 /// Seat orders: (ped, vehicle, seat).
 static PED_SEATS: Mutex<Vec<([u64; 2], [u64; 2], i32)>> = Mutex::new(Vec::new());
+
+/// Plugin peds that got sizes of their own: (handle, address), let go when the ped is deleted.
+static SIZED: Mutex<Vec<([u64; 2], u64)>> = Mutex::new(Vec::new());
+const MAX_LOOK: usize = 2048;
+const MAX_KITS: usize = 96;
+
+/// A look string's parts: the size code (Some("") to clear) and the kits.
+fn parse_look(look: &str) -> Result<(Option<String>, Option<Vec<(u32, u32)>>), ()> {
+    if look.len() > MAX_LOOK {
+        return Err(());
+    }
+    let (mut sizes, mut kits) = (None, None);
+    for part in look.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.split_once('=') {
+            Some(("S", v)) => {
+                if !v.chars().all(|c| c.is_ascii_hexdigit() || c == '/') || v.len() > 64 {
+                    return Err(());
+                }
+                sizes = Some(v.to_string());
+            }
+            Some(("K", v)) => {
+                let k: Vec<(u32, u32)> = v
+                    .split(',')
+                    .filter(|x| !x.is_empty())
+                    .map(|x| {
+                        let (a, b) = x.split_once(':').ok_or(())?;
+                        Ok((u32::from_str_radix(a, 16).map_err(|_| ())?, u32::from_str_radix(b, 16).map_err(|_| ())?))
+                    })
+                    .collect::<Result<_, ()>>()?;
+                if k.len() > MAX_KITS {
+                    return Err(());
+                }
+                kits = Some(k);
+            }
+            _ => return Err(()),
+        }
+    }
+    Ok((sizes, kits))
+}
 
 /// Vehicles from the trainer's spawn: (handle, address), for its delete by address.
 static VEH_ADDR: Mutex<Vec<([u64; 2], u64)>> = Mutex::new(Vec::new());
@@ -932,11 +981,58 @@ unsafe extern "C" fn api_ped_outfit(h: *mut c_void, e0: u64, e1: u64, outfit: u3
     i32::from(crate::outfit::wear_hash(&g, [e0, e1], outfit))
 }
 
+unsafe extern "C" fn api_player_look(_h: *mut c_void, sink: Sink, ctx: *mut c_void) -> i32 {
+    if crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    let Some(g) = game() else { return ERR_NOT_READY };
+    let Ok(me) = crate::game::player_ped(&g) else { return ERR_NOT_READY };
+    let kits = crate::outfit::worn_kits(&g, me).iter().map(|(k, v)| format!("{k:x}:{v:x}")).collect::<Vec<_>>().join(",");
+    give(sink, ctx, &format!("S={};K={kits}", crate::bodyscale::player_code()));
+    OK
+}
+
+unsafe extern "C" fn api_ped_look(h: *mut c_void, e0: u64, e1: u64, look: Str) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    if owned_kind(plugin, [e0, e1]) != Some(false) {
+        return ERR_BAD_ARGS;
+    }
+    let Ok((sizes, kits)) = parse_look(&unsafe { s(look) }) else { return ERR_BAD_ARGS };
+    if crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    let Some(g) = game() else { return ERR_NOT_READY };
+    let ped = [e0, e1];
+    let Some(addr) = crate::outfit::entity_of(&g, ped) else { return 0 };
+    if let Some(code) = sizes {
+        let model = crate::bodyscale::model_of(&g, addr).unwrap_or(0);
+        if !crate::bodyscale::set_ped_sizes(addr, model, (!code.is_empty()).then_some(code.as_str())) {
+            log!("plugin ped_look: every plugin size slot is in use");
+        }
+        let mut sized = lock(&SIZED);
+        sized.retain(|x| x.0 != ped);
+        if !code.is_empty() {
+            sized.push((ped, addr));
+        }
+    }
+    if let Some(kits) = kits {
+        crate::outfit::undress(&g, addr, ped);
+        crate::outfit::wear_kits(&g, ped, &kits);
+    }
+    OK
+}
+
 unsafe extern "C" fn api_delete_entity(h: *mut c_void, e0: u64, e1: u64) -> i32 {
     let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
     let Some(vehicle) = owned_kind(plugin, [e0, e1]) else { return ERR_BAD_ARGS };
     if crate::scriptthread::on_script_thread() {
         return ERR_WRONG_THREAD;
+    }
+    // a ped with sizes of its own gives its size slot back first
+    let sized = lock(&SIZED).iter().find(|x| x.0 == [e0, e1]).map(|x| x.1);
+    if let Some(a) = sized {
+        crate::bodyscale::set_ped_sizes(a, 0, None);
+        lock(&SIZED).retain(|x| x.0 != [e0, e1]);
     }
     let gone = if vehicle {
         let addr = lock(&VEH_ADDR).iter().find(|v| v.0 == [e0, e1]).map(|v| v.1);
@@ -1085,6 +1181,8 @@ fn new_api(handle: *mut c_void) -> Box<Api> {
         set_vehicle_paint: api_set_vehicle_paint,
         ped_seat: api_ped_seat,
         ped_outfit: api_ped_outfit,
+        player_look: api_player_look,
+        ped_look: api_ped_look,
     })
 }
 
@@ -1293,6 +1391,9 @@ pub fn unload_all() {
     lock(&VEH_ADDR).clear();
     lock(&PED_MOVES).clear();
     lock(&PED_SEATS).clear();
+    for (_, a) in std::mem::take(&mut *lock(&SIZED)) {
+        crate::bodyscale::set_ped_sizes(a, 0, None);
+    }
     let plugins = std::mem::take(&mut *lock(&PLUGINS));
     lock(&LISTED).clear();
     if stuck {
@@ -1710,7 +1811,7 @@ mod tests {
 
     #[test]
     fn abi_1_1_keeps_1_0_plugins() {
-        assert_eq!(ABI_VERSION, 1 << 16 | 5);
+        assert_eq!(ABI_VERSION, 1 << 16 | 6);
         assert!(compatible(1 << 16), "a 1.0 plugin still loads");
         assert!(compatible(1 << 16 | 1));
         // 1.1 fields come after every 1.0 field: a 1.0 plugin's smaller table is a prefix
@@ -1719,7 +1820,8 @@ mod tests {
         assert!(std::mem::offset_of!(Api, ped_move) > std::mem::offset_of!(Api, overlay_layer), "1.3 after 1.2");
         assert!(std::mem::offset_of!(Api, vehicle_paint) > std::mem::offset_of!(Api, ped_move), "1.4 after 1.3");
         assert!(std::mem::offset_of!(Api, ped_outfit) > std::mem::offset_of!(Api, ped_seat), "1.5 after 1.4");
-        assert_eq!(std::mem::offset_of!(Api, ped_outfit) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
+        assert!(std::mem::offset_of!(Api, player_look) > std::mem::offset_of!(Api, ped_outfit), "1.6 after 1.5");
+        assert_eq!(std::mem::offset_of!(Api, ped_look) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
         assert_eq!(std::mem::size_of::<Nearby>(), 40);
     }
 
@@ -1775,6 +1877,9 @@ mod tests {
             assert_eq!((a.set_vehicle_paint)(a.handle, 8, 9, 0), ERR_BAD_ARGS, "no paint given");
             assert_eq!((a.ped_outfit)(a.handle, 8, 9, 7), ERR_BAD_ARGS, "a vehicle wears no outfit");
             assert_eq!((a.ped_outfit)(a.handle, 5, 6, 0), ERR_BAD_ARGS, "no outfit given");
+            assert_eq!((a.ped_look)(a.handle, 8, 9, Str::new("S=")), ERR_BAD_ARGS, "a vehicle has no look");
+            assert_eq!((a.ped_look)(a.handle, 5, 6, Str::new("X=1")), ERR_BAD_ARGS, "unknown part");
+            assert_eq!((a.ped_look)(a.handle, 5, 6, Str::new("K=zz:1")), ERR_BAD_ARGS, "bad kit");
         }
         assert_eq!(lock(&PED_MOVES).iter().filter(|m| m.0 == [5, 6]).map(|m| m.2).collect::<Vec<_>>(), [2.0], "the latest order replaces the waiting one");
         unsafe {
@@ -1837,6 +1942,16 @@ mod tests {
         unsafe { (a.overlay_layer)(a.handle, OVERLAY_HIDDEN) };
         kill(index);
         OPEN.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn looks_parse_strictly() {
+        assert_eq!(parse_look("S=7444/5555;K=1a:2,ff:0"), Ok((Some("7444/5555".into()), Some(vec![(0x1a, 2), (0xff, 0)]))));
+        assert_eq!(parse_look("K="), Ok((None, Some(vec![]))), "no clothes at all");
+        assert_eq!(parse_look("S="), Ok((Some(String::new()), None)), "sizes cleared");
+        assert!(parse_look("S=../x").is_err());
+        assert!(parse_look(&format!("K={}", vec!["1:1"; MAX_KITS + 1].join(","))).is_err());
+        assert!(parse_look(&"S=1".repeat(1000)).is_err());
     }
 
     #[test]
