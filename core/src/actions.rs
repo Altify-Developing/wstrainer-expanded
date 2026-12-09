@@ -908,6 +908,15 @@ fn play_list(g: &Game, i: usize, others: Vec<u64>, all: bool, owner: Owner) -> S
 
 /// dances.rs: plays one numbered variant (a scenario, or a looped clip whose dict is loaded first)
 /// on you, or on the nearby people when `all`.
+/// Plays one numbered variant on one ped (entity address), not on the player.
+pub(crate) fn play_variant_on(g: &Game, name: &str, v: crate::dances::V, ped: u64) -> String {
+    let kind = match v {
+        crate::dances::V::S(n) => Scenario(joaat(n)),
+        crate::dances::V::C(d, c) => Anim(joaat(d), joaat(c), LOOP),
+    };
+    play_kind(g, name, kind, vec![ped], true, Owner::Ped(ped))
+}
+
 pub(crate) fn play_variant(g: &Game, name: &str, v: crate::dances::V, all: bool) -> String {
     let kind = match v {
         crate::dances::V::S(n) => Scenario(joaat(n)),

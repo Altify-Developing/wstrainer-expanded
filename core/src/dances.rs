@@ -42,6 +42,15 @@ pub fn cmd(g: &Game, f: &str, rest: &[&str], all: bool) -> Option<String> {
     })
 }
 
+/// A variant by name for a ped that is not the player (plugin puppets): `twerk:3`, `twerk 3` or
+/// `twerk` (the first). Its label and what it plays.
+pub(crate) fn variant_of(name: &str) -> Option<(String, V)> {
+    let (f, n) = name.split_once([':', ' ']).map_or((name, "1"), |(f, n)| (f, n.trim()));
+    let list = family(f)?;
+    let k = n.parse::<usize>().ok().filter(|k| (1..=list.len()).contains(k))?;
+    Some((format!("{f}:{k} {}", list[k - 1].0), list[k - 1].1))
+}
+
 /// `twerk:3` style names (act, /e): Some when the part before ':' is a family.
 pub fn run_name(g: &Game, name: &str, all: bool) -> Option<String> {
     let (f, n) = name.split_once(':')?;
