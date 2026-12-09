@@ -95,6 +95,7 @@ mod tpx;
 mod racers;
 mod lua;
 mod luaconsole;
+mod plugin;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -168,7 +169,7 @@ fn join_within(v: Vec<JoinHandle<()>>, wait: Duration, tick: impl Fn()) -> usize
 /// Keeps this DLL mapped for the rest of the process (the loader's FreeLibrary then does
 /// nothing), so a thread left running after unload executes valid code. Costs one core image
 /// per such unload; the next hot reload loads its own copy (stress4).
-fn pin_module() -> bool {
+pub(crate) fn pin_module() -> bool {
     use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW};
     let mut h = std::ptr::null_mut();
     let at = pin_module as *const () as *const u16;
@@ -249,6 +250,8 @@ pub extern "C" fn ws_stop() {
     if let Some(worker) = WORKER.lock().unwrap().take() {
         let _ = worker.join();
     }
+    // plugins first: their callbacks run on the hooks removed below
+    plugin::unload_all();
     // end the robberies and random events we started while the script thread still runs jobs
     stop_started_at_unload();
     // they notice STOP through nap() and their 1 s script-thread waits within a few seconds; one
@@ -333,6 +336,7 @@ fn run() {
     guard("altmap load", altmap::load);
     guard("luaconsole load", luaconsole::load);
     props::load();
+    guard("plugins load", || plugin::load_all(&g));
     // spawned.txt: drop records earlier sessions left and those already deleted
     guard("spawned.txt trim", || spawn::trim_at_load(&g));
 
@@ -360,6 +364,7 @@ fn run() {
             robbery::tick(&g);
             racers::tick(&g);
             lua::tick(&g);
+            plugin::tick(&g);
             nosave::tick();
             events::tick(&g);
             spawn::trim_tick();

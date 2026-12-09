@@ -506,6 +506,9 @@ fn key_label(k: u16) -> String {
 /// The dev command channels' dispatch: dir / tp (director), event, rob, combat, the rest
 /// bodyscale::run_line (act, pose, group, scene, move, size, height, undress, restore, nat, menu...).
 pub(crate) fn dev(g: &Game, line: &str) -> String {
+    if let Some(r) = crate::plugin::verb(true, line) {
+        return r;
+    }
     let w: Vec<&str> = line.split_whitespace().collect();
     match w.first().copied() {
         Some("dir") => crate::director::devcmd(g, &w[1..]),
@@ -524,14 +527,22 @@ pub(crate) fn dev(g: &Game, line: &str) -> String {
     }
 }
 
+/// A chat line run for a plugin (plugin.rs).
+pub(crate) fn run_line(g: &Game, line: &str) -> String {
+    run(g, line)
+}
+
 /// One typed line: its output (lines separated by '\n').
 fn run(g: &Game, line: &str) -> String {
+    if let Some(r) = crate::plugin::verb(false, line) {
+        return r;
+    }
     let line = line.trim().trim_start_matches('/').trim();
     let (cmd, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(c, r)| (c, r.trim()));
     let cmd = cmd.to_ascii_lowercase();
     let args: Vec<&str> = rest.split_whitespace().collect();
     match (cmd.as_str(), args.as_slice()) {
-        ("help" | "?" | "commands", _) => HELP.join("\n"),
+        ("help" | "?" | "commands", _) => HELP.iter().map(|s| s.to_string()).chain(crate::plugin::verb_help()).collect::<Vec<_>>().join("\n"),
         ("clear", _) => {
             chat().log.clear();
             String::new()

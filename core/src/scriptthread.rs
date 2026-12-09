@@ -117,6 +117,7 @@ extern "system" fn on_tick() {
                 crate::character::tick();
                 crate::worldx::frame();
                 crate::guard("lua frame", crate::lua::frame);
+                crate::guard("plugin frame", crate::plugin::frame);
             }
             run_affine();
             crate::people::tick();

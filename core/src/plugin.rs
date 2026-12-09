@@ -1,0 +1,1011 @@
+// worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
+
+//! Plugin DLLs: every `*.dll` in `mods\worldsmith\plugins\` is loaded after core init and gets a
+//! versioned C ABI table (`abi::Api`) through its `worldsmith_plugin_init`. Plugins register
+//! per-frame script-thread ticks, an overlay picture, a key handler, chat and devcmd verbs, and
+//! call natives, teleport, settings and the rest through the table. Every call into a plugin is
+//! guarded against panics and counted; unload (core unload or hot swap) closes the gate, waits
+//! for calls in flight, calls each plugin's shutdown, then frees the DLLs before the hooks go.
+//!
+//! The `abi` module is the contract: plugins copy it (see the altify-map and altify-lua repos).
+
+use crate::locate::Game;
+use crate::log;
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub mod abi {
+    use std::ffi::{c_char, c_void};
+
+    /// Major changes break plugins; minor ones only add fields at the end of `Api`.
+    pub const ABI_MAJOR: u32 = 1;
+    pub const ABI_MINOR: u32 = 0;
+    pub const ABI_VERSION: u32 = ABI_MAJOR << 16 | ABI_MINOR;
+    pub const INIT_SYMBOL: &str = "worldsmith_plugin_init";
+
+    /// UTF-8 text, not NUL terminated. Valid only for the duration of the call it is passed to.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Str {
+        pub ptr: *const u8,
+        pub len: usize,
+    }
+
+    impl Str {
+        pub fn new(s: &str) -> Self {
+            Str { ptr: s.as_ptr(), len: s.len() }
+        }
+        /// # Safety
+        /// `ptr` must point at `len` readable bytes (or be null).
+        pub unsafe fn to_string_lossy(&self) -> String {
+            if self.ptr.is_null() || self.len == 0 {
+                return String::new();
+            }
+            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(self.ptr, self.len) }).into_owned()
+        }
+    }
+
+    /// Receives text the host gives back (setting values, paths, replies).
+    pub type Sink = unsafe extern "C" fn(ctx: *mut c_void, text: Str);
+    /// Per frame on the game script thread: natives may be called synchronously in here.
+    pub type TickFn = unsafe extern "C" fn(user: *mut c_void);
+    /// Overlay window thread. Draw into `frame` (GDI on `hdc` or straight into `bits`,
+    /// premultiplied BGRA, top-down). Return 1 if a picture was drawn, 0 to show nothing.
+    pub type DrawFn = unsafe extern "C" fn(user: *mut c_void, frame: *mut Frame) -> i32;
+    /// Low-level keyboard hook thread: be quick. Return 1 to capture the key (the game and the
+    /// menu do not see it), 0 to pass it on.
+    pub type KeyFn = unsafe extern "C" fn(user: *mut c_void, vk: u32, down: i32, alt: i32) -> i32;
+    /// A chat or devcmd verb on the worker thread. `line` is the whole line (verb first, no
+    /// slash). Write the reply to `sink`. Return 1 if handled, 0 to let the host try others.
+    pub type VerbFn = unsafe extern "C" fn(user: *mut c_void, line: Str, sink: Sink, sink_ctx: *mut c_void) -> i32;
+    /// An async native finished (script thread). `ret` is 4 return slots, null when it failed.
+    pub type NativeDone = unsafe extern "C" fn(user: *mut c_void, ok: i32, ret: *const u64);
+    /// An async teleport or command line finished (worker thread).
+    pub type ReplyFn = unsafe extern "C" fn(user: *mut c_void, text: Str);
+    pub type ShutdownFn = unsafe extern "C" fn();
+
+    pub const VERB_CHAT: u32 = 1;
+    pub const VERB_DEVCMD: u32 = 2;
+    pub const LINE_CHAT: u32 = 0;
+    pub const LINE_DEVCMD: u32 = 1;
+
+    /// `ui_state` bits.
+    pub const UI_MENU_OPEN: u32 = 1;
+    pub const UI_CHAT_TYPING: u32 = 2;
+    pub const UI_CHAT_VISIBLE: u32 = 4;
+    /// Another plugin's (or a host) full-screen overlay is showing.
+    pub const UI_OTHER_OVERLAY: u32 = 8;
+    pub const UI_GAME_FOCUSED: u32 = 16;
+
+    pub const OK: i32 = 1;
+    pub const ERR_NO_NATIVE: i32 = 0;
+    pub const ERR_WRONG_THREAD: i32 = -1;
+    pub const ERR_BAD_ARGS: i32 = -2;
+    pub const ERR_NOT_READY: i32 = -3;
+
+    #[repr(C)]
+    pub struct Frame {
+        /// A memory DC with a 32-bit top-down DIB of `width` x `height` selected.
+        pub hdc: *mut c_void,
+        pub bits: *mut u32,
+        pub width: i32,
+        pub height: i32,
+        /// The game window's client size (the frame covers all of it).
+        pub client_w: i32,
+        pub client_h: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct Player {
+        /// The player ped's game pointer (0 if none).
+        pub ped: u64,
+        /// The vehicle the player is in, 0 on foot.
+        pub vehicle: u64,
+        pub pos: [f32; 3],
+    }
+
+    #[repr(C)]
+    pub struct PluginInfo {
+        /// The ABI_VERSION the plugin was built against.
+        pub abi_version: u32,
+        /// size_of::<PluginInfo>() of the plugin's build.
+        pub size: u32,
+        /// NUL-terminated UTF-8, static for the plugin's life.
+        pub name: *const c_char,
+        pub version: *const c_char,
+        pub description: *const c_char,
+        /// Called once at unload, after the host stopped calling the plugin's callbacks. Join any
+        /// thread the plugin started: its code is unmapped right after.
+        pub shutdown: Option<ShutdownFn>,
+    }
+
+    /// The host's table. Every function takes the plugin's own `handle` first.
+    #[repr(C)]
+    pub struct Api {
+        pub abi_version: u32,
+        pub size: u32,
+        pub handle: *mut c_void,
+        /// NUL-terminated worldsmith core version.
+        pub host_version: *const c_char,
+
+        pub log: unsafe extern "C" fn(h: *mut c_void, text: Str),
+        /// Script thread only (inside a TickFn or NativeDone). `out` gets 4 slots.
+        pub native: unsafe extern "C" fn(h: *mut c_void, id: u64, args: *const u64, argc: u32, out: *mut u64) -> i32,
+        /// Any thread: runs on the next script frame, then calls `done` there.
+        pub native_async: unsafe extern "C" fn(h: *mut c_void, id: u64, args: *const u64, argc: u32, done: Option<NativeDone>, user: *mut c_void) -> i32,
+        pub on_script_thread: unsafe extern "C" fn() -> i32,
+        pub on_tick: unsafe extern "C" fn(h: *mut c_void, f: TickFn, user: *mut c_void) -> i32,
+        pub on_overlay: unsafe extern "C" fn(h: *mut c_void, f: DrawFn, user: *mut c_void) -> i32,
+        /// Show (1) or hide (0) this plugin's overlay. While shown it takes the screen like the map.
+        pub overlay_visible: unsafe extern "C" fn(h: *mut c_void, on: i32),
+        /// The picture changed: the DrawFn is called again on the next overlay tick.
+        pub request_redraw: unsafe extern "C" fn(h: *mut c_void),
+        pub on_key: unsafe extern "C" fn(h: *mut c_void, f: KeyFn, user: *mut c_void) -> i32,
+        /// `flags`: VERB_CHAT | VERB_DEVCMD.
+        pub add_verb: unsafe extern "C" fn(h: *mut c_void, verb: Str, flags: u32, help: Str, f: VerbFn, user: *mut c_void) -> i32,
+        /// 1 and the value to `sink` if the key is set.
+        pub setting_get: unsafe extern "C" fn(h: *mut c_void, key: Str, sink: Sink, ctx: *mut c_void) -> i32,
+        pub setting_set: unsafe extern "C" fn(h: *mut c_void, key: Str, value: Str) -> i32,
+        /// The mod's data folder (mods\worldsmith), no trailing slash.
+        pub data_dir: unsafe extern "C" fn(h: *mut c_void, sink: Sink, ctx: *mut c_void),
+        /// Memory reads, any thread.
+        pub player: unsafe extern "C" fn(h: *mut c_void, out: *mut Player) -> i32,
+        /// Not on the script thread: blocks until done, reply to `sink`.
+        pub teleport: unsafe extern "C" fn(h: *mut c_void, x: f32, y: f32, z: f32, in_vehicle: i32, sink: Option<Sink>, ctx: *mut c_void) -> i32,
+        /// Any thread: queued to the worker, `done` called there.
+        pub teleport_async: unsafe extern "C" fn(h: *mut c_void, x: f32, y: f32, z: f32, in_vehicle: i32, done: Option<ReplyFn>, user: *mut c_void) -> i32,
+        /// Not on the script thread: runs a chat (LINE_CHAT) or devcmd (LINE_DEVCMD) line.
+        pub run_line: unsafe extern "C" fn(h: *mut c_void, kind: u32, line: Str, sink: Option<Sink>, ctx: *mut c_void) -> i32,
+        pub run_line_async: unsafe extern "C" fn(h: *mut c_void, kind: u32, line: Str, done: Option<ReplyFn>, user: *mut c_void) -> i32,
+        /// The menu language's text for an English menu string (the string itself if none).
+        pub translate: unsafe extern "C" fn(h: *mut c_void, text: Str, sink: Sink, ctx: *mut c_void),
+        /// A line in the chat box.
+        pub say: unsafe extern "C" fn(h: *mut c_void, text: Str),
+        pub ui_state: unsafe extern "C" fn(h: *mut c_void) -> u32,
+        /// Claim a virtual key as this plugin's open key (0 releases). 0 if another owner has it.
+        pub claim_key: unsafe extern "C" fn(h: *mut c_void, vk: u32) -> i32,
+        /// 1 if the menu or another plugin owns `vk`.
+        pub key_taken: unsafe extern "C" fn(h: *mut c_void, vk: u32) -> i32,
+        /// The menu's UI font face for the current language.
+        pub font: unsafe extern "C" fn(h: *mut c_void, sink: Sink, ctx: *mut c_void),
+        /// Not on the script thread: the ground height under x, y probing down from `from_z`.
+        pub ground_z: unsafe extern "C" fn(h: *mut c_void, x: f32, y: f32, from_z: f32, out: *mut f32) -> i32,
+    }
+
+    /// Accepts a plugin built against `v`: same major, minor not newer than this host's.
+    pub fn compatible(v: u32) -> bool {
+        v >> 16 == ABI_MAJOR && (v & 0xffff) <= ABI_MINOR
+    }
+}
+
+use abi::*;
+
+// ---------------------------------------------------------------------------------------------
+// state
+
+struct Callback<F> {
+    plugin: usize,
+    f: F,
+    user: usize,
+}
+
+#[derive(Default)]
+struct Overlay {
+    f: Option<(DrawFn, usize)>,
+    visible: bool,
+    dirty: bool,
+    cache: Option<(i32, i32, Arc<Vec<u32>>)>,
+}
+
+struct Plugin {
+    file: String,
+    name: String,
+    version: String,
+    description: &'static str,
+    module: usize,
+    shutdown: Option<ShutdownFn>,
+    api: Box<Api>,
+    overlay: Overlay,
+    key: u32,
+    settings: Vec<(String, String)>,
+}
+
+// the raw pointers in Api are the host's own statics and handles
+unsafe impl Send for Plugin {}
+
+/// Shown in the Plugins menu: loaded ones and files that were refused (with why).
+struct Listed {
+    label: String,
+    help: &'static str,
+}
+
+static PLUGINS: Mutex<Vec<Plugin>> = Mutex::new(Vec::new());
+static LISTED: Mutex<Vec<Listed>> = Mutex::new(Vec::new());
+static TICKS: Mutex<Vec<Callback<TickFn>>> = Mutex::new(Vec::new());
+static KEYS: Mutex<Vec<Callback<KeyFn>>> = Mutex::new(Vec::new());
+static VERBS: Mutex<Vec<(String, u32, String, Callback<VerbFn>)>> = Mutex::new(Vec::new());
+type NativeJob = (u64, Vec<u64>, Option<NativeDone>, usize);
+static NATIVE_Q: Mutex<Vec<NativeJob>> = Mutex::new(Vec::new());
+type WorkJob = Box<dyn FnOnce(&Game) + Send>;
+static WORK_Q: Mutex<Vec<WorkJob>> = Mutex::new(Vec::new());
+static GAME: Mutex<Option<Game>> = Mutex::new(None);
+
+/// Gate for calls into plugin code: closed at unload, then the calls in flight drain.
+static OPEN: AtomicBool = AtomicBool::new(false);
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+/// Bumped at each load so a handle from an earlier load is refused.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+const UNLOAD_WAIT: Duration = Duration::from_secs(5);
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Runs `f` (a call into plugin code) if the gate is open, counted and panic-guarded.
+fn enter<R: Default>(what: &'static str, f: impl FnOnce() -> R) -> R {
+    if !OPEN.load(Ordering::SeqCst) {
+        return R::default();
+    }
+    IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    let r = if OPEN.load(Ordering::SeqCst) { crate::guard(what, f) } else { R::default() };
+    IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    r
+}
+
+/// handle = epoch << 16 | index + 1.
+fn handle_of(i: usize) -> *mut c_void {
+    ((EPOCH.load(Ordering::SeqCst) << 16) | (i as u64 + 1)) as usize as *mut c_void
+}
+
+fn index_of(h: *mut c_void) -> Option<usize> {
+    let h = h as usize as u64;
+    (h >> 16 == EPOCH.load(Ordering::SeqCst) && h & 0xffff != 0).then(|| (h & 0xffff) as usize - 1)
+}
+
+fn game() -> Option<Game> {
+    *lock(&GAME)
+}
+
+unsafe fn s(t: Str) -> String {
+    unsafe { t.to_string_lossy() }
+}
+
+fn give(sink: Sink, ctx: *mut c_void, text: &str) {
+    unsafe { sink(ctx, Str::new(text)) }
+}
+
+pub fn plugins_dir() -> Option<PathBuf> {
+    crate::log::beside("plugins")
+}
+
+fn data_dir_path() -> Option<PathBuf> {
+    crate::log::beside("x").and_then(|p| p.parent().map(PathBuf::from))
+}
+
+// ---------------------------------------------------------------------------------------------
+// the API functions
+
+unsafe extern "C" fn api_log(h: *mut c_void, text: Str) {
+    let name = index_of(h).and_then(|i| lock(&PLUGINS).get(i).map(|p| p.name.clone())).unwrap_or_else(|| "?".into());
+    log!("plugin {name}: {}", unsafe { s(text) });
+}
+
+unsafe extern "C" fn api_native(_h: *mut c_void, id: u64, args: *const u64, argc: u32, out: *mut u64) -> i32 {
+    if !crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    if argc > 32 || (argc > 0 && args.is_null()) {
+        return ERR_BAD_ARGS;
+    }
+    let a = if argc == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(args, argc as usize) } };
+    match crate::scriptthread::native(id, a) {
+        Some(r) => {
+            if !out.is_null() {
+                unsafe { std::ptr::copy_nonoverlapping(r.as_ptr(), out, 4) };
+            }
+            OK
+        }
+        None => ERR_NO_NATIVE,
+    }
+}
+
+unsafe extern "C" fn api_native_async(h: *mut c_void, id: u64, args: *const u64, argc: u32, done: Option<NativeDone>, user: *mut c_void) -> i32 {
+    if index_of(h).is_none() || argc > 32 || (argc > 0 && args.is_null()) {
+        return ERR_BAD_ARGS;
+    }
+    if !crate::scriptthread::is_open() {
+        return ERR_NOT_READY;
+    }
+    let a = if argc == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(args, argc as usize) }.to_vec() };
+    lock(&NATIVE_Q).push((id, a, done, user as usize));
+    OK
+}
+
+unsafe extern "C" fn api_on_script_thread() -> i32 {
+    i32::from(crate::scriptthread::on_script_thread())
+}
+
+unsafe extern "C" fn api_on_tick(h: *mut c_void, f: TickFn, user: *mut c_void) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    lock(&TICKS).push(Callback { plugin, f, user: user as usize });
+    OK
+}
+
+unsafe extern "C" fn api_on_overlay(h: *mut c_void, f: DrawFn, user: *mut c_void) -> i32 {
+    let Some(i) = index_of(h) else { return ERR_BAD_ARGS };
+    match lock(&PLUGINS).get_mut(i) {
+        Some(p) => {
+            p.overlay.f = Some((f, user as usize));
+            OK
+        }
+        None => ERR_BAD_ARGS,
+    }
+}
+
+unsafe extern "C" fn api_overlay_visible(h: *mut c_void, on: i32) {
+    if let Some(i) = index_of(h)
+        && let Some(p) = lock(&PLUGINS).get_mut(i)
+    {
+        p.overlay.visible = on != 0;
+        p.overlay.dirty = true;
+        if !p.overlay.visible {
+            p.overlay.cache = None;
+        }
+    }
+    crate::menu::poke();
+}
+
+unsafe extern "C" fn api_request_redraw(h: *mut c_void) {
+    if let Some(i) = index_of(h)
+        && let Some(p) = lock(&PLUGINS).get_mut(i)
+    {
+        p.overlay.dirty = true;
+    }
+    crate::menu::poke();
+}
+
+unsafe extern "C" fn api_on_key(h: *mut c_void, f: KeyFn, user: *mut c_void) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    lock(&KEYS).push(Callback { plugin, f, user: user as usize });
+    OK
+}
+
+unsafe extern "C" fn api_add_verb(h: *mut c_void, verb: Str, flags: u32, help: Str, f: VerbFn, user: *mut c_void) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    let verb = unsafe { s(verb) }.trim().trim_start_matches('/').to_ascii_lowercase();
+    if verb.is_empty() || verb.contains(char::is_whitespace) || flags & (VERB_CHAT | VERB_DEVCMD) == 0 {
+        return ERR_BAD_ARGS;
+    }
+    let mut v = lock(&VERBS);
+    if v.iter().any(|(w, fl, _, _)| *w == verb && fl & flags != 0) {
+        return ERR_BAD_ARGS;
+    }
+    v.push((verb, flags, unsafe { s(help) }, Callback { plugin, f, user: user as usize }));
+    OK
+}
+
+fn settings_path(file: &str) -> Option<PathBuf> {
+    plugins_dir().map(|d| d.join(format!("{file}.settings.txt")))
+}
+
+fn parse_settings(text: &str) -> Vec<(String, String)> {
+    text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.to_string())).filter(|(k, _)| !k.is_empty()).collect()
+}
+
+fn settings_text(kv: &[(String, String)]) -> String {
+    kv.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
+}
+
+unsafe extern "C" fn api_setting_get(h: *mut c_void, key: Str, sink: Sink, ctx: *mut c_void) -> i32 {
+    let key = unsafe { s(key) };
+    let v = index_of(h).and_then(|i| lock(&PLUGINS).get(i).and_then(|p| p.settings.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())));
+    match v {
+        Some(v) => {
+            give(sink, ctx, &v);
+            OK
+        }
+        None => 0,
+    }
+}
+
+unsafe extern "C" fn api_setting_set(h: *mut c_void, key: Str, value: Str) -> i32 {
+    let (key, value) = unsafe { (s(key), s(value)) };
+    if key.trim().is_empty() || key.contains(['=', '\n', '\r']) || value.contains(['\n', '\r']) {
+        return ERR_BAD_ARGS;
+    }
+    let Some(i) = index_of(h) else { return ERR_BAD_ARGS };
+    let (file, text) = {
+        let mut ps = lock(&PLUGINS);
+        let Some(p) = ps.get_mut(i) else { return ERR_BAD_ARGS };
+        match p.settings.iter_mut().find(|(k, _)| *k == key) {
+            Some(e) if e.1 == value => return OK,
+            Some(e) => e.1 = value,
+            None => p.settings.push((key.trim().to_string(), value)),
+        }
+        (p.file.clone(), settings_text(&p.settings))
+    };
+    match settings_path(&file).map(|p| std::fs::write(p, text)) {
+        Some(Ok(())) => OK,
+        _ => {
+            log!("plugin {file}: could not write its settings");
+            0
+        }
+    }
+}
+
+unsafe extern "C" fn api_data_dir(_h: *mut c_void, sink: Sink, ctx: *mut c_void) {
+    give(sink, ctx, &data_dir_path().map(|p| p.display().to_string()).unwrap_or_default());
+}
+
+fn player_now(g: &Game) -> Option<Player> {
+    let ped = crate::game::player_ped(g).ok()?;
+    let pos = crate::game::world_position(ped)?;
+    // the vehicle lookup may wait on the script thread: never from there
+    let vehicle = if crate::scriptthread::on_script_thread() { 0 } else { crate::vehx::my_vehicle(g).unwrap_or(0) };
+    Some(Player { ped, vehicle, pos })
+}
+
+unsafe extern "C" fn api_player(_h: *mut c_void, out: *mut Player) -> i32 {
+    let Some(g) = game() else { return ERR_NOT_READY };
+    match player_now(&g) {
+        Some(p) if !out.is_null() => {
+            unsafe { *out = p };
+            OK
+        }
+        _ => 0,
+    }
+}
+
+fn teleport_now(g: &Game, p: [f32; 3], car: bool) -> String {
+    let what = format!("{:.1}, {:.1}, {:.1}", p[0], p[1], p[2]);
+    if car { crate::tpx::tpv(g, p, &what) } else { crate::teleports::to_point(g, p, &what) }
+}
+
+unsafe extern "C" fn api_teleport(_h: *mut c_void, x: f32, y: f32, z: f32, in_vehicle: i32, sink: Option<Sink>, ctx: *mut c_void) -> i32 {
+    if crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    if ![x, y, z].iter().all(|c| c.is_finite()) {
+        return ERR_BAD_ARGS;
+    }
+    let Some(g) = game() else { return ERR_NOT_READY };
+    let r = teleport_now(&g, [x, y, z], in_vehicle != 0);
+    if let Some(sink) = sink {
+        give(sink, ctx, &r);
+    }
+    OK
+}
+
+fn queue_reply(done: Option<ReplyFn>, user: usize, job: impl FnOnce(&Game) -> String + Send + 'static) {
+    lock(&WORK_Q).push(Box::new(move |g| {
+        let r = job(g);
+        if let Some(done) = done {
+            enter("plugin reply", || unsafe { done(user as *mut c_void, Str::new(&r)) });
+        }
+    }));
+}
+
+unsafe extern "C" fn api_teleport_async(h: *mut c_void, x: f32, y: f32, z: f32, in_vehicle: i32, done: Option<ReplyFn>, user: *mut c_void) -> i32 {
+    if index_of(h).is_none() || ![x, y, z].iter().all(|c| c.is_finite()) {
+        return ERR_BAD_ARGS;
+    }
+    queue_reply(done, user as usize, move |g| teleport_now(g, [x, y, z], in_vehicle != 0));
+    OK
+}
+
+fn line_now(g: &Game, kind: u32, line: &str) -> String {
+    if kind == LINE_DEVCMD { crate::chat::dev(g, line) } else { crate::chat::run_line(g, line) }
+}
+
+unsafe extern "C" fn api_run_line(_h: *mut c_void, kind: u32, line: Str, sink: Option<Sink>, ctx: *mut c_void) -> i32 {
+    if crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    let Some(g) = game() else { return ERR_NOT_READY };
+    let r = crate::guard("plugin run_line", || line_now(&g, kind, &unsafe { s(line) }));
+    if let Some(sink) = sink {
+        give(sink, ctx, &r);
+    }
+    OK
+}
+
+unsafe extern "C" fn api_run_line_async(h: *mut c_void, kind: u32, line: Str, done: Option<ReplyFn>, user: *mut c_void) -> i32 {
+    if index_of(h).is_none() {
+        return ERR_BAD_ARGS;
+    }
+    let line = unsafe { s(line) };
+    queue_reply(done, user as usize, move |g| line_now(g, kind, &line));
+    OK
+}
+
+unsafe extern "C" fn api_translate(_h: *mut c_void, text: Str, sink: Sink, ctx: *mut c_void) {
+    let t = unsafe { s(text) };
+    give(sink, ctx, crate::lang::lookup(&t).unwrap_or(&t));
+}
+
+unsafe extern "C" fn api_say(_h: *mut c_void, text: Str) {
+    crate::chat::say(&unsafe { s(text) });
+}
+
+fn ui_state_for(me: Option<usize>) -> u32 {
+    let mut b = 0;
+    if crate::menu::is_open() {
+        b |= UI_MENU_OPEN;
+    }
+    if crate::chat::typing() {
+        b |= UI_CHAT_TYPING;
+    }
+    if crate::chat::visible() {
+        b |= UI_CHAT_VISIBLE;
+    }
+    let other_plugin = lock(&PLUGINS).iter().enumerate().any(|(i, p)| Some(i) != me && p.overlay.visible);
+    if other_plugin || crate::altmap::is_open() || crate::luaconsole::is_open() {
+        b |= UI_OTHER_OVERLAY;
+    }
+    if crate::game_focused() {
+        b |= UI_GAME_FOCUSED;
+    }
+    b
+}
+
+unsafe extern "C" fn api_ui_state(h: *mut c_void) -> u32 {
+    ui_state_for(index_of(h))
+}
+
+fn taken_by_host(vk: u32) -> bool {
+    let vk16 = vk as u16;
+    [crate::menu::KEY_OPEN.load(Ordering::Relaxed), crate::menu::KEY_ACT.load(Ordering::Relaxed)].contains(&vk16)
+        || Some(vk16) == crate::luaconsole::active_key()
+        || (crate::altmap::open_key() != 0 && crate::altmap::open_key() == vk16)
+}
+
+fn taken_for(me: Option<usize>, vk: u32) -> bool {
+    vk != 0 && (taken_by_host(vk) || lock(&PLUGINS).iter().enumerate().any(|(i, p)| Some(i) != me && p.key == vk))
+}
+
+unsafe extern "C" fn api_claim_key(h: *mut c_void, vk: u32) -> i32 {
+    let Some(i) = index_of(h) else { return ERR_BAD_ARGS };
+    if taken_for(Some(i), vk) {
+        return 0;
+    }
+    if let Some(p) = lock(&PLUGINS).get_mut(i) {
+        p.key = vk;
+    }
+    OK
+}
+
+unsafe extern "C" fn api_key_taken(h: *mut c_void, vk: u32) -> i32 {
+    i32::from(taken_for(index_of(h), vk))
+}
+
+unsafe extern "C" fn api_font(_h: *mut c_void, sink: Sink, ctx: *mut c_void) {
+    give(sink, ctx, crate::lang::font("Segoe UI"));
+}
+
+unsafe extern "C" fn api_ground_z(_h: *mut c_void, x: f32, y: f32, from_z: f32, out: *mut f32) -> i32 {
+    if crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    let Some(g) = game() else { return ERR_NOT_READY };
+    match crate::spawn::ground_z(&g, x, y, from_z) {
+        Some(z) if !out.is_null() => {
+            unsafe { *out = z };
+            OK
+        }
+        _ => 0,
+    }
+}
+
+static HOST_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
+
+fn new_api(handle: *mut c_void) -> Box<Api> {
+    Box::new(Api {
+        abi_version: ABI_VERSION,
+        size: std::mem::size_of::<Api>() as u32,
+        handle,
+        host_version: HOST_VERSION.as_ptr().cast(),
+        log: api_log,
+        native: api_native,
+        native_async: api_native_async,
+        on_script_thread: api_on_script_thread,
+        on_tick: api_on_tick,
+        on_overlay: api_on_overlay,
+        overlay_visible: api_overlay_visible,
+        request_redraw: api_request_redraw,
+        on_key: api_on_key,
+        add_verb: api_add_verb,
+        setting_get: api_setting_get,
+        setting_set: api_setting_set,
+        data_dir: api_data_dir,
+        player: api_player,
+        teleport: api_teleport,
+        teleport_async: api_teleport_async,
+        run_line: api_run_line,
+        run_line_async: api_run_line_async,
+        translate: api_translate,
+        say: api_say,
+        ui_state: api_ui_state,
+        claim_key: api_claim_key,
+        key_taken: api_key_taken,
+        font: api_font,
+        ground_z: api_ground_z,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// load and unload
+
+fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.encode_wide().chain([0]).collect()
+}
+
+unsafe fn cstr(p: *const std::ffi::c_char) -> String {
+    if p.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned() }
+}
+
+/// Checks a plugin's answer to init: Ok((name, version, description, shutdown)) or why not.
+fn check_info(info: Option<&PluginInfo>) -> Result<(String, String, String, Option<ShutdownFn>), String> {
+    let Some(info) = info else { return Err("init returned nothing (the plugin refused this host)".into()) };
+    if !compatible(info.abi_version) {
+        return Err(format!("built for plugin ABI {}.{}, this worldsmith has {ABI_MAJOR}.{ABI_MINOR}", info.abi_version >> 16, info.abi_version & 0xffff));
+    }
+    if (info.size as usize) < std::mem::size_of::<PluginInfo>() {
+        return Err("plugin info too small".into());
+    }
+    let (name, version, desc) = unsafe { (cstr(info.name), cstr(info.version), cstr(info.description)) };
+    if name.trim().is_empty() {
+        return Err("plugin has no name".into());
+    }
+    Ok((name, version, desc, info.shutdown))
+}
+
+fn refuse(file: &str, why: &str) {
+    log!("plugins: {file} not loaded: {why}");
+    lock(&LISTED).push(Listed { label: format!("{file}: {} ({why})", crate::lang::tr("not loaded")), help: "" });
+}
+
+/// After core init (lib.rs run): load every DLL in the plugins folder.
+pub fn load_all(g: &Game) {
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    *lock(&GAME) = Some(*g);
+    EPOCH.fetch_add(1, Ordering::SeqCst);
+    OPEN.store(true, Ordering::SeqCst);
+    let Some(dir) = plugins_dir() else { return };
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll"))).collect();
+    files.sort();
+    for path in files {
+        let file = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let index = lock(&PLUGINS).len();
+        if index >= MAX_ROWS {
+            refuse(&file, "too many plugins");
+            continue;
+        }
+        let module = unsafe { LoadLibraryW(wide(path.as_os_str()).as_ptr()) };
+        if module.is_null() {
+            refuse(&file, &format!("LoadLibrary failed ({})", std::io::Error::last_os_error()));
+            continue;
+        }
+        let sym = format!("{INIT_SYMBOL}\0");
+        let Some(init) = (unsafe { GetProcAddress(module, sym.as_ptr()) }) else {
+            refuse(&file, "no worldsmith_plugin_init: not a worldsmith plugin");
+            unsafe { FreeLibrary(module) };
+            continue;
+        };
+        let init: unsafe extern "C" fn(*const Api) -> *const PluginInfo = unsafe { std::mem::transmute(init) };
+        let settings = settings_path(&file).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_settings(&t)).unwrap_or_default();
+        // listed before init: the plugin registers its callbacks from inside init
+        lock(&PLUGINS).push(Plugin {
+            file: file.clone(),
+            name: file.clone(),
+            version: String::new(),
+            description: "",
+            module: module as usize,
+            shutdown: None,
+            api: new_api(handle_of(index)),
+            overlay: Overlay::default(),
+            key: 0,
+            settings,
+        });
+        let api: *const Api = &*lock(&PLUGINS)[index].api;
+        let info = enter("plugin init", || unsafe { init(api) } as usize) as *const PluginInfo;
+        match check_info(unsafe { info.as_ref() }) {
+            Ok((name, version, desc, shutdown)) => {
+                let desc: &'static str = Box::leak(desc.into_boxed_str());
+                log!("plugins: loaded {name} {version} ({file}.dll)");
+                lock(&LISTED).push(Listed { label: format!("{name}  {version}"), help: desc });
+                let mut ps = lock(&PLUGINS);
+                let p = &mut ps[index];
+                (p.name, p.version, p.description, p.shutdown) = (name, version, desc, shutdown);
+            }
+            Err(why) => {
+                // drop what init registered; the module stays mapped (its init may have left threads)
+                forget(index);
+                refuse(&file, &why);
+                let mut ps = lock(&PLUGINS);
+                ps[index].module = 0;
+                ps[index].name = format!("({file})");
+            }
+        }
+    }
+    let n = lock(&PLUGINS).iter().filter(|p| p.module != 0).count();
+    if n > 0 {
+        log!("plugins: {n} loaded from {}", dir.display());
+    }
+}
+
+fn forget(index: usize) {
+    lock(&TICKS).retain(|c| c.plugin != index);
+    lock(&KEYS).retain(|c| c.plugin != index);
+    lock(&VERBS).retain(|v| v.3.plugin != index);
+    if let Some(p) = lock(&PLUGINS).get_mut(index) {
+        p.overlay = Overlay::default();
+        p.key = 0;
+    }
+}
+
+/// Unload (ws_stop, before any hook is removed): stop calling plugins, wait for calls in flight,
+/// shut each down, free the DLLs. A call that never returns keeps its DLL and the core mapped.
+pub fn unload_all() {
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    OPEN.store(false, Ordering::SeqCst);
+    let end = Instant::now() + UNLOAD_WAIT;
+    while IN_FLIGHT.load(Ordering::SeqCst) != 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stuck = IN_FLIGHT.load(Ordering::SeqCst) != 0;
+    lock(&TICKS).clear();
+    lock(&KEYS).clear();
+    lock(&VERBS).clear();
+    lock(&NATIVE_Q).clear();
+    lock(&WORK_Q).clear();
+    let plugins = std::mem::take(&mut *lock(&PLUGINS));
+    lock(&LISTED).clear();
+    if stuck {
+        let pinned = crate::pin_module();
+        log!("plugins: a plugin call did not return in {} s: plugins left loaded{}", UNLOAD_WAIT.as_secs(), if pinned { ", core pinned" } else { "" });
+        std::mem::forget(plugins);
+        return;
+    }
+    for p in plugins {
+        if p.module == 0 {
+            continue;
+        }
+        if let Some(f) = p.shutdown {
+            crate::guard("plugin shutdown", || unsafe { f() });
+        }
+        unsafe { FreeLibrary(p.module as _) };
+        log!("plugins: unloaded {}", p.name);
+    }
+    EPOCH.fetch_add(1, Ordering::SeqCst);
+}
+
+// ---------------------------------------------------------------------------------------------
+// host hooks
+
+/// Per frame on the game script thread (scriptthread.rs).
+pub fn frame() {
+    if !OPEN.load(Ordering::SeqCst) {
+        return;
+    }
+    let jobs = std::mem::take(&mut *lock(&NATIVE_Q));
+    for (id, args, done, user) in jobs {
+        let r = crate::scriptthread::native(id, &args);
+        if let Some(done) = done {
+            enter("plugin native done", || unsafe { done(user as *mut c_void, i32::from(r.is_some()), r.as_ref().map_or(std::ptr::null(), |r| r.as_ptr())) });
+        }
+    }
+    let ticks: Vec<(TickFn, usize)> = lock(&TICKS).iter().map(|c| (c.f, c.user)).collect();
+    for (f, user) in ticks {
+        enter("plugin tick", || unsafe { f(user as *mut c_void) });
+    }
+}
+
+/// Worker tick: async teleports and command lines.
+pub fn tick(g: &Game) {
+    let jobs = std::mem::take(&mut *lock(&WORK_Q));
+    for j in jobs {
+        crate::guard("plugin job", || j(g));
+    }
+}
+
+/// Keyboard hook (menu.rs): 1 if a plugin captured the key.
+pub fn on_key(vk: u16, down: bool, alt: bool) -> bool {
+    if !OPEN.load(Ordering::SeqCst) {
+        return false;
+    }
+    let keys: Vec<(KeyFn, usize)> = match KEYS.try_lock() {
+        Ok(k) => k.iter().map(|c| (c.f, c.user)).collect(),
+        Err(_) => return false,
+    };
+    keys.into_iter().any(|(f, user)| enter("plugin key", || unsafe { f(user as *mut c_void, u32::from(vk), i32::from(down), i32::from(alt)) }) == 1)
+}
+
+/// Whether a plugin overlay is up (menu.rs keeps the overlay window ticking).
+pub fn overlay_visible() -> bool {
+    OPEN.load(Ordering::SeqCst) && PLUGINS.try_lock().is_ok_and(|p| p.iter().any(|p| p.overlay.visible && p.overlay.f.is_some()))
+}
+
+/// Overlay window thread (menu.rs draw): the first visible plugin overlay's picture, full client size.
+pub fn render(client_w: i32, client_h: i32) -> Option<(i32, i32, Arc<Vec<u32>>)> {
+    if !OPEN.load(Ordering::SeqCst) || client_w <= 0 || client_h <= 0 {
+        return None;
+    }
+    let (i, f, user, cached) = {
+        let ps = PLUGINS.try_lock().ok()?;
+        let (i, p) = ps.iter().enumerate().find(|(_, p)| p.overlay.visible && p.overlay.f.is_some())?;
+        let (f, user) = p.overlay.f?;
+        let fresh = !p.overlay.dirty && p.overlay.cache.as_ref().is_some_and(|c| (c.0, c.1) == (client_w, client_h));
+        (i, f, user, if fresh { p.overlay.cache.clone() } else { None })
+    };
+    if let Some(c) = cached {
+        return Some(c);
+    }
+    let px = draw_into(f, user, client_w, client_h)?;
+    let out = (client_w, client_h, Arc::new(px));
+    if let Some(p) = lock(&PLUGINS).get_mut(i) {
+        p.overlay.dirty = false;
+        p.overlay.cache = Some(out.clone());
+    }
+    Some(out)
+}
+
+fn draw_into(f: DrawFn, user: usize, w: i32, h: i32) -> Option<Vec<u32>> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let dc = CreateCompatibleDC(screen);
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        let mut bits = std::ptr::null_mut();
+        let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let mut out = None;
+        if !bmp.is_null() && !bits.is_null() {
+            let old = SelectObject(dc, bmp);
+            let n = (w * h) as usize;
+            std::ptr::write_bytes(bits as *mut u32, 0, n);
+            let mut frame = Frame { hdc: dc as *mut c_void, bits: bits as *mut u32, width: w, height: h, client_w: w, client_h: h };
+            if enter("plugin overlay", || f(user as *mut c_void, &mut frame)) == 1 {
+                GdiFlush();
+                out = Some(std::slice::from_raw_parts(bits as *const u32, n).to_vec());
+            }
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+        }
+        DeleteDC(dc);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        out
+    }
+}
+
+/// Chat (`devcmd` false) or devcmd verb lines: Some(reply) if a plugin handled it.
+pub fn verb(devcmd: bool, line: &str) -> Option<String> {
+    if !OPEN.load(Ordering::SeqCst) {
+        return None;
+    }
+    let line = line.trim().trim_start_matches('/').trim();
+    let word = line.split_whitespace().next()?.to_ascii_lowercase();
+    let flag = if devcmd { VERB_DEVCMD } else { VERB_CHAT };
+    let hits: Vec<(VerbFn, usize)> = lock(&VERBS).iter().filter(|v| v.0 == word && v.1 & flag != 0).map(|v| (v.3.f, v.3.user)).collect();
+    for (f, user) in hits {
+        let mut out = String::new();
+        unsafe extern "C" fn collect(ctx: *mut c_void, t: Str) {
+            unsafe { (*(ctx as *mut String)).push_str(&t.to_string_lossy()) };
+        }
+        let handled = enter("plugin verb", || unsafe { f(user as *mut c_void, Str::new(line), collect, &mut out as *mut String as *mut c_void) });
+        if handled == 1 {
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// Chat `/help` lines for plugin verbs.
+pub fn verb_help() -> Vec<String> {
+    lock(&VERBS).iter().filter(|v| v.1 & VERB_CHAT != 0).map(|v| if v.2.is_empty() { format!("/{}", v.0) } else { format!("/{}  {}", v.0, v.2) }).collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// menu: Menu > Plugins
+
+pub const MAX_ROWS: usize = 24;
+pub const BASE: usize = 7000;
+pub const FOLDER: usize = BASE;
+pub const END: usize = BASE + 1 + MAX_ROWS;
+pub const IDS: [usize; 1 + MAX_ROWS] = {
+    let mut a = [0; 1 + MAX_ROWS];
+    let mut i = 0;
+    while i < a.len() {
+        a[i] = BASE + i;
+        i += 1;
+    }
+    a
+};
+
+pub fn shown(i: usize) -> bool {
+    i == FOLDER || lock(&LISTED).len() > i - BASE - 1
+}
+
+pub fn label(i: usize) -> String {
+    use crate::lang::tr;
+    if i == FOLDER {
+        let n = lock(&PLUGINS).iter().filter(|p| p.module != 0).count();
+        return format!("{}: {n}  (mods\\worldsmith\\plugins)", tr("Plugins loaded"));
+    }
+    lock(&LISTED).get(i - BASE - 1).map(|l| l.label.clone()).unwrap_or_default()
+}
+
+pub fn help(i: usize) -> &'static str {
+    if i == FOLDER {
+        return "Plugin DLLs in the plugins folder load and unload with worldsmith";
+    }
+    lock(&LISTED).get(i.wrapping_sub(BASE + 1)).map_or("", |l| l.help)
+}
+
+pub fn activate(i: usize) -> String {
+    label(i)
+}
+
+#[cfg(test)]
+mod tests {
+
+    use super::*;
+
+    #[test]
+    fn abi_versions() {
+        assert!(compatible(ABI_VERSION));
+        assert!(compatible(ABI_MAJOR << 16));
+        assert!(!compatible((ABI_MAJOR + 1) << 16));
+        assert!(!compatible(ABI_MAJOR << 16 | (ABI_MINOR + 1)));
+        assert!(check_info(None).is_err());
+        let bad = PluginInfo { abi_version: 2 << 16, size: std::mem::size_of::<PluginInfo>() as u32, name: c"x".as_ptr(), version: c"1".as_ptr(), description: std::ptr::null(), shutdown: None };
+        assert!(check_info(Some(&bad)).unwrap_err().contains("ABI 2.0"));
+        let good = PluginInfo { abi_version: ABI_VERSION, ..bad };
+        assert_eq!(check_info(Some(&good)).unwrap().0, "x");
+        let small = PluginInfo { size: 4, ..good };
+        assert!(check_info(Some(&small)).is_err());
+    }
+
+    #[test]
+    fn handles_from_an_old_load_are_refused() {
+        let h = handle_of(3);
+        assert_eq!(index_of(h), Some(3));
+        EPOCH.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(index_of(h), None);
+        assert_eq!(index_of(std::ptr::null_mut()), None);
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let kv = parse_settings("key=F2\nbad line\n=x\nzoom=3=4\n");
+        assert_eq!(kv, [("key".to_string(), "F2".to_string()), ("zoom".to_string(), "3=4".to_string())]);
+        assert_eq!(parse_settings(&settings_text(&kv)), kv);
+    }
+
+    #[test]
+    fn closed_gate_calls_nothing_and_panics_are_caught() {
+        OPEN.store(false, Ordering::SeqCst);
+        assert_eq!(enter("t", || 7), 0);
+        OPEN.store(true, Ordering::SeqCst);
+        assert_eq!(enter("t", || 7), 7);
+        assert_eq!(enter("t", || -> i32 { panic!("boom") }), 0);
+        assert_eq!(IN_FLIGHT.load(Ordering::SeqCst), 0);
+        OPEN.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn menu_ids_and_rows() {
+        assert!(crate::events::END <= BASE && END <= 8000);
+        assert!(shown(FOLDER));
+        assert!(!shown(BASE + 1) || !lock(&LISTED).is_empty());
+    }
+}

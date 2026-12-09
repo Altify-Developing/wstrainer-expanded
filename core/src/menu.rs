@@ -108,6 +108,11 @@ unsafe fn keyboard_inner(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             wake(false);
             return 1;
         }
+        // plugins (plugin.rs) next: a plugin's key handler may capture the key
+        if crate::plugin::on_key(k.vkCode as u16, down, k.flags & LLKHF_ALTDOWN != 0) {
+            wake(false);
+            return 1;
+        }
         // the Lua console next: its key opens it, and while open it takes every key
         if crate::luaconsole::on_key(k.vkCode as u16, down, k.flags & LLKHF_ALTDOWN != 0) {
             wake(false);
@@ -268,7 +273,7 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 52] = [
+const SECTIONS: [(&str, &str, &[usize]); 53] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee, low gravity", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, crate::playerx::MOON, crate::trainerx::FORCE_FIELD, crate::trainerx::KILL_ME, crate::trainerfx::RAGDOLL, SUB + 46, SUB + 47]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, crate::weaponmods::PART, crate::weaponmods::PART_TOGGLE, crate::trainerx::LOADOUT_SLOT, crate::trainerx::LOADOUT_SAVE, crate::trainerx::LOADOUT_LOAD, crate::trainerx::AIRSTRIKE, SUB + ATTACHMENTS]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD]),
@@ -280,7 +285,7 @@ const SECTIONS: [(&str, &str, &[usize]); 52] = [
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip checkpoint, pass mission, auto-skip on fail, skip cutscenes, reveal map, max skills, block saves", &[62, crate::storyx::PASS, TOGGLE + 28, TOGGLE + 27, crate::storyx::MAP, crate::storyx::SKILLS, crate::storyx::BLOCK_SAVES, SUB + 42]),
     ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + crate::toggles::HIDE_PROMPTS, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE]),
-    ("Menu", "Menu position, language, keys, reset everything, unload worldsmith", &[42, 98, SUB + 24, 80, 91]),
+    ("Menu", "Menu position, language, keys, plugins, reset everything, unload worldsmith", &[42, 98, SUB + 24, SUB + 52, 80, 91]),
     ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
     ("Bullets", "Fire bullets, explosive bullets", &[TOGGLE + 37, TOGGLE + 10]),
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot", &[71, 22, 34, 20, 21, 32, 72]),
@@ -330,6 +335,8 @@ const SECTIONS: [(&str, &str, &[usize]); 52] = [
     ("Twerk styles", "Every twerk variant the game has: standing, booth, railing, stage, pole; base, idles, step in / out (/e twerk:<n>)", &crate::dances::IDS),
     // bodyscale.rs face parts: section 51, listed in Body sizes
     ("Face", "Lips, cheekbones, jaw, chin, nose, eyes and brows for you and your partner, saved per character", &FACE_ROWS),
+    // plugin.rs: section 52, listed in Menu
+    ("Plugins", "Plugin DLLs loaded from the plugins folder and their versions", &crate::plugin::IDS),
 ];
 
 /// Body sizes > Face (bodyscale.rs): FACE_BASE.. for you, then the partner, then reset.
@@ -767,6 +774,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             t @ crate::combat::BASE..crate::combat::END => crate::combat::label(t),
             t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_label(t),
             t @ crate::events::BASE..crate::events::END => crate::events::label(t),
+            t @ crate::plugin::BASE..crate::plugin::END => crate::plugin::label(t),
             t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::label(t),
             crate::bodyscale::RESET => tr("Reset body sizes").into(),
             t @ crate::bodyscale::FACE_BASE..crate::bodyscale::FACE_RESET => crate::bodyscale::face_label(t),
@@ -926,6 +934,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         t @ crate::combat::BASE..crate::combat::END => crate::combat::activate(g, t),
         t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_activate(g, t),
         t @ crate::events::BASE..crate::events::END => crate::events::activate(g, t),
+        t @ crate::plugin::BASE..crate::plugin::END => crate::plugin::activate(t),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, true),
         crate::bodyscale::RESET => crate::bodyscale::reset(g),
         t @ crate::bodyscale::FACE_BASE..crate::bodyscale::FACE_RESET => crate::bodyscale::face_step(g, t, true),
@@ -1445,6 +1454,7 @@ fn applies(i: usize, h: &Here) -> bool {
         90 => crate::outfit::active(),
         48 => crate::people::has_guards(),
         t @ crate::weaponmods::SLOT0..crate::weaponmods::END => crate::weaponmods::shown(t),
+        t @ crate::plugin::BASE..crate::plugin::END => crate::plugin::shown(t),
         _ => true,
     }
 }
@@ -1906,6 +1916,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             t @ crate::combat::BASE..crate::combat::END => crate::combat::help(t),
             t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_help(t),
             t @ crate::events::BASE..crate::events::END => crate::events::help(t),
+            t @ crate::plugin::BASE..crate::plugin::END => crate::plugin::help(t),
             crate::bodyscale::ACTIONS..crate::bodyscale::RESET => "Left / Right: size of this part, saved for this character",
             crate::bodyscale::RESET => "Sets every part back to the game's size",
             crate::bodyscale::FACE_BASE..crate::bodyscale::FACE_RESET => "Left / Right: size of this face feature, saved for this character",
@@ -2786,6 +2797,9 @@ unsafe fn draw(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
             let dst = POINT { x: origin.x + (client_w - w) / 2, y: origin.y + (client_h - hh) / 2 };
             return upload(h, dst, w, hh, pixels);
         }
+        if !open && let Some((w, hh, pixels)) = crate::plugin::render(client_w, client_h) {
+            return upload(h, origin, w, hh, pixels);
+        }
         if !open && let Some((w, hh, pixels)) = crate::luaconsole::render(client_w, client_h) {
             let dst = POINT { x: origin.x + (client_w - w) / 2, y: origin.y + (client_h - hh) / 2 };
             return upload(h, dst, w, hh, pixels);
@@ -2976,7 +2990,7 @@ static FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 
 /// Whether the overlay window has anything to show: the menu, a prompt or the speedometer.
 fn showing(open: bool) -> bool {
-    open || crate::altmap::is_open() || crate::luaconsole::is_open() || crate::chat::visible() || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()
+    open || crate::altmap::is_open() || crate::luaconsole::is_open() || crate::plugin::overlay_visible() || crate::chat::visible() || closed_banner().is_some() || crate::toggles::gauge().is_some() || crate::hud::on()
 }
 
 /// Wakes the overlay window the moment there is something to show: at [`IDLE_TICK`] it would
