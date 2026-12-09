@@ -22,7 +22,7 @@ pub mod abi {
 
     /// Major changes break plugins; minor ones only add fields at the end of `Api`.
     pub const ABI_MAJOR: u32 = 1;
-    pub const ABI_MINOR: u32 = 2;
+    pub const ABI_MINOR: u32 = 3;
     pub const ABI_VERSION: u32 = ABI_MAJOR << 16 | ABI_MINOR;
     pub const INIT_SYMBOL: &str = "worldsmith_plugin_init";
 
@@ -205,6 +205,13 @@ pub mod abi {
         /// show and return 0 when there is nothing. HUDs of every plugin are layered together;
         /// they are not drawn while the menu or a full overlay is up.
         pub overlay_layer: unsafe extern "C" fn(h: *mut c_void, mode: u32),
+
+        // ---- 1.3 ----
+        /// Any thread: a ped this plugin spawned walks (`blend` about 1), runs (2) or sprints
+        /// (3) straight to `pos` (3 floats) and ends facing `heading`; `blend` 0 stands and turns
+        /// to `heading`. The game moves it (its own animation, gravity, collision). Queued: the
+        /// latest order per ped is applied on the thread that owns the ped within a frame or two.
+        pub ped_move: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, pos: *const f32, blend: f32, heading: f32) -> i32,
     }
 
     pub const OVERLAY_HIDDEN: u32 = 0;
@@ -292,6 +299,12 @@ static GAME: Mutex<Option<Game>> = Mutex::new(None);
 /// vehicle). Only these may be moved, deleted or acted on.
 static PEDS: Mutex<Vec<(usize, [u64; 2], bool)>> = Mutex::new(Vec::new());
 const MAX_PLUGIN_PEDS: usize = 64;
+/// The latest move order per plugin ped: (handle, pos, blend, heading); applied in batches on the
+/// thread that owns the peds (their tasks are refused from any other script thread).
+type PedMove = ([u64; 2], [f32; 3], f32, f32);
+static PED_MOVES: Mutex<Vec<PedMove>> = Mutex::new(Vec::new());
+static PED_MOVES_BUSY: AtomicBool = AtomicBool::new(false);
+
 /// Vehicles from the trainer's spawn: (handle, address), for its delete by address.
 static VEH_ADDR: Mutex<Vec<([u64; 2], u64)>> = Mutex::new(Vec::new());
 
@@ -773,6 +786,69 @@ fn delete_vehicle_now(h: [u64; 2]) -> bool {
     !n(DOES_ENTITY_EXIST, &h).is_some_and(|r| r[0] & 0xff != 0)
 }
 
+unsafe extern "C" fn api_ped_move(h: *mut c_void, e0: u64, e1: u64, pos: *const f32, blend: f32, heading: f32) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    if pos.is_null() || owned_kind(plugin, [e0, e1]) != Some(false) {
+        return ERR_BAD_ARGS;
+    }
+    let p = unsafe { *(pos as *const [f32; 3]) };
+    if !finite(&p) || !blend.is_finite() || !heading.is_finite() || !(0.0..=3.0).contains(&blend) {
+        return ERR_BAD_ARGS;
+    }
+    queue_move(([e0, e1], p, blend, heading));
+    OK
+}
+
+/// The latest order per ped replaces an older one still waiting.
+fn queue_move(m: PedMove) {
+    let mut q = lock(&PED_MOVES);
+    q.retain(|o| o.0 != m.0);
+    q.push(m);
+}
+
+/// Worker tick: the waiting move orders, on the ped thread, from a thread of their own so a slow
+/// ped thread never holds the worker.
+fn run_ped_moves() {
+    if lock(&PED_MOVES).is_empty() || PED_MOVES_BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let moves = std::mem::take(&mut *lock(&PED_MOVES));
+    let spawned = std::thread::Builder::new().name("plugin ped moves".into()).spawn(move || {
+        static BATCHES: AtomicUsize = AtomicUsize::new(0);
+        let k = BATCHES.fetch_add(1, Ordering::Relaxed);
+        let count = moves.len();
+        let done = crate::people::on_ped_thread(0, move || {
+            let mut alive = 0;
+            const TASK_GO_TO_COORD_ANY_MEANS: u64 = 0x8705_C177_A43B_B734;
+            const TASK_ACHIEVE_HEADING: u64 = 0x6780_E0C2_6C46_C5C8;
+            const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
+            let n = crate::scriptthread::native;
+            let f = |x: f32| u64::from(x.to_bits());
+            for (e, p, blend, heading) in moves {
+                if !n(DOES_ENTITY_EXIST, &e).is_some_and(|r| r[0] & 0xff != 0) {
+                    continue;
+                }
+                alive += 1;
+                if blend > 0.0 {
+                    // TASK_GO_TO_COORD_ANY_MEANS(ped, coords, speed, entity, p6, walkingStyle, p8): 10 cells
+                    let v = crate::scriptthread::v3(p);
+                    n(TASK_GO_TO_COORD_ANY_MEANS, &[e[0], e[1], v[0], v[1], f(blend), 0, 0, 0, 0, f(0.0)]);
+                } else {
+                    n(TASK_ACHIEVE_HEADING, &[e[0], e[1], f(heading), 2000]);
+                }
+            }
+            alive
+        });
+        if k < 5 || k % 200 == 0 {
+            log!("plugin ped moves: batch {k}: {count} orders, {done:?} peds moved on the ped thread");
+        }
+        PED_MOVES_BUSY.store(false, Ordering::SeqCst);
+    });
+    if spawned.is_err() {
+        PED_MOVES_BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
 unsafe extern "C" fn api_delete_entity(h: *mut c_void, e0: u64, e1: u64) -> i32 {
     let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
     let Some(vehicle) = owned_kind(plugin, [e0, e1]) else { return ERR_BAD_ARGS };
@@ -921,6 +997,7 @@ fn new_api(handle: *mut c_void) -> Box<Api> {
         ped_action: api_ped_action,
         nearby: api_nearby,
         overlay_layer: api_overlay_layer,
+        ped_move: api_ped_move,
     })
 }
 
@@ -1092,6 +1169,8 @@ fn live(h: *mut c_void) -> Option<usize> {
 }
 
 fn forget(index: usize) {
+    let gone: Vec<[u64; 2]> = lock(&PEDS).iter().filter(|e| e.0 == index).map(|e| e.1).collect();
+    lock(&PED_MOVES).retain(|m| !gone.contains(&m.0));
     lock(&PEDS).retain(|e| e.0 != index);
     lock(&TICKS).retain(|c| c.plugin != index);
     lock(&KEYS).retain(|c| c.plugin != index);
@@ -1124,6 +1203,7 @@ pub fn unload_all() {
     lock(&WORK_Q).clear();
     lock(&PEDS).clear();
     lock(&VEH_ADDR).clear();
+    lock(&PED_MOVES).clear();
     let plugins = std::mem::take(&mut *lock(&PLUGINS));
     lock(&LISTED).clear();
     if stuck {
@@ -1168,6 +1248,7 @@ pub fn frame() {
 
 /// Worker tick: async teleports and command lines.
 pub fn tick(g: &Game) {
+    run_ped_moves();
     let jobs = std::mem::take(&mut *lock(&WORK_Q));
     for j in jobs {
         crate::guard("plugin job", || j(g));
@@ -1540,13 +1621,14 @@ mod tests {
 
     #[test]
     fn abi_1_1_keeps_1_0_plugins() {
-        assert_eq!(ABI_VERSION, 1 << 16 | 2);
+        assert_eq!(ABI_VERSION, 1 << 16 | 3);
         assert!(compatible(1 << 16), "a 1.0 plugin still loads");
         assert!(compatible(1 << 16 | 1));
         // 1.1 fields come after every 1.0 field: a 1.0 plugin's smaller table is a prefix
         assert!(std::mem::offset_of!(Api, spawn_ped) > std::mem::offset_of!(Api, ground_z));
         assert!(std::mem::offset_of!(Api, overlay_layer) > std::mem::offset_of!(Api, nearby), "1.2 after 1.1");
-        assert_eq!(std::mem::offset_of!(Api, overlay_layer) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
+        assert!(std::mem::offset_of!(Api, ped_move) > std::mem::offset_of!(Api, overlay_layer), "1.3 after 1.2");
+        assert_eq!(std::mem::offset_of!(Api, ped_move) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
         assert_eq!(std::mem::size_of::<Nearby>(), 40);
     }
 
@@ -1589,6 +1671,15 @@ mod tests {
             assert_eq!((a.place_entity)(a.handle, 5, 6, pos.as_ptr(), 0.0, std::ptr::null()), ERR_WRONG_THREAD, "script thread only");
             assert_eq!((a.ped_action)(a.handle, 5, 6, Str::new("wave; rm"), None, std::ptr::null_mut()), ERR_BAD_ARGS, "bad action name");
             assert_eq!((a.ped_action)(a.handle, 8, 9, Str::new("wave"), None, std::ptr::null_mut()), ERR_BAD_ARGS, "a vehicle plays no action");
+            assert_eq!((a.ped_move)(a.handle, 8, 9, pos.as_ptr(), 1.0, 0.0), ERR_BAD_ARGS, "a vehicle does not walk");
+            assert_eq!((a.ped_move)(a.handle, 5, 6, pos.as_ptr(), 4.0, 0.0), ERR_BAD_ARGS, "pace out of range");
+            assert_eq!((a.ped_move)(a.handle, 5, 6, nan.as_ptr(), 1.0, 0.0), ERR_BAD_ARGS, "NaN target");
+            assert_eq!((a.ped_move)(a.handle, 5, 6, std::ptr::null(), 1.0, 0.0), ERR_BAD_ARGS, "no target");
+            assert_eq!((a.ped_move)(a.handle, 5, 6, pos.as_ptr(), 1.0, 90.0), OK);
+            assert_eq!((a.ped_move)(a.handle, 5, 6, pos.as_ptr(), 2.0, 90.0), OK);
+        }
+        assert_eq!(lock(&PED_MOVES).iter().filter(|m| m.0 == [5, 6]).map(|m| m.2).collect::<Vec<_>>(), [2.0], "the latest order replaces the waiting one");
+        unsafe {
         }
         assert!(owns_ped(index, [5, 6]) && !owns_ped(index + 1, [5, 6]));
         kill(index);
