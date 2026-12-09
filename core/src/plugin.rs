@@ -22,7 +22,7 @@ pub mod abi {
 
     /// Major changes break plugins; minor ones only add fields at the end of `Api`.
     pub const ABI_MAJOR: u32 = 1;
-    pub const ABI_MINOR: u32 = 0;
+    pub const ABI_MINOR: u32 = 1;
     pub const ABI_VERSION: u32 = ABI_MAJOR << 16 | ABI_MINOR;
     pub const INIT_SYMBOL: &str = "worldsmith_plugin_init";
 
@@ -177,6 +177,41 @@ pub mod abi {
         pub font: unsafe extern "C" fn(h: *mut c_void, sink: Sink, ctx: *mut c_void),
         /// Not on the script thread: the ground height under x, y probing down from `from_z`.
         pub ground_z: unsafe extern "C" fn(h: *mut c_void, x: f32, y: f32, from_z: f32, out: *mut f32) -> i32,
+
+        // ---- 1.1 ----
+        /// Not on the script thread: a person from `model` (a ped-models.tsv name or a hex model
+        /// key) at x, y, z facing `heading` degrees. Kept by the mod, invincible, standing still
+        /// and deaf to events: the plugin moves it. Its handle goes to `out` (2 slots).
+        pub spawn_ped: unsafe extern "C" fn(h: *mut c_void, model: Str, x: f32, y: f32, z: f32, heading: f32, out: *mut u64) -> i32,
+        /// Not on the script thread: a vehicle from a 64-bit model key at x, y, z facing `heading`,
+        /// no driver. Its handle goes to `out` (2 slots).
+        pub spawn_vehicle: unsafe extern "C" fn(h: *mut c_void, model: u64, x: f32, y: f32, z: f32, heading: f32, out: *mut u64) -> i32,
+        /// Not on the script thread: deletes a ped or vehicle this plugin spawned.
+        pub delete_entity: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64) -> i32,
+        /// Script thread: puts an entity this plugin spawned at `pos` (3 floats) facing `heading` degrees, moving at
+        /// `vel` (3 floats, m/s; null leaves the velocity alone).
+        pub place_entity: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, pos: *const f32, heading: f32, vel: *const f32) -> i32,
+        /// Not on the script thread: plays a named action (the `act` list) on a ped this plugin
+        /// spawned; an empty name stops what it plays. The reply goes to `sink`.
+        pub ped_action: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, name: Str, sink: Option<Sink>, ctx: *mut c_void) -> i32,
+        /// Script thread: up to `max` peds (`kind` NEARBY_PEDS, the player left out) or vehicles
+        /// (NEARBY_VEHICLES) within `r` m of x, y, z, into `out`. Returns how many, or an error.
+        pub nearby: unsafe extern "C" fn(h: *mut c_void, kind: u32, x: f32, y: f32, z: f32, r: f32, out: *mut Nearby, max: u32) -> i32,
+    }
+
+    pub const NEARBY_PEDS: u32 = 0;
+    pub const NEARBY_VEHICLES: u32 = 1;
+
+    /// One entity from `nearby`.
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug, PartialEq)]
+    pub struct Nearby {
+        /// Its script handle (2 slots), for natives.
+        pub handle: [u64; 2],
+        /// The 64-bit model key.
+        pub model: u64,
+        pub pos: [f32; 3],
+        pub dist: f32,
     }
 
     /// Accepts a plugin built against `v`: same major, minor not newer than this host's.
@@ -239,6 +274,10 @@ static NATIVE_Q: Mutex<Vec<NativeJob>> = Mutex::new(Vec::new());
 type WorkJob = Box<dyn FnOnce(&Game) + Send>;
 static WORK_Q: Mutex<Vec<WorkJob>> = Mutex::new(Vec::new());
 static GAME: Mutex<Option<Game>> = Mutex::new(None);
+/// Peds and vehicles made through `spawn_ped` / `spawn_vehicle`: (plugin index, handle, is a
+/// vehicle). Only these may be moved, deleted or acted on.
+static PEDS: Mutex<Vec<(usize, [u64; 2], bool)>> = Mutex::new(Vec::new());
+const MAX_PLUGIN_PEDS: usize = 64;
 
 /// Gate for calls into plugin code: closed at unload, then the calls in flight drain.
 static OPEN: AtomicBool = AtomicBool::new(false);
@@ -604,6 +643,194 @@ unsafe extern "C" fn api_ground_z(_h: *mut c_void, x: f32, y: f32, from_z: f32, 
     }
 }
 
+fn owns_ped(plugin: usize, ped: [u64; 2]) -> bool {
+    lock(&PEDS).iter().any(|&(p, e, _)| p == plugin && e == ped)
+}
+
+fn owned_kind(plugin: usize, ent: [u64; 2]) -> Option<bool> {
+    lock(&PEDS).iter().find(|&&(p, e, _)| p == plugin && e == ent).map(|e| e.2)
+}
+
+fn spawned_count(plugin: usize) -> usize {
+    lock(&PEDS).iter().filter(|e| e.0 == plugin).count()
+}
+
+/// A model key from a ped-models.tsv name or a hex key.
+fn model_key(name: &str) -> Option<u64> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    crate::people::key_of(name).filter(|&k| k != 0)
+}
+
+fn finite(v: &[f32]) -> bool {
+    v.iter().all(|c| c.is_finite())
+}
+
+unsafe extern "C" fn api_spawn_ped(h: *mut c_void, model: Str, x: f32, y: f32, z: f32, heading: f32, out: *mut u64) -> i32 {
+    let Some(plugin) = live(h) else { return ERR_BAD_ARGS };
+    if out.is_null() || !finite(&[x, y, z, heading]) {
+        return ERR_BAD_ARGS;
+    }
+    if crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    let Some(key) = model_key(&unsafe { s(model) }) else { return ERR_BAD_ARGS };
+    if spawned_count(plugin) >= MAX_PLUGIN_PEDS {
+        return 0;
+    }
+    let Some(g) = game() else { return ERR_NOT_READY };
+    match crate::people::spawn_for_plugin(&g, key, [x, y, z], heading) {
+        Ok(ped) => {
+            lock(&PEDS).push((plugin, ped, false));
+            unsafe { std::ptr::copy_nonoverlapping(ped.as_ptr(), out, 2) };
+            OK
+        }
+        Err(e) => {
+            log!("plugin spawn_ped: {e}");
+            0
+        }
+    }
+}
+
+unsafe extern "C" fn api_spawn_vehicle(h: *mut c_void, model: u64, x: f32, y: f32, z: f32, heading: f32, out: *mut u64) -> i32 {
+    let Some(plugin) = live(h) else { return ERR_BAD_ARGS };
+    if out.is_null() || model == 0 || !finite(&[x, y, z, heading]) {
+        return ERR_BAD_ARGS;
+    }
+    if crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    if spawned_count(plugin) >= MAX_PLUGIN_PEDS {
+        return 0;
+    }
+    let Some(g) = game() else { return ERR_NOT_READY };
+    match crate::scriptspawn::vehicle(&g, model, [x, y, z], heading) {
+        Some(v) if v[0] != 0 => {
+            lock(&PEDS).push((plugin, v, true));
+            unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), out, 2) };
+            OK
+        }
+        _ => {
+            log!("plugin spawn_vehicle: no vehicle from {model:016x}");
+            0
+        }
+    }
+}
+
+/// Script thread: deletes a vehicle by handle (spawn.rs script_delete, from the handle).
+fn delete_vehicle_now(h: [u64; 2]) -> bool {
+    let n = crate::scriptthread::native;
+    const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xF7D1_A791_23E6_3D77;
+    const DELETE_VEHICLE: u64 = 0x73B5_8F07_1DF5_6F62;
+    const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
+    if !n(DOES_ENTITY_EXIST, &h).is_some_and(|r| r[0] & 0xff != 0) {
+        return true;
+    }
+    n(SET_ENTITY_AS_MISSION_ENTITY, &[h[0], h[1], 0, 1]);
+    let mut cell = h;
+    n(DELETE_VEHICLE, &[cell.as_mut_ptr() as u64]);
+    !n(DOES_ENTITY_EXIST, &h).is_some_and(|r| r[0] & 0xff != 0)
+}
+
+unsafe extern "C" fn api_delete_entity(h: *mut c_void, e0: u64, e1: u64) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    let Some(vehicle) = owned_kind(plugin, [e0, e1]) else { return ERR_BAD_ARGS };
+    if crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    let gone = if vehicle { crate::scriptthread::call(move || delete_vehicle_now([e0, e1])).unwrap_or(false) } else { !crate::people::delete([e0, e1]).contains("still there") };
+    lock(&PEDS).retain(|&(p, e, _)| !(p == plugin && e == [e0, e1]));
+    i32::from(gone)
+}
+
+unsafe extern "C" fn api_place_entity(h: *mut c_void, e0: u64, e1: u64, pos: *const f32, heading: f32, vel: *const f32) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    if pos.is_null() || !owns_ped(plugin, [e0, e1]) {
+        return ERR_BAD_ARGS;
+    }
+    let p = unsafe { *(pos as *const [f32; 3]) };
+    let v = if vel.is_null() { None } else { Some(unsafe { *(vel as *const [f32; 3]) }) };
+    if !finite(&p) || !heading.is_finite() || v.is_some_and(|v| !finite(&v)) {
+        return ERR_BAD_ARGS;
+    }
+    if !crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    const SET_ENTITY_COORDS: u64 = crate::scriptthread::SET_ENTITY_COORDS;
+    const SET_ENTITY_HEADING: u64 = 0xBA3B_9AE4_30D4_63F9;
+    const SET_ENTITY_VELOCITY: u64 = 0x9169_2E90_E366_4484;
+    let f = |x: f32| u64::from(x.to_bits());
+    let w = crate::scriptthread::v3(p);
+    if crate::scriptthread::native(SET_ENTITY_COORDS, &[e0, e1, w[0], w[1], 0, 1, 1, 0, f(-1.0)]).is_none() {
+        return ERR_NO_NATIVE;
+    }
+    crate::scriptthread::native(SET_ENTITY_HEADING, &[e0, e1, f(heading)]);
+    if let Some(v) = v {
+        let a = crate::scriptthread::v3(v);
+        crate::scriptthread::native(SET_ENTITY_VELOCITY, &[e0, e1, a[0], a[1]]);
+    }
+    OK
+}
+
+unsafe extern "C" fn api_ped_action(h: *mut c_void, e0: u64, e1: u64, name: Str, sink: Option<Sink>, ctx: *mut c_void) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    let name = unsafe { s(name) }.trim().to_ascii_lowercase();
+    if owned_kind(plugin, [e0, e1]) != Some(false) || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return ERR_BAD_ARGS;
+    }
+    if crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    let Some(g) = game() else { return ERR_NOT_READY };
+    let Some(ent) = crate::outfit::entity_of(&g, [e0, e1]) else { return 0 };
+    let r = if name.is_empty() { crate::actions::stop_on(&g, ent, true) } else { crate::actions::run_on(&g, &name, ent) };
+    if let Some(sink) = sink {
+        give(sink, ctx, &r);
+    }
+    OK
+}
+
+/// The nearest first, at most `max`, entities closer than `r`.
+fn nearest(mut v: Vec<Nearby>, r: f32, max: usize) -> Vec<Nearby> {
+    v.retain(|e| e.dist.is_finite() && e.dist <= r);
+    v.sort_by(|a, b| a.dist.total_cmp(&b.dist));
+    v.truncate(max);
+    v
+}
+
+unsafe extern "C" fn api_nearby(h: *mut c_void, kind: u32, x: f32, y: f32, z: f32, r: f32, out: *mut Nearby, max: u32) -> i32 {
+    if index_of(h).is_none() || out.is_null() || max == 0 || max > 1024 || !finite(&[x, y, z, r]) || r <= 0.0 || r > 2000.0 || kind > NEARBY_VEHICLES {
+        return ERR_BAD_ARGS;
+    }
+    if !crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    let Some(g) = game() else { return ERR_NOT_READY };
+    let at = [x, y, z];
+    let ptr = |a: u64| crate::mem::read::<u64>(a).filter(|&v| crate::mem::ptr_ok(v)).unwrap_or(0);
+    let addrs = if kind == NEARBY_PEDS {
+        let Ok(me) = crate::game::player_ped(&g) else { return ERR_NOT_READY };
+        crate::people::peds_near(&g, me, at, r)
+    } else {
+        crate::spawn::vehicles_near(&g, [x, y], r)
+    };
+    let list: Vec<Nearby> = addrs
+        .into_iter()
+        .filter_map(|e| {
+            let pos = crate::game::world_position(e)?;
+            let model = if kind == NEARBY_PEDS { crate::mem::read::<u64>(ptr(e + 0x20) + 0x60)? } else { crate::spawn::vehicle_model_hash(e)? };
+            let handle = crate::scriptthread::handle_of(g.base, e);
+            let d = [pos[0] - x, pos[1] - y, pos[2] - z];
+            (handle[0] != 0).then(|| Nearby { handle, model, pos, dist: (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() })
+        })
+        .collect();
+    let list = nearest(list, r, max as usize);
+    unsafe { std::ptr::copy_nonoverlapping(list.as_ptr(), out, list.len()) };
+    list.len() as i32
+}
+
 static HOST_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
 
 fn new_api(handle: *mut c_void) -> Box<Api> {
@@ -637,6 +864,12 @@ fn new_api(handle: *mut c_void) -> Box<Api> {
         key_taken: api_key_taken,
         font: api_font,
         ground_z: api_ground_z,
+        spawn_ped: api_spawn_ped,
+        spawn_vehicle: api_spawn_vehicle,
+        delete_entity: api_delete_entity,
+        place_entity: api_place_entity,
+        ped_action: api_ped_action,
+        nearby: api_nearby,
     })
 }
 
@@ -808,6 +1041,7 @@ fn live(h: *mut c_void) -> Option<usize> {
 }
 
 fn forget(index: usize) {
+    lock(&PEDS).retain(|e| e.0 != index);
     lock(&TICKS).retain(|c| c.plugin != index);
     lock(&KEYS).retain(|c| c.plugin != index);
     lock(&VERBS).retain(|v| v.3.plugin != index);
@@ -837,6 +1071,7 @@ pub fn unload_all() {
     lock(&VERBS).clear();
     lock(&NATIVE_Q).clear();
     lock(&WORK_Q).clear();
+    lock(&PEDS).clear();
     let plugins = std::mem::take(&mut *lock(&PLUGINS));
     lock(&LISTED).clear();
     if stuck {
@@ -1091,6 +1326,14 @@ mod tests {
 
     use super::*;
 
+    /// Tests that bump EPOCH, flip OPEN or register plugins run one at a time: a handle made
+    /// just before another test's EPOCH bump is refused, which read as a deadlock.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        lock(&SERIAL)
+    }
+
     #[test]
     fn abi_versions() {
         assert!(compatible(ABI_VERSION));
@@ -1108,6 +1351,7 @@ mod tests {
 
     #[test]
     fn handles_from_an_old_load_are_refused() {
+        let _serial = serial();
         let h = handle_of(3);
         assert_eq!(index_of(h), Some(3));
         EPOCH.fetch_add(1, Ordering::SeqCst);
@@ -1124,6 +1368,7 @@ mod tests {
 
     #[test]
     fn closed_gate_calls_nothing_and_panics_are_caught() {
+        let _serial = serial();
         OPEN.store(false, Ordering::SeqCst);
         assert_eq!(enter("t", || 7), 0);
         OPEN.store(true, Ordering::SeqCst);
@@ -1135,9 +1380,15 @@ mod tests {
 
     #[test]
     fn init_can_call_back_into_the_api() {
+        let _serial = serial();
         OPEN.store(true, Ordering::SeqCst);
-        let index = lock(&PLUGINS).len();
-        lock(&PLUGINS).push(Plugin { file: "t".into(), name: "t".into(), version: String::new(), description: "", module: 0, shutdown: None, unloading: None, api: new_api(handle_of(index)), overlay: Overlay::default(), key: 0, settings: Vec::new(), dead: false });
+        // index and push under one lock: tests run in parallel and push too
+        let index = {
+            let mut ps = lock(&PLUGINS);
+            let i = ps.len();
+            ps.push(Plugin { file: "t".into(), name: "t".into(), version: String::new(), description: "", module: 0, shutdown: None, unloading: None, api: new_api(handle_of(i)), overlay: Overlay::default(), key: 0, settings: Vec::new(), dead: false });
+            i
+        };
         let api = api_of(index);
         // what a plugin's init does: register an overlay and log, both lock PLUGINS
         unsafe extern "C" fn draw(_: *mut c_void, _: *mut Frame) -> i32 {
@@ -1154,6 +1405,82 @@ mod tests {
         let a = unsafe { &*(api as *const Api) };
         assert_eq!(unsafe { (a.on_overlay)(a.handle, draw, std::ptr::null_mut()) }, ERR_BAD_ARGS, "a skipped plugin registers nothing");
         OPEN.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn abi_1_1_keeps_1_0_plugins() {
+        assert_eq!(ABI_VERSION, 1 << 16 | 1);
+        assert!(compatible(1 << 16), "a 1.0 plugin still loads");
+        assert!(compatible(1 << 16 | 1));
+        // 1.1 fields come after every 1.0 field: a 1.0 plugin's smaller table is a prefix
+        assert!(std::mem::offset_of!(Api, spawn_ped) > std::mem::offset_of!(Api, ground_z));
+        assert_eq!(std::mem::offset_of!(Api, nearby) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
+        assert_eq!(std::mem::size_of::<Nearby>(), 40);
+    }
+
+    #[test]
+    fn plugin_ped_calls_check_their_arguments() {
+        let _serial = serial();
+        OPEN.store(true, Ordering::SeqCst);
+        // index and push under one lock: tests run in parallel and push too
+        let index = {
+            let mut ps = lock(&PLUGINS);
+            let i = ps.len();
+            ps.push(Plugin { file: "p".into(), name: "p".into(), version: String::new(), description: "", module: 0, shutdown: None, unloading: None, api: new_api(handle_of(i)), overlay: Overlay::default(), key: 0, settings: Vec::new(), dead: false });
+            i
+        };
+        let a = unsafe { &*(api_of(index) as *const Api) };
+        let mut out = [0u64; 2];
+        let m = Str::new("a_m_y_test");
+        unsafe {
+            assert_eq!((a.spawn_ped)(a.handle, m, 0.0, 0.0, 0.0, 0.0, std::ptr::null_mut()), ERR_BAD_ARGS, "no out");
+            assert_eq!((a.spawn_ped)(a.handle, m, f32::NAN, 0.0, 0.0, 0.0, out.as_mut_ptr()), ERR_BAD_ARGS, "NaN position");
+            assert_eq!((a.spawn_ped)(a.handle, Str::new("bad name!"), 0.0, 0.0, 0.0, 0.0, out.as_mut_ptr()), ERR_BAD_ARGS, "bad model");
+            assert_eq!((a.spawn_ped)(std::ptr::null_mut(), m, 0.0, 0.0, 0.0, 0.0, out.as_mut_ptr()), ERR_BAD_ARGS, "bad handle");
+        }
+        // only peds this plugin spawned can be deleted, moved or animated
+        let pos = [1.0f32, 2.0, 3.0];
+        unsafe {
+            assert_eq!((a.delete_entity)(a.handle, 5, 6), ERR_BAD_ARGS);
+            assert_eq!((a.spawn_vehicle)(a.handle, 0, 0.0, 0.0, 0.0, 0.0, out.as_mut_ptr()), ERR_BAD_ARGS, "no model");
+            assert_eq!((a.spawn_vehicle)(a.handle, 7, 0.0, f32::INFINITY, 0.0, 0.0, out.as_mut_ptr()), ERR_BAD_ARGS, "bad position");
+            assert_eq!((a.place_entity)(a.handle, 5, 6, pos.as_ptr(), 0.0, std::ptr::null()), ERR_BAD_ARGS);
+            assert_eq!((a.ped_action)(a.handle, 5, 6, Str::new("wave"), None, std::ptr::null_mut()), ERR_BAD_ARGS);
+        }
+        lock(&PEDS).push((index, [5, 6], false));
+        lock(&PEDS).push((index, [8, 9], true));
+        let nan = [f32::NAN, 0.0, 0.0];
+        unsafe {
+            assert_eq!((a.place_entity)(a.handle, 5, 6, std::ptr::null(), 0.0, std::ptr::null()), ERR_BAD_ARGS, "no position");
+            assert_eq!((a.place_entity)(a.handle, 5, 6, nan.as_ptr(), 0.0, std::ptr::null()), ERR_BAD_ARGS, "NaN position");
+            assert_eq!((a.place_entity)(a.handle, 5, 6, pos.as_ptr(), 0.0, nan.as_ptr()), ERR_BAD_ARGS, "NaN velocity");
+            assert_eq!((a.place_entity)(a.handle, 5, 6, pos.as_ptr(), 0.0, std::ptr::null()), ERR_WRONG_THREAD, "script thread only");
+            assert_eq!((a.ped_action)(a.handle, 5, 6, Str::new("wave; rm"), None, std::ptr::null_mut()), ERR_BAD_ARGS, "bad action name");
+            assert_eq!((a.ped_action)(a.handle, 8, 9, Str::new("wave"), None, std::ptr::null_mut()), ERR_BAD_ARGS, "a vehicle plays no action");
+        }
+        assert!(owns_ped(index, [5, 6]) && !owns_ped(index + 1, [5, 6]));
+        kill(index);
+        assert!(!owns_ped(index, [5, 6]), "a dropped plugin's peds are forgotten");
+        OPEN.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn nearby_keeps_the_nearest_in_range() {
+        let e = |d: f32| Nearby { dist: d, ..Nearby::default() };
+        let got: Vec<f32> = nearest(vec![e(50.0), e(5.0), e(f32::NAN), e(500.0), e(20.0)], 100.0, 2).iter().map(|n| n.dist).collect();
+        assert_eq!(got, [5.0, 20.0]);
+        let mut out = [Nearby::default(); 4];
+        let a = new_api(std::ptr::null_mut());
+        assert_eq!(unsafe { (a.nearby)(a.handle, 0, 0.0, 0.0, 0.0, 10.0, out.as_mut_ptr(), 4) }, ERR_BAD_ARGS, "bad handle");
+    }
+
+    #[test]
+    fn model_names_are_checked() {
+        assert_eq!(model_key(""), None);
+        assert_eq!(model_key("a b"), None);
+        assert_eq!(model_key("../x"), None);
+        assert_eq!(model_key(&"a".repeat(65)), None);
+        assert_eq!(model_key("3fdca8bfd9f800ae"), Some(0x3fdc_a8bf_d9f8_00ae));
     }
 
     #[test]
