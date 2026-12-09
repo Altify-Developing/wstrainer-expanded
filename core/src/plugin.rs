@@ -22,7 +22,7 @@ pub mod abi {
 
     /// Major changes break plugins; minor ones only add fields at the end of `Api`.
     pub const ABI_MAJOR: u32 = 1;
-    pub const ABI_MINOR: u32 = 8;
+    pub const ABI_MINOR: u32 = 9;
     pub const ABI_VERSION: u32 = ABI_MAJOR << 16 | ABI_MINOR;
     pub const INIT_SYMBOL: &str = "worldsmith_plugin_init";
 
@@ -251,6 +251,13 @@ pub mod abi {
         /// Any thread: a ped this plugin spawned gets out of its vehicle (the game's leave task,
         /// door and all). `ped_seat` walks a ped that is near the car in through the door too.
         pub ped_leave: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64) -> i32,
+
+        // ---- 1.9 ----
+        /// Any thread: a ped this plugin spawned that is aiming (`ped_aim`) fires one shot at `at`
+        /// (x, y, z): the game's own shot, with the animation, the flash and the sound. Its
+        /// bullets do no damage (the plugin decides who was hit). Queued to the ped's own thread;
+        /// a few shots may wait per ped, more are dropped.
+        pub ped_shoot: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, at: *const f32) -> i32,
     }
 
     pub const OVERLAY_HIDDEN: u32 = 0;
@@ -355,6 +362,11 @@ static AIMS: Mutex<Vec<([u64; 2], [f32; 3], bool)>> = Mutex::new(Vec::new());
 static PED_AIM_Q: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
 /// Leave orders.
 static PED_LEAVES: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
+/// Shots waiting: (ped, point); and the peds whose bullets were already made harmless.
+static PED_SHOTS: Mutex<Vec<([u64; 2], [f32; 3])>> = Mutex::new(Vec::new());
+static HARMLESS: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
+/// Shots that may wait per ped.
+const MAX_SHOTS_WAITING: usize = 4;
 /// Within this (m) of the car a ped walks to the door and gets in; farther it is put in.
 const ENTER_RANGE: f32 = 12.0;
 
@@ -1016,9 +1028,28 @@ pub fn probe(w: &[&str]) -> String {
 
 fn run_ped_moves() {
     run_ped_arms();
-    if (lock(&PED_MOVES).is_empty() && lock(&PED_SEATS).is_empty() && lock(&PED_AIM_Q).is_empty() && lock(&PED_LEAVES).is_empty()) || PED_MOVES_BUSY.swap(true, Ordering::SeqCst) {
+    if (lock(&PED_MOVES).is_empty() && lock(&PED_SEATS).is_empty() && lock(&PED_AIM_Q).is_empty() && lock(&PED_LEAVES).is_empty() && lock(&PED_SHOTS).is_empty()) || PED_MOVES_BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
+    // one shot per ped per batch, in order (the rest wait for the next)
+    let shots: Vec<([u64; 2], [f32; 3])> = {
+        let mut q = lock(&PED_SHOTS);
+        let mut now: Vec<([u64; 2], [f32; 3])> = Vec::new();
+        q.retain(|s| {
+            let first = !now.iter().any(|n| n.0 == s.0);
+            if first {
+                now.push(*s);
+            }
+            !first
+        });
+        now
+    };
+    let harmless: Vec<[u64; 2]> = {
+        let mut h = lock(&HARMLESS);
+        let new: Vec<[u64; 2]> = shots.iter().map(|s| s.0).filter(|p| !h.contains(p)).collect();
+        h.extend(new.iter().copied());
+        new
+    };
     let moves = std::mem::take(&mut *lock(&PED_MOVES));
     let seats = std::mem::take(&mut *lock(&PED_SEATS));
     let aim_q = std::mem::take(&mut *lock(&PED_AIM_Q));
@@ -1088,6 +1119,23 @@ fn run_ped_moves() {
             const TASK_LEAVE_ANY_VEHICLE: u64 = 0xC090_DDB8_AFB2_AB20;
             for ped in leaves.into_iter().filter(|p| exists(p)) {
                 n(TASK_LEAVE_ANY_VEHICLE, &[ped[0], ped[1], 0, 0]);
+            }
+            // shots: the aiming task is told to fire once at the point (it creates no task of its
+            // own, so only a ped that is aiming shoots). Before a ped's first shot its bullets are
+            // made harmless and its clip endless: who was hit is the plugin's business.
+            const SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER: u64 = 0xEE48_4EF5_2885_1B79;
+            const SET_AI_PED_DAMAGE_MODIFIER: u64 = 0xF14E_F105_8EFF_53D6;
+            const SET_PED_INFINITE_AMMO_CLIP: u64 = 0x4943_58BE_0455_E1F9;
+            const TASK_FORCE_SHOOT_AT_COORD_WHILE_AIMING: u64 = 0xF3B5_16B4_BECD_C0B1;
+            const FIRING_PATTERN_FULL_AUTO: u64 = 0xC6EE_6B4C;
+            for ped in harmless.into_iter().filter(|p| exists(p)) {
+                n(SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER, &[ped[0], ped[1], f(0.0)]);
+                n(SET_AI_PED_DAMAGE_MODIFIER, &[ped[0], ped[1], f(0.0)]);
+                n(SET_PED_INFINITE_AMMO_CLIP, &[ped[0], ped[1], 1]);
+            }
+            for (ped, at) in shots.into_iter().filter(|s| exists(&s.0)) {
+                let v = crate::scriptthread::v3(at);
+                n(TASK_FORCE_SHOOT_AT_COORD_WHILE_AIMING, &[ped[0], ped[1], v[0], v[1], 3000, FIRING_PATTERN_FULL_AUTO, 1]);
             }
             alive
         });
@@ -1246,6 +1294,23 @@ unsafe extern "C" fn api_ped_leave(h: *mut c_void, e0: u64, e1: u64) -> i32 {
     if !q.contains(&[e0, e1]) {
         q.push([e0, e1]);
     }
+    OK
+}
+
+unsafe extern "C" fn api_ped_shoot(h: *mut c_void, e0: u64, e1: u64, at: *const f32) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    if at.is_null() || owned_kind(plugin, [e0, e1]) != Some(false) {
+        return ERR_BAD_ARGS;
+    }
+    let p = unsafe { *(at as *const [f32; 3]) };
+    if !finite(&p) {
+        return ERR_BAD_ARGS;
+    }
+    let mut q = lock(&PED_SHOTS);
+    if q.iter().filter(|s| s.0 == [e0, e1]).count() >= MAX_SHOTS_WAITING {
+        return 0;
+    }
+    q.push(([e0, e1], p));
     OK
 }
 
@@ -1437,6 +1502,7 @@ fn new_api(handle: *mut c_void) -> Box<Api> {
         ped_weapon: api_ped_weapon,
         ped_aim: api_ped_aim,
         ped_leave: api_ped_leave,
+        ped_shoot: api_ped_shoot,
     })
 }
 
@@ -1616,6 +1682,8 @@ fn forget_entity(e: [u64; 2]) {
     lock(&AIMS).retain(|m| m.0 != e);
     lock(&PED_AIM_Q).retain(|m| *m != e);
     lock(&PED_LEAVES).retain(|m| *m != e);
+    lock(&PED_SHOTS).retain(|m| m.0 != e);
+    lock(&HARMLESS).retain(|m| *m != e);
 }
 
 fn forget(index: usize) {
@@ -1662,6 +1730,8 @@ pub fn unload_all() {
     lock(&AIMS).clear();
     lock(&PED_AIM_Q).clear();
     lock(&PED_LEAVES).clear();
+    lock(&PED_SHOTS).clear();
+    lock(&HARMLESS).clear();
     for (_, a) in std::mem::take(&mut *lock(&SIZED)) {
         crate::bodyscale::set_ped_sizes(a, 0, None);
     }
@@ -2082,7 +2152,7 @@ mod tests {
 
     #[test]
     fn abi_1_1_keeps_1_0_plugins() {
-        assert_eq!(ABI_VERSION, 1 << 16 | 8);
+        assert_eq!(ABI_VERSION, 1 << 16 | 9);
         assert!(compatible(1 << 16), "a 1.0 plugin still loads");
         assert!(compatible(1 << 16 | 1));
         // 1.1 fields come after every 1.0 field: a 1.0 plugin's smaller table is a prefix
@@ -2094,7 +2164,8 @@ mod tests {
         assert!(std::mem::offset_of!(Api, player_look) > std::mem::offset_of!(Api, ped_outfit), "1.6 after 1.5");
         assert!(std::mem::offset_of!(Api, ped_weapon) > std::mem::offset_of!(Api, ped_look), "1.7 after 1.6");
         assert!(std::mem::offset_of!(Api, ped_aim) > std::mem::offset_of!(Api, ped_weapon), "1.8 after 1.7");
-        assert_eq!(std::mem::offset_of!(Api, ped_leave) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
+        assert_eq!(std::mem::offset_of!(Api, ped_shoot) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>(), "1.9 last");
+        assert!(std::mem::offset_of!(Api, ped_shoot) > std::mem::offset_of!(Api, ped_leave));
         assert_eq!(std::mem::size_of::<Nearby>(), 40);
     }
 
@@ -2162,6 +2233,16 @@ mod tests {
             assert!(!lock(&AIMS).iter().any(|x| x.0 == [5, 6]));
             assert_eq!((a.ped_leave)(a.handle, 8, 9), ERR_BAD_ARGS, "a vehicle does not get out");
             assert_eq!((a.ped_leave)(a.handle, 5, 6), OK);
+            // shots: only this plugin's peds, a finite point, a few waiting at most
+            let at = [1.0f32, 2.0, 3.0];
+            assert_eq!((a.ped_shoot)(a.handle, 8, 9, at.as_ptr()), ERR_BAD_ARGS, "a vehicle does not shoot");
+            assert_eq!((a.ped_shoot)(a.handle, 5, 6, std::ptr::null()), ERR_BAD_ARGS);
+            assert_eq!((a.ped_shoot)(a.handle, 5, 6, [f32::NAN, 0.0, 0.0].as_ptr()), ERR_BAD_ARGS);
+            for _ in 0..MAX_SHOTS_WAITING {
+                assert_eq!((a.ped_shoot)(a.handle, 5, 6, at.as_ptr()), OK);
+            }
+            assert_eq!((a.ped_shoot)(a.handle, 5, 6, at.as_ptr()), 0, "no endless queue");
+            lock(&PED_SHOTS).clear();
             assert_eq!((a.ped_look)(a.handle, 5, 6, Str::new("X=1")), ERR_BAD_ARGS, "unknown part");
             assert_eq!((a.ped_look)(a.handle, 5, 6, Str::new("K=zz:1")), ERR_BAD_ARGS, "bad kit");
         }
