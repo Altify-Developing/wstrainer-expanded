@@ -22,7 +22,7 @@ pub mod abi {
 
     /// Major changes break plugins; minor ones only add fields at the end of `Api`.
     pub const ABI_MAJOR: u32 = 1;
-    pub const ABI_MINOR: u32 = 7;
+    pub const ABI_MINOR: u32 = 8;
     pub const ABI_VERSION: u32 = ABI_MAJOR << 16 | ABI_MINOR;
     pub const INIT_SYMBOL: &str = "worldsmith_plugin_init";
 
@@ -240,9 +240,17 @@ pub mod abi {
 
         // ---- 1.7 ----
         /// Any thread: a ped this plugin spawned holds that weapon (the game's weapon hash, 0
-        /// unarmed). Queued to the ped's own thread; the first time it is given the guards' weapon
-        /// collections so most weapons are at hand.
+        /// unarmed), armed like the trainer's bodyguards: the guards' loadout the first time, the
+        /// weapon itself given when the ped lacks it, then drawn into its hand.
         pub ped_weapon: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, weapon: u32) -> i32,
+
+        // ---- 1.8 ----
+        /// Any thread: a ped this plugin spawned aims its weapon at `at` (x, y, z), and fires at
+        /// it while `fire` is 1; `at` null stops aiming. It keeps aiming while `ped_move` walks it.
+        pub ped_aim: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, at: *const f32, fire: i32) -> i32,
+        /// Any thread: a ped this plugin spawned gets out of its vehicle (the game's leave task,
+        /// door and all). `ped_seat` walks a ped that is near the car in through the door too.
+        pub ped_leave: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64) -> i32,
     }
 
     pub const OVERLAY_HIDDEN: u32 = 0;
@@ -340,6 +348,15 @@ static PED_WEAPONS: Mutex<Vec<([u64; 2], u32)>> = Mutex::new(Vec::new());
 static ARMED: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
 /// Seat orders: (ped, vehicle, seat).
 static PED_SEATS: Mutex<Vec<([u64; 2], [u64; 2], i32)>> = Mutex::new(Vec::new());
+/// Arming runs on a thread of its own (the give task blocks a while).
+static ARMS_BUSY: AtomicBool = AtomicBool::new(false);
+/// Who aims where: (ped, point, firing), kept while aiming; and the changes not yet applied.
+static AIMS: Mutex<Vec<([u64; 2], [f32; 3], bool)>> = Mutex::new(Vec::new());
+static PED_AIM_Q: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
+/// Leave orders.
+static PED_LEAVES: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
+/// Within this (m) of the car a ped walks to the door and gets in; farther it is put in.
+const ENTER_RANGE: f32 = 12.0;
 
 /// Plugin peds that got sizes of their own: (handle, address), let go when the ped is deleted.
 static SIZED: Mutex<Vec<([u64; 2], u64)>> = Mutex::new(Vec::new());
@@ -883,19 +900,130 @@ fn queue_move(m: PedMove) {
 
 /// Worker tick: the waiting move orders, on the ped thread, from a thread of their own so a slow
 /// ped thread never holds the worker.
+fn run_ped_arms() {
+    if lock(&PED_WEAPONS).is_empty() || ARMS_BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let weapons = std::mem::take(&mut *lock(&PED_WEAPONS));
+    let spawned = std::thread::Builder::new().name("plugin ped arms".into()).spawn(move || {
+        if let Some(g) = game() {
+            for (ped, w) in weapons {
+                let first = {
+                    let mut a = lock(&ARMED);
+                    let new = w != 0 && !a.contains(&ped);
+                    if new {
+                        a.push(ped);
+                    }
+                    new
+                };
+                let r = crate::people::arm_plugin_ped(&g, ped, w, first);
+                log!("plugin ped weapon {ped:x?}: {r}");
+            }
+        }
+        ARMS_BUSY.store(false, Ordering::SeqCst);
+    });
+    if spawned.is_err() {
+        ARMS_BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The tail of the aiming walk task after (ped, go to, aim at): pace, fire, then these. Tunable
+/// with the `plugaim` devcmd for tests.
+static AIM_TAIL: Mutex<[u64; 5]> = Mutex::new([0x3f00_0000, 0x4000_0000, 1, 0, 1]);
+const TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD: u64 = 0xC7A4_753F_EECE_A54C;
+const CLEAR_PED_TASKS: u64 = 0xE950_0D32_1E10_C3ED;
+
+/// Ped thread: walk toward `to` while aiming at `at`; pace 0 stands and aims. Standing, the
+/// go-to target is put 4 m toward the aim with pace 0: a target on the spot drops the aim at
+/// once, while pace 0 keeps the ped in place with its weapon up (tested live).
+fn aim_walk(e: [u64; 2], to: [f32; 3], blend: f32, at: [f32; 3], fire: bool) {
+    let to = if blend > 0.0 {
+        to
+    } else {
+        let (dx, dy) = (at[0] - to[0], at[1] - to[1]);
+        let l = dx.hypot(dy).max(0.01);
+        [to[0] + dx / l * 4.0, to[1] + dy / l * 4.0, to[2]]
+    };
+    let (v, a) = (crate::scriptthread::v3(to), crate::scriptthread::v3(at));
+    let t = *lock(&AIM_TAIL);
+    let mut c = vec![e[0], e[1], v[0], v[1], a[0], a[1], u64::from(blend.to_bits()), u64::from(fire)];
+    c.extend_from_slice(&t);
+    crate::scriptthread::native(TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD, &c);
+}
+
+/// devcmd `plugaim [radius slow navmesh flags instant]`: shows or sets the aiming task's tail.
+pub fn aim_cmd(w: &[&str]) -> String {
+    let mut t = lock(&AIM_TAIL);
+    for (i, x) in w.iter().take(5).enumerate() {
+        t[i] = if i < 2 { u64::from(x.parse::<f32>().unwrap_or(0.0).to_bits()) } else { x.parse::<i64>().unwrap_or(0) as u64 };
+    }
+    format!("aim tail {:x?}; aiming {:?}", *t, lock(&AIMS).iter().map(|a| (a.0, a.2)).collect::<Vec<_>>())
+}
+
+/// devcmd `pnat <hash> [args]`: a native on every plugin ped, on the ped thread, the ped's handle
+/// first. Args: f1.5, i3, hname, a plain integer; `vme[:dx,dy,dz]` / `vped[:...]` the player's or
+/// that ped's position (+ offset) as a vector; `veh` the nearest plugin vehicle. For probing.
+pub fn probe(w: &[&str]) -> String {
+    let Some(id) = w.first().and_then(|h| u64::from_str_radix(h.trim_start_matches("0x"), 16).ok()) else { return "pnat <hash> [args]".into() };
+    let args: Vec<String> = w[1..].iter().map(|s| s.to_string()).collect();
+    let peds: Vec<[u64; 2]> = lock(&PEDS).iter().filter(|e| !e.2).map(|e| e.1).collect();
+    let cars: Vec<[u64; 2]> = lock(&PEDS).iter().filter(|e| e.2).map(|e| e.1).collect();
+    let r = crate::people::on_ped_thread(0, move || {
+        let n = crate::scriptthread::native;
+        let pos = |e: [u64; 2]| n(crate::scriptthread::GET_ENTITY_COORDS, &[e[0], e[1], 0]).map_or([0.0; 3], |r| crate::scriptthread::to_v3(&r));
+        let me = n(crate::scriptthread::PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]);
+        peds.iter()
+            .map(|&e| {
+                let mut c = vec![e[0], e[1]];
+                for a in &args {
+                    let off = |s: &str| -> [f32; 3] {
+                        let v: Vec<f32> = s.split(',').filter_map(|x| x.parse().ok()).collect();
+                        [v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0), v.get(2).copied().unwrap_or(0.0)]
+                    };
+                    let vec_at = |base: [f32; 3], rest: &str| {
+                        let o = off(rest.trim_start_matches(':'));
+                        crate::scriptthread::v3([base[0] + o[0], base[1] + o[1], base[2] + o[2]])
+                    };
+                    if let Some(rest) = a.strip_prefix("vme") {
+                        c.extend(vec_at(pos(me), rest));
+                    } else if let Some(rest) = a.strip_prefix("vped") {
+                        c.extend(vec_at(pos(e), rest));
+                    } else if a == "veh" {
+                        let p = pos(e);
+                        let d = |v: &[u64; 2]| {
+                            let q = pos(*v);
+                            (q[0] - p[0]).hypot(q[1] - p[1])
+                        };
+                        let near = cars.iter().min_by(|a, b| d(a).total_cmp(&d(b))).copied().unwrap_or([0, 0]);
+                        c.extend(near);
+                    } else {
+                        let (k, v) = a.split_at(1);
+                        c.push(match k {
+                            "f" => u64::from(v.parse::<f32>().unwrap_or(0.0).to_bits()),
+                            "h" => u64::from(crate::garage::joaat(v)),
+                            "i" => v.parse::<i64>().unwrap_or(0) as u64,
+                            _ => a.parse::<i64>().unwrap_or(0) as u64,
+                        });
+                    }
+                }
+                format!("{e:x?} -> {:x?}", n(id, &c))
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    });
+    r.unwrap_or_else(|| "the ped thread did not run it".into())
+}
+
 fn run_ped_moves() {
-    if (lock(&PED_MOVES).is_empty() && lock(&PED_SEATS).is_empty() && lock(&PED_WEAPONS).is_empty()) || PED_MOVES_BUSY.swap(true, Ordering::SeqCst) {
+    run_ped_arms();
+    if (lock(&PED_MOVES).is_empty() && lock(&PED_SEATS).is_empty() && lock(&PED_AIM_Q).is_empty() && lock(&PED_LEAVES).is_empty()) || PED_MOVES_BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
     let moves = std::mem::take(&mut *lock(&PED_MOVES));
     let seats = std::mem::take(&mut *lock(&PED_SEATS));
-    let weapons = std::mem::take(&mut *lock(&PED_WEAPONS));
-    let first: Vec<[u64; 2]> = {
-        let mut a = lock(&ARMED);
-        let new: Vec<[u64; 2]> = weapons.iter().map(|w| w.0).filter(|p| !a.contains(p)).collect();
-        a.extend(&new);
-        new
-    };
+    let aim_q = std::mem::take(&mut *lock(&PED_AIM_Q));
+    let leaves = std::mem::take(&mut *lock(&PED_LEAVES));
+    let aims = lock(&AIMS).clone();
     let spawned = std::thread::Builder::new().name("plugin ped moves".into()).spawn(move || {
         static BATCHES: AtomicUsize = AtomicUsize::new(0);
         let k = BATCHES.fetch_add(1, Ordering::Relaxed);
@@ -907,12 +1035,20 @@ fn run_ped_moves() {
             const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
             let n = crate::scriptthread::native;
             let f = |x: f32| u64::from(x.to_bits());
+            let exists = |e: &[u64; 2]| n(DOES_ENTITY_EXIST, e).is_some_and(|r| r[0] & 0xff != 0);
+            let pos = |e: [u64; 2]| n(crate::scriptthread::GET_ENTITY_COORDS, &[e[0], e[1], 0]).map(|r| crate::scriptthread::to_v3(&r));
+            let aim_of = |e: [u64; 2]| aims.iter().find(|a| a.0 == e).map(|a| (a.1, a.2));
+            let moved: Vec<[u64; 2]> = moves.iter().map(|m| m.0).collect();
             for (e, p, blend, heading) in moves {
-                if !n(DOES_ENTITY_EXIST, &e).is_some_and(|r| r[0] & 0xff != 0) {
+                if !exists(&e) {
                     continue;
                 }
                 alive += 1;
-                if blend > 0.0 {
+                if let Some((at, fire)) = aim_of(e) {
+                    // aiming: the walk aims as it goes; standing, it aims where it is
+                    let to = if blend > 0.0 { p } else { pos(e).unwrap_or(p) };
+                    aim_walk(e, to, blend, at, fire);
+                } else if blend > 0.0 {
                     // TASK_GO_TO_COORD_ANY_MEANS(ped, coords, speed, entity, p6, walkingStyle, p8): 10 cells
                     let v = crate::scriptthread::v3(p);
                     n(TASK_GO_TO_COORD_ANY_MEANS, &[e[0], e[1], v[0], v[1], f(blend), 0, 0, 0, 0, f(0.0)]);
@@ -920,26 +1056,38 @@ fn run_ped_moves() {
                     n(TASK_ACHIEVE_HEADING, &[e[0], e[1], f(heading), 2000]);
                 }
             }
+            // aim changes of peds that did not move this batch
+            for e in aim_q.into_iter().filter(|e| !moved.contains(e) && exists(e)) {
+                match (aim_of(e), pos(e)) {
+                    (Some((at, fire)), Some(here)) => aim_walk(e, here, 0.0, at, fire),
+                    (None, _) => {
+                        n(CLEAR_PED_TASKS, &[e[0], e[1], 1, 0]);
+                    }
+                    _ => {}
+                }
+            }
             const SET_PED_INTO_VEHICLE: u64 = 0x61E3_F9C2_08A4_F29D;
+            const TASK_ENTER_VEHICLE: u64 = 0xB92F_6357_3DF1_AF55;
+            const IS_PED_IN_ANY_VEHICLE: u64 = 0xE2DA_35F4_6685_4298;
             for (ped, veh, seat) in seats {
-                if n(DOES_ENTITY_EXIST, &ped).is_some_and(|r| r[0] & 0xff != 0) && n(DOES_ENTITY_EXIST, &veh).is_some_and(|r| r[0] & 0xff != 0) {
+                if !exists(&ped) || !exists(&veh) {
+                    continue;
+                }
+                let near = match (pos(ped), pos(veh)) {
+                    (Some(a), Some(b)) => (a[0] - b[0]).hypot(a[1] - b[1]) < ENTER_RANGE && (a[2] - b[2]).abs() < 4.0,
+                    _ => false,
+                };
+                let inside = n(IS_PED_IN_ANY_VEHICLE, &[ped[0], ped[1], 0, 0, 0]).is_some_and(|r| r[0] & 0xff != 0);
+                if near && !inside {
+                    // to the door and in, as a person gets in (seat -1 the driver)
+                    n(TASK_ENTER_VEHICLE, &[ped[0], ped[1], veh[0], veh[1], 10000, u64::from(seat as u32), f(1.0), 1]);
+                } else {
                     n(SET_PED_INTO_VEHICLE, &[ped[0], ped[1], veh[0], veh[1], seat as i64 as u64]);
                 }
             }
-            const GIVE_WEAPON_COLLECTION: u64 = 0x338D_A2FB_7665_FB50;
-            const SET_CURRENT_PED_WEAPON: u64 = 0xAB68_83F3_5209_6D4D;
-            let j = |x: &str| u64::from(crate::garage::joaat(x));
-            for (ped, w) in weapons {
-                if !n(DOES_ENTITY_EXIST, &ped).is_some_and(|r| r[0] & 0xff != 0) {
-                    continue;
-                }
-                if first.contains(&ped) {
-                    for l in crate::people::GUARD_LOADOUTS {
-                        n(GIVE_WEAPON_COLLECTION, &[ped[0], ped[1], j(l), j("loadout")]);
-                    }
-                }
-                let w = if w == 0 { j("weapon_unarmed") } else { u64::from(w) };
-                n(SET_CURRENT_PED_WEAPON, &[ped[0], ped[1], w, 1, 0, 0, 0, 4]);
+            const TASK_LEAVE_ANY_VEHICLE: u64 = 0xC090_DDB8_AFB2_AB20;
+            for ped in leaves.into_iter().filter(|p| exists(p)) {
+                n(TASK_LEAVE_ANY_VEHICLE, &[ped[0], ped[1], 0, 0]);
             }
             alive
         });
@@ -1064,6 +1212,43 @@ unsafe extern "C" fn api_ped_weapon(h: *mut c_void, e0: u64, e1: u64, weapon: u3
     OK
 }
 
+unsafe extern "C" fn api_ped_aim(h: *mut c_void, e0: u64, e1: u64, at: *const f32, fire: i32) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    if owned_kind(plugin, [e0, e1]) != Some(false) || !(0..=1).contains(&fire) {
+        return ERR_BAD_ARGS;
+    }
+    let ped = [e0, e1];
+    let at = if at.is_null() { None } else { Some(unsafe { *(at as *const [f32; 3]) }) };
+    if at.is_some_and(|p| !finite(&p)) {
+        return ERR_BAD_ARGS;
+    }
+    {
+        let mut a = lock(&AIMS);
+        a.retain(|x| x.0 != ped);
+        if let Some(p) = at {
+            a.push((ped, p, fire == 1));
+        }
+    }
+    let mut q = lock(&PED_AIM_Q);
+    if !q.contains(&ped) {
+        q.push(ped);
+    }
+    OK
+}
+
+unsafe extern "C" fn api_ped_leave(h: *mut c_void, e0: u64, e1: u64) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    if owned_kind(plugin, [e0, e1]) != Some(false) {
+        return ERR_BAD_ARGS;
+    }
+    lock(&PED_SEATS).retain(|o| o.0 != [e0, e1]);
+    let mut q = lock(&PED_LEAVES);
+    if !q.contains(&[e0, e1]) {
+        q.push([e0, e1]);
+    }
+    OK
+}
+
 unsafe extern "C" fn api_delete_entity(h: *mut c_void, e0: u64, e1: u64) -> i32 {
     let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
     let Some(vehicle) = owned_kind(plugin, [e0, e1]) else { return ERR_BAD_ARGS };
@@ -1132,8 +1317,16 @@ unsafe extern "C" fn api_ped_action(h: *mut c_void, e0: u64, e1: u64, name: Str,
     }
     let Some(g) = game() else { return ERR_NOT_READY };
     let Some(ent) = crate::outfit::entity_of(&g, [e0, e1]) else { return 0 };
-    // an act name, a variant (twerk:3), or what /e would pick for it
-    let r = if name.is_empty() {
+    // /e names that are bone poses on the player (moves.rs), not actions, and /e dance (a
+    // scenario: scenarios do not start on plugin peds, tested live): a clip that reads the same
+    let name = match name.as_str() {
+        "wave" => "cheer_gesture".to_string(),
+        "dance" => "dance_sexy_techno".to_string(),
+        _ => name,
+    };
+    // an act name, a variant (twerk:3), or what /e would pick for it; its task calls run on the
+    // ped thread that owns plugin peds (the game ignores them from the main script thread)
+    let r = crate::scriptthread::routed(crate::people::has_ped_task, || if name.is_empty() {
         crate::actions::stop_on(&g, ent, true)
     } else if let Some((label, v)) = crate::dances::variant_of(&name) {
         crate::actions::play_variant_on(&g, &label, v, ent)
@@ -1144,7 +1337,8 @@ unsafe extern "C" fn api_ped_action(h: *mut c_void, e0: u64, e1: u64, name: Str,
             Some(a) => crate::actions::run_on(&g, &a, ent),
             None => format!("no action or emote like {name}"),
         }
-    };
+    });
+    log!("plugin ped action {name:?}: {r}");
     if let Some(sink) = sink {
         give(sink, ctx, &r);
     }
@@ -1238,6 +1432,8 @@ fn new_api(handle: *mut c_void) -> Box<Api> {
         player_look: api_player_look,
         ped_look: api_ped_look,
         ped_weapon: api_ped_weapon,
+        ped_aim: api_ped_aim,
+        ped_leave: api_ped_leave,
     })
 }
 
@@ -1413,6 +1609,9 @@ fn forget(index: usize) {
     lock(&PED_MOVES).retain(|m| !gone.contains(&m.0));
     lock(&PED_WEAPONS).retain(|m| !gone.contains(&m.0));
     lock(&PED_SEATS).retain(|m| !gone.contains(&m.0) && !gone.contains(&m.1));
+    lock(&AIMS).retain(|m| !gone.contains(&m.0));
+    lock(&PED_AIM_Q).retain(|m| !gone.contains(m));
+    lock(&PED_LEAVES).retain(|m| !gone.contains(m));
     lock(&PEDS).retain(|e| e.0 != index);
     lock(&TICKS).retain(|c| c.plugin != index);
     lock(&KEYS).retain(|c| c.plugin != index);
@@ -1447,6 +1646,10 @@ pub fn unload_all() {
     lock(&VEH_ADDR).clear();
     lock(&PED_MOVES).clear();
     lock(&PED_SEATS).clear();
+    lock(&PED_WEAPONS).clear();
+    lock(&AIMS).clear();
+    lock(&PED_AIM_Q).clear();
+    lock(&PED_LEAVES).clear();
     for (_, a) in std::mem::take(&mut *lock(&SIZED)) {
         crate::bodyscale::set_ped_sizes(a, 0, None);
     }
@@ -1867,7 +2070,7 @@ mod tests {
 
     #[test]
     fn abi_1_1_keeps_1_0_plugins() {
-        assert_eq!(ABI_VERSION, 1 << 16 | 7);
+        assert_eq!(ABI_VERSION, 1 << 16 | 8);
         assert!(compatible(1 << 16), "a 1.0 plugin still loads");
         assert!(compatible(1 << 16 | 1));
         // 1.1 fields come after every 1.0 field: a 1.0 plugin's smaller table is a prefix
@@ -1878,7 +2081,8 @@ mod tests {
         assert!(std::mem::offset_of!(Api, ped_outfit) > std::mem::offset_of!(Api, ped_seat), "1.5 after 1.4");
         assert!(std::mem::offset_of!(Api, player_look) > std::mem::offset_of!(Api, ped_outfit), "1.6 after 1.5");
         assert!(std::mem::offset_of!(Api, ped_weapon) > std::mem::offset_of!(Api, ped_look), "1.7 after 1.6");
-        assert_eq!(std::mem::offset_of!(Api, ped_weapon) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
+        assert!(std::mem::offset_of!(Api, ped_aim) > std::mem::offset_of!(Api, ped_weapon), "1.8 after 1.7");
+        assert_eq!(std::mem::offset_of!(Api, ped_leave) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
         assert_eq!(std::mem::size_of::<Nearby>(), 40);
     }
 
@@ -1937,6 +2141,15 @@ mod tests {
             assert_eq!((a.ped_look)(a.handle, 8, 9, Str::new("S=")), ERR_BAD_ARGS, "a vehicle has no look");
             assert_eq!((a.ped_weapon)(a.handle, 8, 9, 1), ERR_BAD_ARGS, "a vehicle holds no weapon");
             assert_eq!((a.ped_weapon)(a.handle, 5, 6, 0x1234), OK);
+            assert_eq!((a.ped_aim)(a.handle, 8, 9, pos.as_ptr(), 0), ERR_BAD_ARGS, "a vehicle does not aim");
+            assert_eq!((a.ped_aim)(a.handle, 5, 6, nan.as_ptr(), 0), ERR_BAD_ARGS, "NaN aim");
+            assert_eq!((a.ped_aim)(a.handle, 5, 6, pos.as_ptr(), 2), ERR_BAD_ARGS, "fire is 0 or 1");
+            assert_eq!((a.ped_aim)(a.handle, 5, 6, pos.as_ptr(), 1), OK);
+            assert_eq!(lock(&AIMS).iter().find(|x| x.0 == [5, 6]).map(|x| x.2), Some(true));
+            assert_eq!((a.ped_aim)(a.handle, 5, 6, std::ptr::null(), 0), OK, "stop aiming");
+            assert!(!lock(&AIMS).iter().any(|x| x.0 == [5, 6]));
+            assert_eq!((a.ped_leave)(a.handle, 8, 9), ERR_BAD_ARGS, "a vehicle does not get out");
+            assert_eq!((a.ped_leave)(a.handle, 5, 6), OK);
             assert_eq!((a.ped_look)(a.handle, 5, 6, Str::new("X=1")), ERR_BAD_ARGS, "unknown part");
             assert_eq!((a.ped_look)(a.handle, 5, 6, Str::new("K=zz:1")), ERR_BAD_ARGS, "bad kit");
         }

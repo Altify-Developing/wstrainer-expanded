@@ -253,11 +253,29 @@ pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option
     if !OPEN.load(Ordering::SeqCst) {
         return None;
     }
+    if let Some(want) = ROUTE.with(Cell::get) {
+        return call_in(0, want, Duration::from_secs(5), f).map(|r| r.0);
+    }
     let (tx, rx) = mpsc::channel();
     QUEUE.lock().unwrap().push(Box::new(move || {
         let _ = tx.send(f());
     }));
     rx.recv_timeout(Duration::from_secs(5)).ok()
+}
+
+thread_local! {
+    /// While set on this (non-script) thread, `call` runs its jobs on the script thread that
+    /// `want` picks instead of ours (see `routed`).
+    static ROUTE: Cell<Option<fn() -> bool>> = const { Cell::new(None) };
+}
+
+/// Runs `f` with every `call` it makes routed to the script thread `want` picks: for code that
+/// tasks a ped another script thread owns (the game ignores tasks from any other thread).
+pub fn routed<R>(want: fn() -> bool, f: impl FnOnce() -> R) -> R {
+    let old = ROUTE.with(|c| c.replace(Some(want)));
+    let r = f();
+    ROUTE.with(|c| c.set(old));
+    r
 }
 
 /// True on a game script thread inside our hook: a job queued with `call` from here would only

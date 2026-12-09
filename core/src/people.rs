@@ -106,7 +106,7 @@ pub(crate) const LONG: [u32; 14] = [
     0xA4C5_1AAE, 0x6231_5124, 0xF6F0_83A9, 0x3DB0_3763, 0xF2FB_85F4, 0x1FEF_3CBD, 0x7115_D13A,
 ];
 
-fn has_ped_task() -> bool {
+pub(crate) fn has_ped_task() -> bool {
     crate::scriptspawn::owns(PED_TASK)
 }
 
@@ -1104,6 +1104,53 @@ fn give_to(g: &Game, ped: Option<[u64; 2]>, w: u32, preset: u32, last: u64) -> O
     log!("people: give {w:08x} preset {preset:08x} -> {:x?}", r.map(|x| x.0));
     r.map(|x| x.0[0])
 }
+
+/// A plugin ped holds weapon `w` (0 unarmed), armed the way bodyguards are: the first time the
+/// guards' loadout (the game's loadout task), then the weapon itself given to that ped when it
+/// lacks it, then drawn into its hand on its own thread, tried until the ped is armed. Not on
+/// the script thread.
+pub(crate) fn arm_plugin_ped(g: &Game, ped: [u64; 2], w: u32, first: bool) -> String {
+    // (the loadout draws its best weapon: not for a ped that should stay unarmed)
+    if first && w != 0 {
+        loadout(g, ped, GUARD_LOADOUTS[0]);
+    }
+    if w == 0 {
+        on_ped_thread(0, move || native(SET_CURRENT_PED_WEAPON, &[ped[0], ped[1], h("weapon_unarmed"), 1, 0, 0, 0, 4]));
+        return "unarmed".into();
+    }
+    let has = move || crate::scriptthread::call(move || native(HAS_PED_GOT_WEAPON, &[ped[0], ped[1], u64::from(w), 0xffff_ffff, 0]).is_some_and(|r| r[0] & 0xff != 0)).unwrap_or(false);
+    let given = if has() {
+        "had"
+    } else {
+        let r = crate::scriptspawn::run_task(g, has_int_task, INT_TASK, GIVE_WEAPON, move |token| {
+            vec![ped[0], ped[1], 0, 0, u64::from(w), 0xffff_ffff_0000_0002, h("default") << 32, 2 << 32, 0, u64::from(token)]
+        });
+        if r.is_some() { "given" } else { "give failed" }
+    };
+    for i in 0..20 {
+        if i > 0 && !crate::nap(std::time::Duration::from_millis(100)) {
+            break;
+        }
+        // drawn on the ped's own thread: from the main script thread the game ignored it for a
+        // ped another thread owns (the weapon stayed holstered)
+        let held = on_ped_thread(0, move || {
+            native(SET_CURRENT_PED_WEAPON, &[ped[0], ped[1], u64::from(w), 1, 0, 0, 0, 4]);
+            native(SET_PED_CURRENT_WEAPON_VISIBLE, &[ped[0], ped[1], 1, 0, 0]);
+            let mut cur = 0u64;
+            native(GET_CURRENT_PED_WEAPON, &[ped[0], ped[1], &raw mut cur as u64, 1, 0]);
+            (cur as u32, native(IS_PED_ARMED, &[ped[0], ped[1], 7]).is_some_and(|r| r[0] & 0xff != 0))
+        });
+        if let Some((cur, armed)) = held
+            && (cur == w || armed)
+        {
+            return format!("{w:08x} {given}, in hand {cur:08x} armed {armed} after {i} tries");
+        }
+    }
+    format!("{w:08x} {given}, not in hand ({})", if has() { "owned" } else { "not owned" })
+}
+
+const SET_PED_CURRENT_WEAPON_VISIBLE: u64 = 0x0212_658F_F8DA_5B33;
+const GET_CURRENT_PED_WEAPON: u64 = 0x465F_E2AB_C578_1BB4;
 
 pub fn equip(w: u32) -> Option<()> {
     crate::scriptthread::call(move || {
