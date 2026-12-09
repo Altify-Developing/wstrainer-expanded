@@ -220,3 +220,5 @@ Test steps:
 5. Drive more than 1.5 km away (or wait 5 minutes): the racers and their cars should vanish (log `racers: N despawned`).
 6. Remove street racers / `/racers clear` deletes them at once. Unload worldsmith with racers alive: no crash.
 7. If drivers stand next to their cars instead of driving, SET_PED_INTO_VEHICLE did not take: note the log.
+
+Street racers live test 2026-12-08: cruise, race and chase all spawn on the road with drivers and drive (17-36 m/s). Fixes: devcmd.txt routes through chat::dev (racers works from the file), TASK_VEHICLE_FOLLOW min distance is an int, chase uses the race style. `racers status` added. Not tested with the player in a car (seating crashed the game, larp-image+0xc5169d).
