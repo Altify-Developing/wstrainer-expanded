@@ -120,7 +120,30 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 /// The box as premultiplied BGRA pixels: (width, height, pixels).
+/// The overlay asks every 50 ms; the text changes far less often: the last picture is kept and
+/// returned while the text and the height are the same.
 pub fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
+    static FRAME: std::sync::Mutex<Option<(String, (i32, i32, Vec<u32>))>> = std::sync::Mutex::new(None);
+    let key = render_key(client_h)?;
+    if let Some((k, f)) = FRAME.lock().unwrap().as_ref()
+        && *k == key
+    {
+        return Some(f.clone());
+    }
+    let out = paint(client_h);
+    *FRAME.lock().unwrap() = out.clone().map(|f| (key, f));
+    out
+}
+
+fn render_key(client_h: i32) -> Option<String> {
+    if !on() {
+        return None;
+    }
+    let lines = text();
+    (!lines.is_empty()).then(|| format!("{lines:?}{client_h}"))
+}
+
+fn paint(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
     if !on() {
         return None;
     }

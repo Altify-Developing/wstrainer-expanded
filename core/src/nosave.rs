@@ -48,6 +48,9 @@ static AT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static SITE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// The menu's "Block game saves" switch: the guard stays up with no deadline.
 static HOLD: AtomicBool = AtomicBool::new(false);
+/// Freeroam mode's own hold (freeroam.rs): separate from the menu switch, so leaving freeroam
+/// never drops a hold the player set, and the player's switch never drops freeroam's.
+static HOLD_FREEROAM: AtomicBool = AtomicBool::new(false);
 static UNTIL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
 fn stub(back: u64) -> Vec<u8> {
@@ -148,7 +151,7 @@ pub fn tick() {
     if LOGGED.swap(n, Ordering::Relaxed) != n {
         log!("nosave: blocked save, reported success ({n} so far)");
     }
-    if BLOCK.load(Ordering::Relaxed) == 0 || HOLD.load(Ordering::Relaxed) {
+    if BLOCK.load(Ordering::Relaxed) == 0 || HOLD.load(Ordering::Relaxed) || HOLD_FREEROAM.load(Ordering::Relaxed) {
         return;
     }
     let mut u = UNTIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -161,6 +164,18 @@ pub fn tick() {
 
 pub fn held() -> bool {
     HOLD.load(Ordering::Relaxed)
+}
+
+/// Freeroam on: saves blocked with no deadline. Off: the guard stays up `grace` more seconds
+/// (a save queued as the story programs come back is still refused), then drops unless held.
+pub fn hold_for_freeroam(on: bool, grace: u64) -> Result<(), String> {
+    if on {
+        guard(0)?;
+        HOLD_FREEROAM.store(true, Ordering::SeqCst);
+    } else if HOLD_FREEROAM.swap(false, Ordering::SeqCst) {
+        guard(grace)?;
+    }
+    Ok(())
 }
 
 /// Sets the "Block game saves" switch (settings load). Off just drops the hold; on puts the hooks in.

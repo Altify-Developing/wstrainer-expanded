@@ -519,9 +519,13 @@ fn run(g: Game) {
                     shown = true;
                 }
             }
+            crate::perf::ESP.add(t.elapsed().as_nanos() as u64);
             (frames, spent) = (frames + 1, spent + t.elapsed());
             if since.elapsed() > Duration::from_secs(30) {
-                log!("esp: {frames} frames in {:.0} s, {:.2} ms each (overlay thread)", since.elapsed().as_secs_f32(), spent.as_secs_f64() * 1000.0 / f64::from(frames.max(1)));
+                // dev only (`perf` has the overlay's numbers in any build)
+                if crate::log::dev() {
+                    log!("esp: {frames} frames in {:.0} s, {:.2} ms each (overlay thread)", since.elapsed().as_secs_f32(), spent.as_secs_f64() * 1000.0 / f64::from(frames.max(1)));
+                }
                 (frames, spent, since) = (0, Duration::ZERO, Instant::now());
             }
             if !crate::nap(Duration::from_millis(15)) {

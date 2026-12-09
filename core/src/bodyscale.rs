@@ -16,7 +16,7 @@ use crate::lang::tr;
 use crate::locate::Game;
 use crate::log;
 use crate::mem::{ptr_ok, read, read_bytes};
-use std::collections::HashMap;
+use crate::perf::FastMap as HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -395,7 +395,7 @@ fn face_set(g: &Game, who: usize, part: usize, k: impl FnOnce(usize) -> usize) -
     }
     {
         let mut s = FSTORE.lock().unwrap();
-        let e = s.get_or_insert_with(HashMap::new).entry(m).or_insert(FDEF);
+        let e = s.get_or_insert_with(HashMap::default).entry(m).or_insert(FDEF);
         let cur = usize::from(e[part]).clamp(FACE_LO[part], FACE_HI[part]);
         e[part] = k(cur).clamp(FACE_LO[part], FACE_HI[part]) as u8;
         if *e == FDEF {
@@ -518,16 +518,24 @@ static PROBE: Mutex<Vec<(u64, [u32; 3], u8)>> = Mutex::new(Vec::new());
 static KEPT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static LOST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
+/// PROBE's length, so the hook can skip locking it when it is empty (nearly always).
+static PROBE_LEN: AtomicUsize = AtomicUsize::new(0);
+
 fn note(slot: u64, v: [u32; 3], kind: u8) {
     if let Ok(mut p) = PROBE.try_lock()
         && p.len() < 64
     {
         p.push((slot, v, kind));
+        PROBE_LEN.store(p.len(), Ordering::Relaxed);
     }
 }
 
 fn check_probe() {
-    let v = std::mem::take(&mut *PROBE.lock().unwrap());
+    let v = {
+        let mut p = PROBE.lock().unwrap();
+        PROBE_LEN.store(0, Ordering::Relaxed);
+        std::mem::take(&mut *p)
+    };
     for (slot, want, kind) in v {
         let ok = read::<[u32; 3]>(slot) == Some(want);
         if ok { &KEPT[kind as usize] } else { &LOST[kind as usize] }.fetch_add(1, Ordering::Relaxed);
@@ -598,6 +606,9 @@ struct Spring {
     at: std::time::Instant,
 }
 static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+/// Per ped (index into TARGET): set once the hook may have written to its pose, cleared when the
+/// writes were undone at the game's sizes. Lets the hook skip unscaled peds without a lock.
+static DIRTY: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(true) }; 2];
 
 /// Cap on the extra physics motion from size: sqrt(5x) would be 2.2x, which makes large
 /// breasts sag into the thighs when the torso bends (crouching).
@@ -663,7 +674,7 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
     }
     {
         let mut s = STORE.lock().unwrap();
-        let e = s.get_or_insert_with(HashMap::new).entry(m).or_insert(DEF);
+        let e = s.get_or_insert_with(HashMap::default).entry(m).or_insert(DEF);
         let (lo, hi, _) = range(part);
         let k = usize::from(e[part]).clamp(lo, hi);
         e[part] = if up { (k + 1).min(hi) } else { k.saturating_sub(1).max(lo) } as u8;
@@ -797,7 +808,10 @@ fn tick_now(g: &Game) {
     static PARTNER_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     {
         let mut t = PARTNER_AT.lock().unwrap();
-        if t.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3)) || (peds[1].0 != 0 && !alive(peds[1].0)) {
+        // the partner matters for scaling only when sizes are stored; otherwise only the menu's
+        // partner rows read it: look every 3 s then, every 15 s when nothing is stored and the menu is shut
+        let every = std::time::Duration::from_secs(if has_store || crate::menu::is_open() { 3 } else { 15 });
+        if t.is_none_or(|t| t.elapsed() > every) || (peds[1].0 != 0 && !alive(peds[1].0)) {
             *t = Some(std::time::Instant::now());
             let p = partner(g, me, MODEL[0].load(Ordering::Relaxed));
             if p.map(|p| p.0) != Some(peds[1].0) {
@@ -806,14 +820,20 @@ fn tick_now(g: &Game) {
             }
         }
     }
-    refresh_sex(g, &peds);
+    // the body type only shapes scaled bodies: no script-thread round trip while nothing is stored
+    if has_store {
+        refresh_sex(g, &peds);
+    }
     publish();
     if has_store && any_scaled() {
         ensure_hook(g);
     }
-    let seen = SEEN.lock().unwrap().clone();
+    // the diag line and the worn-items report are dev only: in a release build the line was
+    // formatted every 5 s (and the outfit report read) only for log::line to drop it
+    let dev = crate::log::dev();
+    let seen = if dev { SEEN.lock().unwrap().clone() } else { Vec::new() };
     static DIAG: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    let diag = {
+    let diag = dev && {
         let mut d = DIAG.lock().unwrap();
         let due = d.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(5));
         if due {
@@ -860,8 +880,9 @@ fn tick_now(g: &Game) {
     }
     for who in 0..2 {
         let (ped, ctx) = peds[who];
-        let visible = ped == 0 || crate::outfit::worn_count(g, ped) > 0;
-        let want = visible && ped != 0 && FACTOR[who].iter().chain(&FFACTOR[who]).any(|f| f.load(Ordering::Relaxed) != 1.0f32.to_bits());
+        // the worn-items read only for a ped that has sizes (it was read for both peds every 500 ms)
+        let scaled = ped != 0 && FACTOR[who].iter().chain(&FFACTOR[who]).any(|f| f.load(Ordering::Relaxed) != 1.0f32.to_bits());
+        let want = scaled && crate::outfit::worn_count(g, ped) > 0;
         if !want {
             TARGET[who].store(if ped != 0 { ped + 0x40 } else { 0 }, Ordering::SeqCst);
             continue;
@@ -906,7 +927,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             (Ok(p), Ok(k)) if p < N => {
                 let m = MODEL[0].load(Ordering::Relaxed);
                 let mut st = STORE.lock().unwrap();
-                let e = st.get_or_insert_with(HashMap::new).entry(m).or_insert(DEF);
+                let e = st.get_or_insert_with(HashMap::default).entry(m).or_insert(DEF);
                 let (lo, hi, _) = range(p);
                 e[p] = k.clamp(lo as u8, hi as u8);
                 drop(st);
@@ -1030,7 +1051,7 @@ fn dump_bones(which: &str) -> String {
         }
     }
     let rec = |b: u32| read::<[u16; 6]>(tracks + 0x20 + 12 * u64::from(b)).unwrap_or([0xffff; 6]);
-    let mut uses: HashMap<u16, u32> = HashMap::new();
+    let mut uses: HashMap<u16, u32> = HashMap::default();
     for b in 0..u32::from(n) {
         *uses.entry(rec(b)[2] & 0x7fff).or_insert(0) += 1;
     }
@@ -1210,7 +1231,8 @@ fn partner(g: &Game, me: u64, my_model: u32) -> Option<(u64, u32)> {
     let p = crate::game::world_position(me)?;
     let near = crate::people::peds_near(g, me, p, 60.0);
     let base = g.base;
-    crate::scriptthread::call(move || {
+    // bounded like height.rs's partner scan: a stalled script thread costs the worker 250 ms, not 5 s
+    crate::scriptthread::call_for(std::time::Duration::from_millis(250), move || {
         near.into_iter().find_map(|e| {
             // handle_of gives [0, 0] for a ped freed since the scan (streamed out, deleted)
             let h = crate::scriptthread::handle_of(base, e);
@@ -1364,11 +1386,20 @@ pub fn remove() {
 extern "system" fn detour(a: u64, b: u64, t: f32, d: u64, pose: u64) -> u64 {
     IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     CALLS.fetch_add(1, Ordering::Relaxed);
+    let t0 = std::time::Instant::now();
     crate::guard("body sizes", || if ptr_ok(pose) { before(pose - 0xc0, [a, b, d]) });
+    let ours = t0.elapsed();
     let original: extern "system" fn(u64, u64, f32, u64, u64) -> u64 = unsafe { std::mem::transmute(GATEWAY.load(Ordering::SeqCst) as usize) };
     let r = original(a, b, t, d, pose);
-    crate::guard("body sizes probe", check_probe);
+    let t1 = std::time::Instant::now();
+    // both checks skip without a lock when nothing is pending (every skeleton update runs them)
+    if PROBE_LEN.load(Ordering::Relaxed) != 0 {
+        crate::guard("body sizes probe", check_probe);
+    }
     crate::guard("pedtest probe", || probe_after(pose.wrapping_sub(0xc0)));
+    let after = t1.elapsed();
+    crate::perf::POSE_OURS.add((ours + after).as_nanos() as u64);
+    crate::perf::POSE_HOOK.add(t0.elapsed().as_nanos() as u64);
     IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
     r
 }
@@ -1377,18 +1408,23 @@ fn before(ctx: u64, args: [u64; 3]) {
     if !ptr_ok(ctx) {
         return;
     }
-    if let Ok(mut m) = ARGS.try_lock() {
-        let m = m.get_or_insert_with(HashMap::new);
-        if m.len() > 2048 {
-            m.clear();
+    // ARGS and SEEN only feed the dev diagnostics (link search, the diag line): in a release
+    // build they were a hash insert and a linear search of up to 1024 entries, under two locks
+    // shared by every thread that updates skeletons, on every update of every ped
+    if crate::log::dev() {
+        if let Ok(mut m) = ARGS.try_lock() {
+            let m = m.get_or_insert_with(HashMap::default);
+            if m.len() > 2048 {
+                m.clear();
+            }
+            m.insert(ctx, args);
         }
-        m.insert(ctx, args);
-    }
-    if let Ok(mut s) = SEEN.try_lock()
-        && s.len() < 1024
-        && !s.contains(&ctx)
-    {
-        s.push(ctx);
+        if let Ok(mut s) = SEEN.try_lock()
+            && s.len() < 1024
+            && !s.contains(&ctx)
+        {
+            s.push(ctx);
+        }
     }
     let Some(mat) = read::<u64>(ctx + 0xd0).filter(|&m| m != 0) else { return };
     // moves.rs: workout moves and poses on any ped's skeleton
@@ -1399,6 +1435,13 @@ fn before(ctx: u64, args: [u64; 3]) {
         probe_ped(ctx);
     }
     let Some(who) = TARGET.iter().position(|t| t.load(Ordering::Relaxed) == mat) else { return };
+    // Early out: this ped has no size set and nothing of ours is left in its pose (the target is
+    // kept at the game's sizes so a Reset can undo earlier writes; once undone there is nothing
+    // to do, and the HOOK lock, the factor maths and the restore walk are skipped).
+    let unscaled = FACTOR[who].iter().chain(&FFACTOR[who]).all(|f| f.load(Ordering::Relaxed) == 1.0f32.to_bits());
+    if unscaled && !DIRTY[who].load(Ordering::Relaxed) {
+        return;
+    }
     if let (Some(t), Some(k)) = (read::<u64>(ctx + 0xc0), read::<u64>(ctx + 0xc8)) {
         LAST_CTX[who].store(t, Ordering::Relaxed);
         LAST_SKEL[who].store(k, Ordering::Relaxed);
@@ -1425,8 +1468,12 @@ fn before(ctx: u64, args: [u64; 3]) {
         // back to the game's sizes (Reset): undo shifts and turns too, which lift() skips at 1x
         h.wrote.iter_mut().for_each(restore_all);
         h.last.clear();
+        for d in &DIRTY {
+            d.store(false, Ordering::Relaxed);
+        }
         return;
     }
+    DIRTY[who].store(true, Ordering::Relaxed);
     let Some(key) = read::<[u64; 4]>(ctx + 0xc0) else { return };
     // Cache per pose pool (a ped can have more than one pose block per frame).
     let tracks = key[0] ^ key[1].rotate_left(16);
@@ -1654,7 +1701,7 @@ fn probe_ped(ctx: u64) {
         match build(ctx) {
             Some(c) => {
                 p.bones = c.parts.iter().map(|v| (v.iter().filter(|b| !b.soft).count(), v.iter().filter(|b| b.soft).count())).collect();
-                let none = HashMap::new();
+                let none = HashMap::default();
                 for (i, part) in [0usize, 2].into_iter().enumerate() {
                     let v: Vec<f32> = c.parts[part].iter().filter(|b| if part == 0 { !b.soft } else { BUTT_GAUGE.contains(&b.hash) }).filter_map(|b| natural_scale(pool + b.slot, b.def, &none, None)).collect();
                     if !v.is_empty() {
@@ -2130,7 +2177,7 @@ fn refresh_sex(g: &Game, peds: &[(u64, u64); 2]) {
         }
         *k = (ped, model, Some(std::time::Instant::now()));
         let base = g.base;
-        let got = crate::scriptthread::call(move || {
+        let got = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
             let h = crate::scriptthread::handle_of(base, ped);
             let ent = crate::scriptthread::native(GET_ENTITY_MODEL, &h).map_or(0, |r| r[0] as u32);
             let male = crate::scriptthread::native(IS_PED_MALE, &h).map(|r| r[0] & 0xff != 0);
@@ -2508,7 +2555,7 @@ fn build(ctx: u64) -> Option<Cache> {
     }
     // This build keeps one track record per bone, in bone order (record n is bone n).
     let track = |b: u32| b as u16;
-    let mut uses: HashMap<u16, u32> = HashMap::new();
+    let mut uses: HashMap<u16, u32> = HashMap::default();
     for b in 0..total {
         let t = track(b);
         if t & 0x8000 == 0
@@ -2517,7 +2564,7 @@ fn build(ctx: u64) -> Option<Cache> {
             *uses.entry(w[2] & 0x7fff).or_insert(0) += 1;
         }
     }
-    let mut uses_any: HashMap<u16, u32> = HashMap::new();
+    let mut uses_any: HashMap<u16, u32> = HashMap::default();
     for b in 0..total {
         if let Some(w) = read::<[u16; 6]>(tracks + 0x20 + 12 * u64::from(track(b))) {
             for i in [w[0], w[1]] {

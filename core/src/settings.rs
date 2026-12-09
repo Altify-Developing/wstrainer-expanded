@@ -54,6 +54,7 @@ fn current() -> String {
         + &crate::chat::to_settings()
         + &format!("nosave={}
 ", u8::from(crate::nosave::held()))
+        + &crate::freeroam::to_settings()
 }
 
 fn reputation() -> String {
@@ -72,6 +73,18 @@ temper_orig={};{}
         orig[0],
         orig[1]
     )
+}
+
+/// Worker tick: `save` at most once a second. Building the settings text formats and locks a
+/// dozen modules' state; at the worker's 20 ticks a second that was most of a tick's allocations.
+pub fn save_tick() {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    if now < NEXT.load(Ordering::Relaxed) {
+        return;
+    }
+    NEXT.store(now + 1000, Ordering::Relaxed);
+    save();
 }
 
 pub fn save() {
@@ -148,6 +161,7 @@ pub fn load(g: &Game) {
     crate::chat::from_settings(get("chat_key"));
     // Block game saves: on unless settings.txt says nosave=0 (testing must never write the user's save slots).
     crate::nosave::set_hold(get("nosave") != Some("0"));
+    crate::freeroam::from_settings(g, get("freeroam"));
     let fkey = |k: &str| get(k).and_then(|v| u16::from_str_radix(v, 16).ok()).filter(|v| (0x70..=0x7b).contains(v));
     if let (Some(o), Some(a)) = (fkey("key_open"), fkey("key_act"))
         && o != a

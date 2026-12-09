@@ -626,7 +626,7 @@ fn apply(i: usize, c: &Ctx, first: bool, slow: bool) {
     }
 }
 
-fn skip_cutscene() {
+pub(crate) fn skip_cutscene() {
     if !native(IS_CUTSCENE_PLAYING, &[]).is_some_and(|r| r[0] & 0xff != 0) {
         SCENE_AT.store(0, Ordering::Relaxed);
         return;

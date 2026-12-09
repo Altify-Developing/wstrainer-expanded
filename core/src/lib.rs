@@ -72,6 +72,8 @@ mod outfit;
 mod padmenu;
 mod pedtest;
 mod people;
+mod perf;
+mod freeroam;
 mod player;
 mod positions;
 mod props;
@@ -373,30 +375,33 @@ fn run() {
     let mut fp = false;
     while nap(Duration::from_millis(50)) {
         guard("worker tick", || {
-            events::dispatch(&g);
-            menu::tick(&g);
-            chat::tick(&g);
-            esp::tick(&g);
-            garage::tick(&g);
-            wanted::tick(&g);
-            combat::tick(&g);
-            wallet::tick(&g);
-            resume::tick(&g);
-            toggles::run_tick(&g);
-            music::tick();
-            world::traffic_tick(&g);
-            world::chaos_tick(&g);
-            player::tick(&g);
-            larp::context_tick(&g);
-            director::tick(&g);
-            robbery::tick(&g);
-            racers::tick(&g);
-            plugin::tick(&g);
-            nosave::tick();
-            randevents::tick(&g);
-            spawn::trim_tick();
-            worldx::tick(&g);
-            settings::save();
+            perf::time(&perf::WORKER, || {
+                events::dispatch(&g);
+                perf::time(&perf::SECTIONS[0], || menu::tick(&g));
+                perf::time(&perf::SECTIONS[1], || chat::tick(&g));
+                perf::time(&perf::SECTIONS[2], || esp::tick(&g));
+                perf::time(&perf::SECTIONS[3], || garage::tick(&g));
+                perf::time(&perf::SECTIONS[4], || wanted::tick(&g));
+                perf::time(&perf::SECTIONS[5], || combat::tick(&g));
+                perf::time(&perf::SECTIONS[6], || wallet::tick(&g));
+                perf::time(&perf::SECTIONS[7], || resume::tick(&g));
+                perf::time(&perf::SECTIONS[8], || toggles::run_tick(&g));
+                music::tick();
+                perf::time(&perf::SECTIONS[9], || world::traffic_tick(&g));
+                perf::time(&perf::SECTIONS[10], || world::chaos_tick(&g));
+                perf::time(&perf::SECTIONS[11], || player::tick(&g));
+                perf::time(&perf::SECTIONS[12], || larp::context_tick(&g));
+                perf::time(&perf::SECTIONS[13], || director::tick(&g));
+                perf::time(&perf::SECTIONS[14], || robbery::tick(&g));
+                perf::time(&perf::SECTIONS[15], || racers::tick(&g));
+                perf::time(&perf::SECTIONS[16], || plugin::tick(&g));
+                perf::time(&perf::SECTIONS[17], || nosave::tick());
+                perf::time(&perf::SECTIONS[18], || randevents::tick(&g));
+                perf::time(&perf::SECTIONS[19], || spawn::trim_tick());
+                perf::time(&perf::SECTIONS[20], || worldx::tick(&g));
+                perf::time(&perf::SECTIONS[21], settings::save_tick);
+                perf::time(&perf::SECTIONS[22], || freeroam::tick(&g));
+            });
         });
         let now_fp = guard("first person hotkey", hotkey::down);
         if let (Some(by), false) = (now_fp, fp) {
@@ -431,6 +436,8 @@ fn run() {
         }
         f5 = n5;
     }
+    // the worker saves at most once a second: write a change made in the last second
+    guard("settings save", settings::save);
     log!("core stopping");
 }
 
