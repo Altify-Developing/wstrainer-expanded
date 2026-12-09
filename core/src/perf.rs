@@ -20,6 +20,9 @@ impl Counter {
     }
 
     pub fn add(&self, ns: u64) {
+        // the clock `perf` measures its window on starts with the first timed call, not with the
+        // first `perf` typed: that one divided an hour of counts by a window of 0.001 s
+        START.get_or_init(Instant::now);
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.ns.fetch_add(ns, Ordering::Relaxed);
         self.max.fetch_max(ns, Ordering::Relaxed);
@@ -71,10 +74,11 @@ pub static SECTIONS: [Counter; 25] = [
 pub const S_BODY: usize = 23;
 pub const S_HEIGHT: usize = 24;
 
+/// Start of the window `perf` reports on, in ns since START (0: since the first timed call).
 static SINCE: AtomicU64 = AtomicU64::new(0);
+static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 fn now_ns() -> u64 {
-    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
 
@@ -114,7 +118,7 @@ pub fn command(w: &[&str]) -> String {
         SINCE.store(now_ns(), Ordering::Relaxed);
         return "perf: counters reset".into();
     }
-    let secs = ((now_ns() - SINCE.load(Ordering::Relaxed)) as f64 / 1e9).max(0.001);
+    let secs = (now_ns().saturating_sub(SINCE.load(Ordering::Relaxed)) as f64 / 1e9).max(0.001);
     let mut out = vec![format!("perf: last {secs:.1} s")];
     out.extend(all().filter_map(|c| line(c, secs)));
     let text = out.join("\n");
@@ -132,6 +136,14 @@ mod tests {
         assert!(out.contains("menu: "), "{out}");
         super::command(&["reset"]);
         assert!(!super::command(&[]).contains("menu: "));
+    }
+
+    #[test]
+    fn the_window_starts_with_the_first_timed_call() {
+        static C: super::Counter = super::Counter::new("test");
+        C.add(1);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(super::now_ns() >= 30_000_000, "the first perf would report rates over a window of 0 s");
     }
 }
 
