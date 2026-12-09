@@ -1041,7 +1041,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
         ["weapon", rest @ ..] => crate::weaponmods::devcmd(rest),
         ["pedtest", rest @ ..] => crate::pedtest::devcmd(g, rest),
         ["stress", rest @ ..] => crate::stress::devcmd(g, rest),
-        ["menu", rest @ ..] => crate::menu::devcmd(rest),
+        ["menu", rest @ ..] => crate::menu::devcmd(g, rest),
         ["tpv" | "tpwpv" | "sky" | "skyv" | "tpnear" | "map", ..] => crate::tpx::run_line(g, &w),
         ["mark", ..] => String::new(),
         _ => "unknown".into(),
