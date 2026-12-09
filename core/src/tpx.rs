@@ -38,6 +38,9 @@ const TPV_BELOW: f32 = 3.0;
 /// How long `tpv` holds the car still while the place's collision loads, and how often it looks.
 const TPV_SETTLE: Duration = Duration::from_secs(3);
 const TPV_LOOK: Duration = Duration::from_millis(150);
+/// A map point with no known height (waypoint, mission objective) is probed from this high: the
+/// first thing under it is the ground there (or the roof, as the on foot teleport takes it).
+const MAP_PROBE_FROM: f32 = 1000.0;
 /// How far `sky` and `skyv` lift you.
 pub const SKY_UP: f32 = 300.0;
 
@@ -191,6 +194,41 @@ pub(crate) fn settled(before: Option<f32>, now: Option<f32>, loaded: bool) -> bo
     now.is_some_and(|z| loaded || before.is_some_and(|b| (b - z).abs() < 0.05))
 }
 
+/// Which floor `move_vehicle_to` looks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Floor {
+    /// The floor of the place asked for: the point's height is known (typed, saved, a landmark).
+    Near,
+    /// The ground under a map point: its height is only a guess (waypoint, mission objective).
+    Under,
+}
+
+/// The height the floor probe starts from.
+pub(crate) fn probe_from(how: Floor, asked_z: f32) -> f32 {
+    match how {
+        Floor::Near => asked_z + TPV_PROBE_UP,
+        Floor::Under => MAP_PROBE_FROM,
+    }
+}
+
+/// The floor a probe found, if it is one this kind of move takes.
+pub(crate) fn floor_of(how: Floor, asked_z: f32, hit: Option<f32>) -> Option<f32> {
+    match how {
+        Floor::Near => floor_for(asked_z, hit),
+        Floor::Under => hit.filter(|z| z.is_finite()),
+    }
+}
+
+/// Whether the car can be set down. A known place: as `settled`. A map point: only once the
+/// game says the collision is loaded, since far away the first hit can be the coarse terrain and
+/// two looks 150 ms apart see the same coarse terrain (the wait ends at TPV_SETTLE either way).
+pub(crate) fn ready(how: Floor, before: Option<f32>, now: Option<f32>, loaded: bool) -> bool {
+    match how {
+        Floor::Near => settled(before, now, loaded),
+        Floor::Under => loaded && now.is_some(),
+    }
+}
+
 /// SET_ENTITY_ROTATION's cells after the entity for a car on its wheels facing `heading`
 /// (degrees): no pitch, no roll, rotation order 2.
 pub(crate) fn upright(heading: f32) -> [u64; 4] {
@@ -235,6 +273,19 @@ fn put(h: [u64; 2], at: [f32; 3], heading: f32) {
 /// then, again in one job, it is put on that floor, unfrozen, set on its wheels and stopped.
 /// False when the vehicle is gone or the script thread did not take the first job.
 pub(crate) fn move_vehicle(g: &Game, veh: u64, p: [f32; 3], heading: Option<f32>) -> bool {
+    move_vehicle_to(g, veh, p, heading, Floor::Near)
+}
+
+/// As `move_vehicle`, to a map point whose height `guess_z` is only a guess (the waypoint, the
+/// mission objective): the car is held at the guess while the place loads, then set down on the
+/// ground found under the point. The menu's waypoint teleport used to drop the car there, hold it
+/// for a fixed 2 s and set it down in three separate script jobs: it arrived with its speed and
+/// spin, and a job the script thread did not take left it frozen in the air.
+pub(crate) fn move_vehicle_over(g: &Game, veh: u64, x: f32, y: f32, guess_z: f32) -> bool {
+    move_vehicle_to(g, veh, [x, y, guess_z], None, Floor::Under)
+}
+
+fn move_vehicle_to(g: &Game, veh: u64, p: [f32; 3], heading: Option<f32>, how: Floor) -> bool {
     use crate::scriptthread::{handle_of, native};
     let base = g.base;
     let yes = |id: u64, a: &[u64]| native(id, a).is_some_and(|r| r[0] & 0xff != 0);
@@ -264,7 +315,7 @@ pub(crate) fn move_vehicle(g: &Game, veh: u64, p: [f32; 3], heading: Option<f32>
                 return None;
             }
             native(REQUEST_COLLISION_AT_COORD, &spot);
-            let from = crate::scriptthread::v3([p[0], p[1], p[2] + TPV_PROBE_UP]);
+            let from = crate::scriptthread::v3([p[0], p[1], probe_from(how, p[2])]);
             let (mut z, mut n) = (0u64, [0u64; 4]);
             let hit = yes(GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD, &[from[0], from[1], &raw mut z as u64, n.as_mut_ptr() as u64]).then(|| f32::from_bits(z as u32));
             Some((yes(HAS_COLLISION_LOADED_AROUND_ENTITY, &h), hit))
@@ -275,8 +326,8 @@ pub(crate) fn move_vehicle(g: &Game, veh: u64, p: [f32; 3], heading: Option<f32>
                 break;
             }
             Some(Some((loaded, hit))) => {
-                let now = floor_for(p[2], hit);
-                let done = settled(floor, now, loaded);
+                let now = floor_of(how, p[2], hit);
+                let done = ready(how, floor, now, loaded);
                 floor = now.or(floor);
                 if done {
                     break;
@@ -304,7 +355,7 @@ pub(crate) fn move_vehicle(g: &Game, veh: u64, p: [f32; 3], heading: Option<f32>
         stop(h);
         true
     });
-    log!("tpx: vehicle {veh:#x} to {:.1}, {:.1}, {z:.1} heading {head:.0} (floor {floor:?}, asked z {:.1}, set down {done:?})", p[0], p[1], p[2]);
+    log!("tpx: vehicle {veh:#x} to {:.1}, {:.1}, {z:.1} heading {head:.0} (floor {floor:?}, {how:?}, asked z {:.1}, set down {done:?})", p[0], p[1], p[2]);
     done != Some(false)
 }
 
@@ -436,6 +487,26 @@ mod tests {
         assert!(!settled(None, Some(5.9), false), "first sight of a floor, not loaded");
         assert!(settled(Some(5.9), Some(5.91), false), "the same floor twice");
         assert!(!settled(Some(2.0), Some(5.9), false), "the floor moved: something loaded in");
+    }
+
+    #[test]
+    fn a_map_point_takes_the_ground_under_it_once_loaded() {
+        use super::{Floor, floor_of, probe_from, ready};
+        // the waypoint's height is a guess (100 when nothing was found): the real ground far
+        // below or above it is still the floor, which the known place rule would refuse
+        assert_eq!(floor_of(Floor::Under, 100.0, Some(12.3)), Some(12.3));
+        assert_eq!(floor_of(Floor::Under, 100.0, Some(410.0)), Some(410.0));
+        assert_eq!(floor_of(Floor::Near, 100.0, Some(12.3)), None);
+        assert_eq!(floor_of(Floor::Under, 100.0, Some(f32::NAN)), None);
+        assert_eq!(floor_of(Floor::Under, 100.0, None), None);
+        // probed from far above, not from just over the guess
+        assert_eq!(probe_from(Floor::Under, 100.0), super::MAP_PROBE_FROM);
+        assert_eq!(probe_from(Floor::Near, 6.7), 6.7 + super::TPV_PROBE_UP);
+        // the same coarse terrain twice is not enough far away: the collision must be loaded
+        assert!(!ready(Floor::Under, Some(40.0), Some(40.0), false));
+        assert!(ready(Floor::Under, None, Some(12.3), true));
+        assert!(!ready(Floor::Under, Some(12.3), None, true), "loaded but nothing under the point yet");
+        assert!(ready(Floor::Near, Some(5.9), Some(5.91), false), "a known place keeps its rule");
     }
 
     #[test]
