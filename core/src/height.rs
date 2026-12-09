@@ -16,6 +16,7 @@
 //! Lanes are written in bodyscale's skeleton hook (RVA 0x0429d220) before the update composes the
 //! pose; originals (incl. the "bone default" marker) are recorded and written back at 1.0x.
 
+use crate::lang::tr;
 use crate::locate::Game;
 use crate::mem::{ptr_ok, read};
 use crate::perf::{FastMap as HashMap, FastSet as HashSet};
@@ -245,17 +246,17 @@ fn fmt(f: f32) -> String {
 
 pub fn label(id: usize) -> String {
     let (name, i) = match id {
-        YOU => ("Height (you)", who_step(0)),
-        PARTNER => ("Height (partner)", who_step(1)),
-        _ => ("Height (selected)", crate::director::selected_ped().and_then(ped_step)),
+        YOU => (tr("Height (you)"), who_step(0)),
+        PARTNER => (tr("Height (partner)"), who_step(1)),
+        _ => (tr("Height (selected)"), crate::director::selected_ped().and_then(ped_step)),
     };
     format!("{name}: {}", i.map_or("-".into(), |i| fmt(factor(i))))
 }
 
 pub fn help(id: usize) -> &'static str {
     match id {
-        SELECTED => "Left / Right: height of the selected person, 0.70x to 1.30x (this session)",
-        _ => "Left / Right: height 0.70x to 1.30x, feet stay on the ground; saved for this character",
+        SELECTED => tr("Left / Right: height of the selected person, 0.70x to 1.30x (this session)"),
+        _ => tr("Left / Right: height 0.70x to 1.30x, feet stay on the ground; saved for this character"),
     }
 }
 

@@ -4661,7 +4661,13 @@ other=1
         assert_eq!(jump(3, 20, i32::MIN), 0);
     }
 
+    /// The keys of en.toml. In English whatever language another test has switched to meanwhile:
+    /// the modules' own help and label functions call `tr`.
     fn english_keys() -> std::collections::BTreeSet<String> {
+        crate::lang::english(english_keys_now)
+    }
+
+    fn english_keys_now() -> std::collections::BTreeSet<String> {
         use crate::{esp, jiggle, people, toggles};
         let mut v: Vec<&str> = Vec::new();
         v.extend(SECTIONS.iter().flat_map(|s| [s.0, s.1]));
@@ -4813,6 +4819,39 @@ other=1
         let mut v: Vec<&str> = s.match_indices('{').filter_map(|(i, _)| s[i..].find('}').map(|j| &s[i..=i + j])).collect();
         v.sort_unstable();
         v
+    }
+
+    /// The street racer, story and height rows read in every language: their labels and help were
+    /// in the files as copies of the English (and the height labels were not looked up at all).
+    #[test]
+    fn racers_story_and_height_rows_are_translated() {
+        use crate::{height, racers, storyx};
+        let mut want: Vec<String> = crate::lang::english(|| {
+            let m = MENU.lock().unwrap();
+            let rows = (racers::BASE..racers::END).chain(storyx::BASE..storyx::END).chain(height::BASE..height::END);
+            let mut v: Vec<String> = rows.clone().map(|i| help_en(&m, &Row::Action(i)).to_string()).collect();
+            // the label's own words: what stands before the value
+            v.extend(rows.map(|i| row_label(&m, &Row::Action(i))).map(|l| l.split(':').next().unwrap_or("").trim().to_string()));
+            v
+        });
+        want.retain(|s| !s.is_empty());
+        want.sort();
+        want.dedup();
+        assert!(want.len() >= 20 && want.iter().any(|s| s == "Height (you)") && want.iter().any(|s| s == "Freeroam"), "{want:?}");
+        let mut bad = Vec::new();
+        for e in std::fs::read_dir(translations_dir()).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".toml") || name == "en.toml" {
+                continue;
+            }
+            let have: std::collections::BTreeMap<String, String> = std::fs::read_to_string(e.path()).unwrap().lines().filter_map(toml_pair).collect();
+            for k in &want {
+                if have.get(k).is_none_or(|v| v.trim().is_empty() || v == k) {
+                    bad.push(format!("{name}: {k:?}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "still English:\n{}", bad.join("\n"));
     }
 
     #[test]

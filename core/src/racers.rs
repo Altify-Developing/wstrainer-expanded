@@ -388,11 +388,11 @@ pub fn label(t: usize) -> String {
 
 pub fn help(t: usize) -> &'static str {
     match t {
-        SPAWN => "Fast cars with aggressive drivers on the road ahead; gone after 5 min or 1.5 km (experimental)",
-        MODE_ROW => "Left / Right: cruise ahead (wander fast), race me (to the waypoint or 2 km ahead), chase me",
-        COUNT_ROW => "Left / Right: 1 to 4 cars",
-        DIST_ROW => "Left / Right: how far ahead they appear, 100 to 800 m",
-        CLEAR => "Deletes every street racer and its car now",
+        SPAWN => tr("Fast cars with aggressive drivers on the road ahead; gone after 5 min or 1.5 km (experimental)"),
+        MODE_ROW => tr("Left / Right: cruise ahead (wander fast), race me (to the waypoint or 2 km ahead), chase me"),
+        COUNT_ROW => tr("Left / Right: 1 to 4 cars"),
+        DIST_ROW => tr("Left / Right: how far ahead they appear, 100 to 800 m"),
+        CLEAR => tr("Deletes every street racer and its car now"),
         _ => "",
     }
 }
