@@ -95,7 +95,7 @@ fn pool(g: &Game, k: u64) -> Vec<u64> {
     if storage == 0 || occ == 0 {
         return Vec::new();
     }
-    (0..u64::from(n.min(4096))).filter(|&i| read::<u32>(flags + i * 4).unwrap_or(0) & occ == occ).map(|i| storage + i * elem).collect()
+    (0..u64::from(n.min(4096))).filter(|&i| crate::spawn::slot_taken(read::<u32>(flags + i * 4), occ)).map(|i| storage + i * elem).collect()
 }
 
 pub fn clear_area(g: &Game) -> String {
