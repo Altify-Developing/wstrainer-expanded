@@ -518,6 +518,8 @@ static GATEWAY: AtomicU64 = AtomicU64::new(0);
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
 static TARGET_HITS: AtomicU64 = AtomicU64::new(0);
+/// Hook hits per size slot (the diag line shows the plugin slots').
+static SLOT_HITS: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
 static APPLIED: AtomicU64 = AtomicU64::new(0);
 static SAMPLE: AtomicU64 = AtomicU64::new(0);
 /// Writes made during the current call, checked after the game's update: (slot, value, kind 0 scale 1 pos 2 rot).
@@ -876,6 +878,14 @@ fn tick_now(g: &Game) {
             f[1],
             [0, 2].map(|p| (f32::from_bits(NATURAL[0][p].load(Ordering::Relaxed)), natural_share(0, p)))
         );
+        // the plugin peds with sizes of their own: target, hook hits, chest / arms / hands / head factors
+        let slots: Vec<String> = (2..SLOTS)
+            .filter(|&w| TARGET[w].load(Ordering::Relaxed) != 0)
+            .map(|w| format!("{}:{:#x} hits {} f {:?}", w - 2, TARGET[w].load(Ordering::Relaxed), SLOT_HITS[w].load(Ordering::Relaxed), [0, 5, 7, 10].map(|p| f32::from_bits(FACTOR[w][p].load(Ordering::Relaxed)))))
+            .collect();
+        if !slots.is_empty() {
+            log!("body sizes: plugin slots {}", slots.join(" | "));
+        }
     }
     if diag {
         static LAST_DETAIL: Mutex<String> = Mutex::new(String::new());
@@ -1384,7 +1394,8 @@ pub fn remove() {
     crate::vmhook::retire(SITE.load(Ordering::SeqCst));
     // Scale lanes are refilled every frame, but shift and turn lanes persist: write every
     // recorded original back so a reload or unload does not leave (and later compound) offsets.
-    if let Some(mut h) = HOOK.lock().unwrap().take() {
+    // (a lock poisoned by a panic in the hook must not abort the game on unload)
+    if let Some(mut h) = HOOK.lock().unwrap_or_else(|p| p.into_inner()).take() {
         h.wrote.iter_mut().for_each(restore_all);
     }
 }
@@ -1455,6 +1466,7 @@ fn before(ctx: u64, args: [u64; 3]) {
         LAST_SKEL[who].store(k, Ordering::Relaxed);
     }
     TARGET_HITS.fetch_add(1, Ordering::Relaxed);
+    SLOT_HITS[who].fetch_add(1, Ordering::Relaxed);
     let f: [f32; N] = std::array::from_fn(|p| {
         let v = f32::from_bits(FACTOR[who][p].load(Ordering::Relaxed));
         if p >= LIFT { v } else { natural_cap(who, p, knee(1.0 + (v - 1.0) * natural_share(who, p), BONES[p].cap)) }
@@ -2141,10 +2153,10 @@ fn is_male_model(model: u32) -> bool {
 
 const IS_PED_MALE: u64 = 0x8B77_45B9_9260_A055;
 /// Body sex per slot, set on the game side by `refresh_sex`: 0 not known yet, 1 female, 2 male.
-static SEX: [std::sync::atomic::AtomicU8; 2] = [const { std::sync::atomic::AtomicU8::new(0) }; 2];
+static SEX: [std::sync::atomic::AtomicU8; SLOTS] = [const { std::sync::atomic::AtomicU8::new(0) }; SLOTS];
 /// (ped, model, when) the sex in SEX was read for; read again when the ped or model changes,
 /// and every 3 s while it is still unknown.
-static SEX_KEY: Mutex<[(u64, u32, Option<std::time::Instant>); 2]> = Mutex::new([(0, 0, None); 2]);
+static SEX_KEY: Mutex<[(u64, u32, Option<std::time::Instant>); SLOTS]> = Mutex::new([(0, 0, None); SLOTS]);
 
 /// The breast shaping gate for a slot: the sex `refresh_sex` read, else the name pattern.
 fn female_now(who: usize) -> bool {
