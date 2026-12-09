@@ -137,15 +137,14 @@ pub fn parse_coords(text: &str) -> Option<[f32; 3]> {
     (n.iter().all(|c| c.is_finite()) && n[0].abs() <= 20000.0 && n[1].abs() <= 20000.0 && (-500.0..=5000.0).contains(&n[2])).then_some(n)
 }
 
-/// Go to a point with the car you are in (the landmarks' path): 0.5 m above it, car set on its wheels.
+/// Go to a point, with the car you are in (the landmarks' path): the car is set on its wheels there.
 pub fn to_point(g: &Game, p: [f32; 3], what: &str) -> String {
     let Ok(ped) = crate::game::player_ped(g) else { return tr("no player").into() };
     let (e, car) = crate::menu::carried(g, ped);
-    if !crate::spawn::teleport(g, e, [p[0], p[1], p[2] + 0.5]) {
+    // a car is held, put on the floor there and set on its wheels (tpx.rs); on foot, a drop of 0.5 m
+    let ok = if car { crate::tpx::move_vehicle(g, e, p, None) } else { crate::spawn::teleport(g, e, [p[0], p[1], p[2] + 0.5]) };
+    if !ok {
         return tr("teleport failed").into();
-    }
-    if car {
-        crate::scriptthread::entity_cmd(g.base, e, crate::scriptthread::SET_VEHICLE_ON_GROUND_PROPERLY, &[0, 0, 0]);
     }
     log!("teleports: {what} {:.0}, {:.0}, {:.0} (car {car})", p[0], p[1], p[2]);
     format!("{} {what}", tr("at"))

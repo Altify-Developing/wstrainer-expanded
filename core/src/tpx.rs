@@ -1,7 +1,8 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
 //! More teleports (Teleport section, chat, devcmd):
-//! - `tpv x y z`: go there in the car you are in; passengers stay in their seats.
+//! - `tpv x y z [heading]`: go there in the car you are in, set on its wheels on the floor there
+//!   (also indoors); passengers stay in their seats.
 //! - `sky`: 300 m straight up on foot, with a parachute if the game has one to give, and opens it.
 //! - `skyv`: the car (or plane, helicopter) you are in 300 m up, moving forward.
 //! - `tpwpv`: to the map waypoint, only in a vehicle (the car and passengers come along).
@@ -13,14 +14,30 @@ use crate::lang::tr;
 use crate::locate::Game;
 use crate::log;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 const TASK_PARACHUTE: u64 = 0x6811_7E54_2D0E_3AC3;
 const SET_VEHICLE_FORWARD_SPEED: u64 = 0x60ED_0918_0606_D50B;
-const GET_ENTITY_ROTATION: u64 = 0x3CD3_4B70_1F63_5079;
 const SET_ENTITY_ROTATION: u64 = 0x0121_BBE1_6337_CEB2;
 const SET_ENTITY_VELOCITY: u64 = 0x9169_2E90_E366_4484;
-/// How far above the ground `tpv` puts the car.
+const SET_ENTITY_ANGULAR_VELOCITY: u64 = 0x6C02_4422_F1CA_C1EA;
+const GET_ENTITY_HEADING: u64 = 0x91D0_AAF8_3DCF_226A;
+const FREEZE_ENTITY_POSITION: u64 = 0x294E_68AB_8261_0485;
+const HAS_COLLISION_LOADED_AROUND_ENTITY: u64 = 0xAD46_30A3_414E_9FF6;
+const REQUEST_COLLISION_AT_COORD: u64 = 0x9D5F_CC36_F5C8_DF0E;
+const GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD: u64 = 0x9CE6_1954_D5D6_3565;
+/// How far above the floor `tpv` puts the car before the game sets it on its wheels.
 const TPV_LIFT: f32 = 1.0;
+/// With no floor found the car goes this far above the asked point.
+const TPV_NO_FLOOR_LIFT: f32 = 0.5;
+/// The floor probe starts this far above the asked point (under a ceiling, so indoors it finds
+/// the room's floor and not the roof), and a floor further below the point than TPV_BELOW is
+/// not the place that was asked for (the street under a flat, the terrain under an interior).
+const TPV_PROBE_UP: f32 = 1.5;
+const TPV_BELOW: f32 = 3.0;
+/// How long `tpv` holds the car still while the place's collision loads, and how often it looks.
+const TPV_SETTLE: Duration = Duration::from_secs(3);
+const TPV_LOOK: Duration = Duration::from_millis(150);
 /// How far `sky` and `skyv` lift you.
 pub const SKY_UP: f32 = 300.0;
 
@@ -117,24 +134,146 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
     }
 }
 
-/// `tpv x y z`: to a point in the vehicle you are in (passengers stay seated).
+/// The floor a probe found, if it can be the floor of the place asked for: at most TPV_PROBE_UP
+/// above the point (where the probe started) and TPV_BELOW under it.
+pub(crate) fn floor_for(asked_z: f32, hit: Option<f32>) -> Option<f32> {
+    hit.filter(|z| z.is_finite() && (asked_z - TPV_BELOW..=asked_z + TPV_PROBE_UP).contains(z))
+}
+
+/// Whether the place is ready for the car: a floor was found and the game says the collision
+/// around the car is loaded, or the same floor was found twice running.
+pub(crate) fn settled(before: Option<f32>, now: Option<f32>, loaded: bool) -> bool {
+    now.is_some_and(|z| loaded || before.is_some_and(|b| (b - z).abs() < 0.05))
+}
+
+/// SET_ENTITY_ROTATION's cells after the entity for a car on its wheels facing `heading`
+/// (degrees): no pitch, no roll, rotation order 2.
+pub(crate) fn upright(heading: f32) -> [u64; 4] {
+    let r = crate::scriptthread::v3([0.0, 0.0, heading]);
+    [r[0], r[1], 2, 1]
+}
+
+/// `x y z` or `x y z heading` (commas or spaces): the point and the heading in 0..360.
+pub(crate) fn parse_tpv(text: &str) -> Option<([f32; 3], Option<f32>)> {
+    let parts: Vec<&str> = text.split(|c: char| c == ',' || c.is_whitespace()).filter(|p| !p.is_empty()).collect();
+    let (xyz, heading) = match parts.len() {
+        3 => (&parts[..], None),
+        4 => (&parts[..3], Some(parts[3].parse::<f32>().ok().filter(|h| h.is_finite())?.rem_euclid(360.0))),
+        _ => return None,
+    };
+    Some((crate::teleports::parse_coords(&xyz.join(" "))?, heading))
+}
+
+/// Script thread: no speed and no spin.
+fn stop(h: [u64; 2]) {
+    use crate::scriptthread::native;
+    native(SET_ENTITY_VELOCITY, &[h[0], h[1], 0, 0]);
+    native(SET_ENTITY_ANGULAR_VELOCITY, &[h[0], h[1], 0, 0]);
+}
+
+/// Script thread: the car at `at`, on its wheels, facing `heading`.
+fn put(h: [u64; 2], at: [f32; 3], heading: f32) {
+    use crate::scriptthread::native;
+    let p = crate::scriptthread::v3(at);
+    native(crate::scriptthread::SET_ENTITY_COORDS, &[h[0], h[1], p[0], p[1], 0, 1, 1, 0, u64::from((-1.0f32).to_bits())]);
+    let r = upright(heading);
+    native(SET_ENTITY_ROTATION, &[h[0], h[1], r[0], r[1], r[2], r[3]]);
+}
+
+/// Moves a vehicle to a point and leaves it standing on its wheels there, also indoors.
+///
+/// The car used to be dropped at the point and set on its wheels in a second script job a frame
+/// later: it arrived with its speed and spin, before the place's collision had loaded, and the
+/// ground probe fell back to the terrain height (the roof, or the ground under an interior).
+/// Now, in one script job, it is stopped, frozen and moved, upright with its heading; then it
+/// is held while the collision loads and a probe from just above the point finds the floor;
+/// then, again in one job, it is put on that floor, unfrozen, set on its wheels and stopped.
+/// False when the vehicle is gone or the script thread did not take the first job.
+pub(crate) fn move_vehicle(g: &Game, veh: u64, p: [f32; 3], heading: Option<f32>) -> bool {
+    use crate::scriptthread::{handle_of, native};
+    let base = g.base;
+    let yes = |id: u64, a: &[u64]| native(id, a).is_some_and(|r| r[0] & 0xff != 0);
+    let spot = crate::scriptthread::v3(p);
+    // dropped if the script thread does not start it in time: a late run would freeze the car
+    // with nobody left to let it go
+    let start = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
+        let h = handle_of(base, veh);
+        if h[0] == 0 {
+            return None;
+        }
+        let head = heading.or_else(|| native(GET_ENTITY_HEADING, &h).map(|r| f32::from_bits(r[0] as u32)).filter(|x| x.is_finite())).unwrap_or(0.0);
+        stop(h);
+        native(FREEZE_ENTITY_POSITION, &[h[0], h[1], 1]);
+        native(REQUEST_COLLISION_AT_COORD, &spot);
+        put(h, [p[0], p[1], p[2] + TPV_NO_FLOOR_LIFT], head);
+        Some(head)
+    })
+    .flatten();
+    let Some(head) = start else { return false };
+    let end = std::time::Instant::now() + TPV_SETTLE;
+    let (mut floor, mut gone) = (None, false);
+    loop {
+        let look = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
+            let h = handle_of(base, veh);
+            if h[0] == 0 {
+                return None;
+            }
+            native(REQUEST_COLLISION_AT_COORD, &spot);
+            let from = crate::scriptthread::v3([p[0], p[1], p[2] + TPV_PROBE_UP]);
+            let (mut z, mut n) = (0u64, [0u64; 4]);
+            let hit = yes(GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD, &[from[0], from[1], &raw mut z as u64, n.as_mut_ptr() as u64]).then(|| f32::from_bits(z as u32));
+            Some((yes(HAS_COLLISION_LOADED_AROUND_ENTITY, &h), hit))
+        });
+        match look {
+            Some(None) => {
+                gone = true;
+                break;
+            }
+            Some(Some((loaded, hit))) => {
+                let now = floor_for(p[2], hit);
+                let done = settled(floor, now, loaded);
+                floor = now.or(floor);
+                if done {
+                    break;
+                }
+            }
+            None => {}
+        }
+        if std::time::Instant::now() >= end || !crate::nap(TPV_LOOK) {
+            break;
+        }
+    }
+    if gone {
+        return false;
+    }
+    let z = floor.map_or(p[2] + TPV_NO_FLOOR_LIFT, |f| f + TPV_LIFT);
+    // not dropped on a slow script thread: this is the job that lets the car go again
+    let done = crate::scriptthread::call(move || {
+        let h = handle_of(base, veh);
+        if h[0] == 0 {
+            return false;
+        }
+        put(h, [p[0], p[1], z], head);
+        native(FREEZE_ENTITY_POSITION, &[h[0], h[1], 0]);
+        native(crate::scriptthread::SET_VEHICLE_ON_GROUND_PROPERLY, &[h[0], h[1], 0, 0, 0]);
+        stop(h);
+        true
+    });
+    log!("tpx: vehicle {veh:#x} to {:.1}, {:.1}, {z:.1} heading {head:.0} (floor {floor:?}, asked z {:.1}, set down {done:?})", p[0], p[1], p[2]);
+    done != Some(false)
+}
+
+/// To a point in the vehicle you are in, keeping its heading (passengers stay seated).
 pub fn tpv(g: &Game, p: [f32; 3], what: &str) -> String {
+    tpv_facing(g, p, None, what)
+}
+
+/// `tpv x y z [heading]`: as `tpv`, facing `heading` degrees when one is given.
+pub fn tpv_facing(g: &Game, p: [f32; 3], heading: Option<f32>, what: &str) -> String {
     let Some(veh) = crate::vehx::my_vehicle(g) else { return tr("not in a vehicle").into() };
-    let z = crate::spawn::ground_z(g, p[0], p[1], p[2] + 1.5).unwrap_or(p[2]) +TPV_LIFT;
-    if !crate::spawn::teleport(g, veh, [p[0], p[1], z]) {
+    if !move_vehicle(g, veh, p, heading) {
         return tr("teleport failed").into();
     }
-    // upright like Vehicle tuning > Flip upright (keep the heading, zero pitch and roll), no motion
-    let base = g.base;
-    crate::scriptthread::call(move || {
-        let h = crate::scriptthread::handle_of(base, veh);
-        if let Some(r) = crate::scriptthread::native(GET_ENTITY_ROTATION, &[h[0], h[1], 2]) {
-            crate::scriptthread::native(SET_ENTITY_ROTATION, &[h[0], h[1], 0, r[1] & 0xffff_ffff, 2, 1]);
-        }
-        crate::scriptthread::native(crate::scriptthread::SET_VEHICLE_ON_GROUND_PROPERLY, &[h[0], h[1], 0, 0, 0]);
-        crate::scriptthread::native(SET_ENTITY_VELOCITY, &[h[0], h[1], 0, 0]);
-    });
-    log!("tpx: tpv {what} {:.0}, {:.0}, {z:.1}", p[0], p[1]);
     format!("{} {what}", tr("at"))
 }
 
@@ -193,12 +332,12 @@ pub fn nearest(g: &Game, cat: &str) -> String {
     }
 }
 
-/// devcmd and chat words: tpv x y z | sky | skyv | tpwpv | tpnear <category> | map.
+/// devcmd and chat words: tpv x y z [heading] | sky | skyv | tpwpv | tpnear <category> | map.
 pub fn run_line(g: &Game, w: &[&str]) -> String {
     match w {
         ["tpv"] | ["tpwpv"] => waypoint_car(g),
-        ["tpv", rest @ ..] => match crate::teleports::parse_coords(&rest.join(" ")) {
-            Some(p) => tpv(g, p, &format!("{:.1}, {:.1}, {:.1}", p[0], p[1], p[2])),
+        ["tpv", rest @ ..] => match parse_tpv(&rest.join(" ")) {
+            Some((p, heading)) => tpv_facing(g, p, heading, &format!("{:.1}, {:.1}, {:.1}", p[0], p[1], p[2])),
             None => tr("type three numbers: tpv x y z").into(),
         },
         ["sky", ..] => sky(g, false),
@@ -218,5 +357,47 @@ mod tests {
             assert!(!super::label(i).is_empty() && !super::help(i).is_empty(), "{i}");
         }
         assert_eq!(super::END - super::BASE, super::IDS.len());
+    }
+
+    #[test]
+    fn tpv_takes_the_floor_of_the_place_asked_for() {
+        use super::floor_for;
+        // a garage floor a little under the point, or the point itself
+        assert_eq!(floor_for(6.7, Some(5.9)), Some(5.9));
+        assert_eq!(floor_for(6.7, Some(6.7)), Some(6.7));
+        // the terrain far below an upstairs room, the roof above, no hit, junk
+        assert_eq!(floor_for(65.8, Some(40.0)), None);
+        assert_eq!(floor_for(6.7, Some(12.0)), None);
+        assert_eq!(floor_for(6.7, None), None);
+        assert_eq!(floor_for(6.7, Some(f32::NAN)), None);
+    }
+
+    #[test]
+    fn tpv_waits_for_the_collision() {
+        use super::settled;
+        assert!(!settled(None, None, true), "no floor yet");
+        assert!(settled(None, Some(5.9), true), "floor and collision loaded");
+        assert!(!settled(None, Some(5.9), false), "first sight of a floor, not loaded");
+        assert!(settled(Some(5.9), Some(5.91), false), "the same floor twice");
+        assert!(!settled(Some(2.0), Some(5.9), false), "the floor moved: something loaded in");
+    }
+
+    #[test]
+    fn tpv_reads_a_point_and_a_heading() {
+        use super::parse_tpv;
+        assert_eq!(parse_tpv("100 -200.5 30"), Some(([100.0, -200.5, 30.0], None)));
+        assert_eq!(parse_tpv("100, -200.5, 30, 90"), Some(([100.0, -200.5, 30.0], Some(90.0))));
+        assert_eq!(parse_tpv("1 2 3 -90"), Some(([1.0, 2.0, 3.0], Some(270.0))));
+        assert_eq!(parse_tpv("1 2 3 nan"), None);
+        assert_eq!(parse_tpv("1 2"), None);
+        assert_eq!(parse_tpv("1 2 3 4 5"), None);
+        assert_eq!(parse_tpv("30000 0 0"), None);
+    }
+
+    #[test]
+    fn tpv_sets_the_car_upright() {
+        let r = super::upright(135.0);
+        assert_eq!(crate::scriptthread::to_v3(&r[..2]), [0.0, 0.0, 135.0], "no pitch, no roll, the heading");
+        assert_eq!(&r[2..], &[2, 1]);
     }
 }
