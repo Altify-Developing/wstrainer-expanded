@@ -216,6 +216,8 @@ struct Plugin {
     overlay: Overlay,
     key: u32,
     settings: Vec<(String, String)>,
+    /// Failed or timed out at load: registrations from it are refused.
+    dead: bool,
 }
 
 // the raw pointers in Api are the host's own statics and handles
@@ -334,13 +336,13 @@ unsafe extern "C" fn api_on_script_thread() -> i32 {
 }
 
 unsafe extern "C" fn api_on_tick(h: *mut c_void, f: TickFn, user: *mut c_void) -> i32 {
-    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    let Some(plugin) = live(h) else { return ERR_BAD_ARGS };
     lock(&TICKS).push(Callback { plugin, f, user: user as usize });
     OK
 }
 
 unsafe extern "C" fn api_on_overlay(h: *mut c_void, f: DrawFn, user: *mut c_void) -> i32 {
-    let Some(i) = index_of(h) else { return ERR_BAD_ARGS };
+    let Some(i) = live(h) else { return ERR_BAD_ARGS };
     match lock(&PLUGINS).get_mut(i) {
         Some(p) => {
             p.overlay.f = Some((f, user as usize));
@@ -373,13 +375,13 @@ unsafe extern "C" fn api_request_redraw(h: *mut c_void) {
 }
 
 unsafe extern "C" fn api_on_key(h: *mut c_void, f: KeyFn, user: *mut c_void) -> i32 {
-    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    let Some(plugin) = live(h) else { return ERR_BAD_ARGS };
     lock(&KEYS).push(Callback { plugin, f, user: user as usize });
     OK
 }
 
 unsafe extern "C" fn api_add_verb(h: *mut c_void, verb: Str, flags: u32, help: Str, f: VerbFn, user: *mut c_void) -> i32 {
-    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    let Some(plugin) = live(h) else { return ERR_BAD_ARGS };
     let verb = unsafe { s(verb) }.trim().trim_start_matches('/').to_ascii_lowercase();
     if verb.is_empty() || verb.contains(char::is_whitespace) || flags & (VERB_CHAT | VERB_DEVCMD) == 0 {
         return ERR_BAD_ARGS;
@@ -570,7 +572,7 @@ fn taken_for(me: Option<usize>, vk: u32) -> bool {
 }
 
 unsafe extern "C" fn api_claim_key(h: *mut c_void, vk: u32) -> i32 {
-    let Some(i) = index_of(h) else { return ERR_BAD_ARGS };
+    let Some(i) = live(h) else { return ERR_BAD_ARGS };
     if taken_for(Some(i), vk) {
         return 0;
     }
@@ -675,8 +677,6 @@ fn refuse(file: &str, why: &str) {
 
 /// After core init (lib.rs run): load every DLL in the plugins folder.
 pub fn load_all(g: &Game) {
-    use windows_sys::Win32::Foundation::FreeLibrary;
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     *lock(&GAME) = Some(*g);
     EPOCH.fetch_add(1, Ordering::SeqCst);
     OPEN.store(true, Ordering::SeqCst);
@@ -690,18 +690,6 @@ pub fn load_all(g: &Game) {
             refuse(&file, "too many plugins");
             continue;
         }
-        let module = unsafe { LoadLibraryW(wide(path.as_os_str()).as_ptr()) };
-        if module.is_null() {
-            refuse(&file, &format!("LoadLibrary failed ({})", std::io::Error::last_os_error()));
-            continue;
-        }
-        let sym = format!("{INIT_SYMBOL}\0");
-        let Some(init) = (unsafe { GetProcAddress(module, sym.as_ptr()) }) else {
-            refuse(&file, "no worldsmith_plugin_init: not a worldsmith plugin");
-            unsafe { FreeLibrary(module) };
-            continue;
-        };
-        let init: unsafe extern "C" fn(*const Api) -> *const PluginInfo = unsafe { std::mem::transmute(init) };
         let settings = settings_path(&file).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_settings(&t)).unwrap_or_default();
         // listed before init: the plugin registers its callbacks from inside init
         lock(&PLUGINS).push(Plugin {
@@ -709,32 +697,42 @@ pub fn load_all(g: &Game) {
             name: file.clone(),
             version: String::new(),
             description: "",
-            module: module as usize,
+            module: 0,
             shutdown: None,
             unloading: None,
             api: new_api(handle_of(index)),
             overlay: Overlay::default(),
             key: 0,
             settings,
+            dead: false,
         });
-        let api: *const Api = &*lock(&PLUGINS)[index].api;
-        let info = enter("plugin init", || unsafe { init(api) } as usize) as *const PluginInfo;
-        match check_info(unsafe { info.as_ref() }) {
-            Ok((name, version, desc, shutdown, unloading)) => {
-                let desc: &'static str = Box::leak(desc.into_boxed_str());
-                log!("plugins: loaded {name} {version} ({file}.dll)");
-                lock(&LISTED).push(Listed { label: format!("{name}  {version}"), help: desc });
-                let mut ps = lock(&PLUGINS);
-                let p = &mut ps[index];
-                (p.name, p.version, p.description, p.shutdown, p.unloading) = (name, version, desc, shutdown, unloading);
-            }
-            Err(why) => {
-                // drop what init registered; the module stays mapped (its init may have left threads)
-                forget(index);
+        let api = api_of(index);
+        log!("plugin: loading {file}");
+        let t0 = Instant::now();
+        match open_within(&path, api, INIT_WAIT) {
+            Opened::Ready(module, info) => match check_info(unsafe { (info as *const PluginInfo).as_ref() }) {
+                Ok((name, version, desc, shutdown, unloading)) => {
+                    let desc: &'static str = Box::leak(desc.into_boxed_str());
+                    log!("plugin: {name} {version} ({file}.dll) ready in {} ms", t0.elapsed().as_millis());
+                    lock(&LISTED).push(Listed { label: format!("{name}  {version}"), help: desc });
+                    let mut ps = lock(&PLUGINS);
+                    let p = &mut ps[index];
+                    (p.name, p.version, p.description, p.shutdown, p.unloading, p.module) = (name, version, desc, shutdown, unloading, module);
+                }
+                Err(why) => {
+                    // drop what init registered; the module stays mapped (its init may have left threads)
+                    kill(index);
+                    refuse(&file, &why);
+                }
+            },
+            Opened::Failed(why) => {
+                kill(index);
                 refuse(&file, &why);
-                let mut ps = lock(&PLUGINS);
-                ps[index].module = 0;
-                ps[index].name = format!("({file})");
+            }
+            Opened::TimedOut => {
+                // init may still be running: whatever it registers from now on is refused
+                kill(index);
+                refuse(&file, &format!("did not finish loading in {} s, skipped", INIT_WAIT.as_secs()));
             }
         }
     }
@@ -742,6 +740,71 @@ pub fn load_all(g: &Game) {
     if n > 0 {
         log!("plugins: {n} loaded from {}", dir.display());
     }
+}
+
+/// The plugin's API table. The guard drops before return: `&*lock(..)[i].api` in a `let` would
+/// keep PLUGINS locked to the end of the block (temporary lifetime extension), and init calls
+/// back into the API, which locks PLUGINS again: the worker deadlocked on itself.
+fn api_of(index: usize) -> usize {
+    let ps = lock(&PLUGINS);
+    &*ps[index].api as *const Api as usize
+}
+
+/// How long one plugin may take to load and init before it is skipped.
+const INIT_WAIT: Duration = Duration::from_secs(5);
+
+enum Opened {
+    /// (module, PluginInfo pointer)
+    Ready(usize, usize),
+    Failed(String),
+    TimedOut,
+}
+
+/// LoadLibrary and init on their own thread, so a plugin that blocks (in DllMain, on the loader
+/// lock or in init) costs the worker at most `wait`. A late thread is left running, detached; its
+/// init counts as a call in flight, so unload pins the core instead of freeing code under it.
+fn open_within(path: &std::path::Path, api: usize, wait: Duration) -> Opened {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    let spawned = std::thread::Builder::new().name("plugin load".into()).spawn(move || {
+        let _ = tx.send(open_and_init(&path, api as *const Api));
+    });
+    if let Err(e) = spawned {
+        return Opened::Failed(format!("no thread to load it on ({e})"));
+    }
+    rx.recv_timeout(wait).unwrap_or(Opened::TimedOut)
+}
+
+fn open_and_init(path: &std::path::Path, api: *const Api) -> Opened {
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    let module = unsafe { LoadLibraryW(wide(path.as_os_str()).as_ptr()) };
+    if module.is_null() {
+        return Opened::Failed(format!("LoadLibrary failed ({})", std::io::Error::last_os_error()));
+    }
+    let sym = format!("{INIT_SYMBOL}\0");
+    let Some(init) = (unsafe { GetProcAddress(module, sym.as_ptr()) }) else {
+        unsafe { FreeLibrary(module) };
+        return Opened::Failed("no worldsmith_plugin_init: not a worldsmith plugin".into());
+    };
+    let init: unsafe extern "C" fn(*const Api) -> *const PluginInfo = unsafe { std::mem::transmute(init) };
+    let info = enter("plugin init", || unsafe { init(api) } as usize);
+    Opened::Ready(module as usize, info)
+}
+
+/// A plugin that failed or timed out: its callbacks go and later registrations are refused.
+fn kill(index: usize) {
+    if let Some(p) = lock(&PLUGINS).get_mut(index) {
+        p.dead = true;
+        p.module = 0;
+        p.name = format!("({})", p.file);
+    }
+    forget(index);
+}
+
+/// Index of a live plugin's handle (one that has not been skipped).
+fn live(h: *mut c_void) -> Option<usize> {
+    index_of(h).filter(|&i| lock(&PLUGINS).get(i).is_some_and(|p| !p.dead))
 }
 
 fn forget(index: usize) {
@@ -1068,6 +1131,36 @@ mod tests {
         assert_eq!(enter("t", || -> i32 { panic!("boom") }), 0);
         assert_eq!(IN_FLIGHT.load(Ordering::SeqCst), 0);
         OPEN.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn init_can_call_back_into_the_api() {
+        OPEN.store(true, Ordering::SeqCst);
+        let index = lock(&PLUGINS).len();
+        lock(&PLUGINS).push(Plugin { file: "t".into(), name: "t".into(), version: String::new(), description: "", module: 0, shutdown: None, unloading: None, api: new_api(handle_of(index)), overlay: Overlay::default(), key: 0, settings: Vec::new(), dead: false });
+        let api = api_of(index);
+        // what a plugin's init does: register an overlay and log, both lock PLUGINS
+        unsafe extern "C" fn draw(_: *mut c_void, _: *mut Frame) -> i32 {
+            0
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let a = unsafe { &*(api as *const Api) };
+            let r = unsafe { (a.on_overlay)(a.handle, draw, std::ptr::null_mut()) };
+            let _ = tx.send(r);
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(OK), "init deadlocked on PLUGINS");
+        kill(index);
+        let a = unsafe { &*(api as *const Api) };
+        assert_eq!(unsafe { (a.on_overlay)(a.handle, draw, std::ptr::null_mut()) }, ERR_BAD_ARGS, "a skipped plugin registers nothing");
+        OPEN.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_missing_dll_fails_fast() {
+        let t0 = Instant::now();
+        assert!(matches!(open_within(std::path::Path::new("C:/no/such/plugin.dll"), 0, Duration::from_secs(5)), Opened::Failed(_)));
+        assert!(t0.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
