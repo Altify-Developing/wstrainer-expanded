@@ -3305,7 +3305,7 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_menu(client_h: i32, title: String, lines: Vec<(bool, String, Tail, bool)>, sel: usize, total: usize, first: usize, win: usize, hint: &'static str, foot_keys: i32, toast: Option<String>) -> Option<(i32, i32, Vec<u32>)> {
+fn paint_menu(client_h: i32, title: String, lines: Vec<(bool, String, Tail, bool)>, sel: usize, total: usize, first: usize, win: usize, hint: String, foot_keys: i32, toast: Option<String>) -> Option<(i32, i32, Vec<u32>)> {
     unsafe {
 
         let k = (client_h as f32 / 1080.0).clamp(0.7, 2.5);

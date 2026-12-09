@@ -103,7 +103,7 @@ pub fn tick(g: &Game) {
 fn hold(g: &Game) {
     let mut live: Vec<(usize, u32)> = Vec::new();
     for (i, &(_, h)) in HELD.iter().enumerate() {
-        match crate::events::threads_of(g, u64::from(h)) {
+        match crate::randevents::threads_of(g, u64::from(h)) {
             Some(v) => live.extend(v.into_iter().map(|t| (i, t))),
             None => {
                 if !BLIND.swap(true, Ordering::Relaxed) {
