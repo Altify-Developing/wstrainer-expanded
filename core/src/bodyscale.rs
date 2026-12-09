@@ -886,7 +886,7 @@ pub fn devcmd(g: &Game) {
     let text = std::fs::read_to_string(&work).unwrap_or_default();
     let _ = std::fs::remove_file(&work);
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let out = run_line(g, line);
+        let out = crate::chat::dev(g, line); // the shared dispatch: racers, event, rob, combat, then run_line
         log!("devcmd: {line} -> {out}");
     }
 }
