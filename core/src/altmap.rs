@@ -48,6 +48,11 @@ fn menu_keys() -> [u16; 2] {
     [crate::menu::KEY_OPEN.load(Ordering::Relaxed), crate::menu::KEY_ACT.load(Ordering::Relaxed)]
 }
 
+/// The key in use, 0 when off or taken (the Lua console skips it).
+pub fn open_key() -> u16 {
+    active_key().unwrap_or(0)
+}
+
 /// The key in use: none when off or when a menu key took it.
 fn active_key() -> Option<u16> {
     let k = KEY.load(Ordering::Relaxed);
@@ -67,7 +72,9 @@ pub fn cycle_key(fwd: bool) {
     if !fwd {
         KEY.store(0, Ordering::Relaxed);
     } else {
-        KEY.store(next_f_key(KEY.load(Ordering::Relaxed), &menu_keys()), Ordering::Relaxed);
+        let mut taken = menu_keys().to_vec();
+        taken.extend(crate::luaconsole::active_key());
+        KEY.store(next_f_key(KEY.load(Ordering::Relaxed), &taken), Ordering::Relaxed);
     }
     save_settings();
 }
@@ -470,7 +477,7 @@ pub fn on_key(vk: u16, down: bool, alt: bool) -> bool {
         SHIFT.store(down, Ordering::Relaxed);
     }
     if !OPEN.load(Ordering::Relaxed) {
-        if down && !alt && Some(vk) == active_key() && !crate::menu::is_open() && !crate::chat::typing() {
+        if down && !alt && Some(vk) == active_key() && !crate::menu::is_open() && !crate::chat::typing() && !crate::luaconsole::is_open() {
             OPEN.store(true, Ordering::Relaxed);
             if let Ok(mut q) = KEYS.try_lock() {
                 q.push_back((0, true));

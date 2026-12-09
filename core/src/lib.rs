@@ -94,6 +94,7 @@ mod trainerfx;
 mod tpx;
 mod racers;
 mod lua;
+mod luaconsole;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -330,6 +331,7 @@ fn run() {
     }
     settings::load(&g);
     guard("altmap load", altmap::load);
+    guard("luaconsole load", luaconsole::load);
     props::load();
     // spawned.txt: drop records earlier sessions left and those already deleted
     guard("spawned.txt trim", || spawn::trim_at_load(&g));
@@ -341,6 +343,7 @@ fn run() {
         guard("worker tick", || {
             menu::tick(&g);
             altmap::tick(&g);
+            luaconsole::tick();
             chat::tick(&g);
             esp::tick(&g);
             garage::tick(&g);
