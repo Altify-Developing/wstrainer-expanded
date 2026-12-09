@@ -29,7 +29,6 @@ use crate::log;
 use crate::scriptthread::{self as st, native};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const REQUEST_SCRIPT_ASYNC: u64 = 0xC1D3_26E3_09B1_F532;
@@ -358,8 +357,16 @@ fn need_name(w: &str) -> &'static str {
 }
 /// Spots read from eventspots.txt: (program, points). None until first read.
 static SPOT_LIST: Mutex<Option<Vec<(String, Vec<[f32; 3]>)>>> = Mutex::new(None);
-/// Next spot per press (cycles through an event's points).
-static SPOT_NEXT: AtomicUsize = AtomicUsize::new(0);
+/// (event, next spot) of the last spot press: each press on the same event goes to its next
+/// point; another event starts at its first point.
+static SPOT_NEXT: Mutex<(usize, usize)> = Mutex::new((usize::MAX, 0));
+
+fn next_spot(i: usize, n: usize) -> usize {
+    let mut s = SPOT_NEXT.lock().unwrap_or_else(|p| p.into_inner());
+    let k = if s.0 == i { s.1 % n.max(1) } else { 0 };
+    *s = (i, k + 1);
+    k
+}
 static RNG: AtomicU64 = AtomicU64::new(0);
 
 fn now() -> u64 {
@@ -423,7 +430,7 @@ pub fn to_spot(g: &Game, i: usize) -> Result<String, String> {
     if s.is_empty() {
         return Err(format!("{name}: {}{}", tr("no spot known (eventspots.txt)"), need(i).map(|n| format!("; {}: {}", tr("needs"), need_name(n))).unwrap_or_default()));
     }
-    let k = SPOT_NEXT.fetch_add(1, Ordering::Relaxed) % s.len();
+    let k = next_spot(i, s.len());
     Ok(crate::teleports::to_point(g, s[k], &format!("{name} {}", tr("spot {n} of {total}").replacen("{n}", &(k + 1).to_string(), 1).replacen("{total}", &s.len().to_string(), 1))))
 }
 
@@ -528,8 +535,6 @@ pub fn info(i: usize) -> String {
 
 /// (event index, thread id) of what we started.
 static STARTED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
-/// Our own start threads (off the menu thread), joined on unload.
-static THREADS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
 /// Program hash: joaat of the name, or the hash itself for unnamed programs ("0x1E17F5A3").
 fn program_hash(p: &str) -> u32 {
@@ -707,12 +712,12 @@ pub fn label(t: usize) -> String {
 
 pub fn help(t: usize) -> &'static str {
     match t {
-        STOP => "Ends every random event worldsmith started",
-        AUTO => "Left / Right: start a random event (one that needs no special place) every N minutes (saved)",
-        PRESS => "Left / Right: what an event row does: start here, teleport to its spot, or teleport and then start (saved)",
-        RANDOM => "Starts one random event that needs no special place, around you now",
-        SPOTS => "Re-reads eventspots.txt beside worldsmith.log (event spots, built outside worldsmith)",
-        _ => "Starts this random event around you now (experimental; some only make sense on a road, freeway or in water)",
+        STOP => tr("Ends every random event worldsmith started"),
+        AUTO => tr("Left / Right: start a random event (one that needs no special place) every N minutes (saved)"),
+        PRESS => tr("Left / Right: what an event row does: start here, teleport to its spot, or teleport and then start (saved)"),
+        RANDOM => tr("Starts one random event that needs no special place, around you now"),
+        SPOTS => tr("Re-reads eventspots.txt beside worldsmith.log (event spots, built outside worldsmith)"),
+        _ => tr("Starts this random event around you now (experimental; some only make sense on a road, freeway or in water)"),
     }
 }
 
@@ -730,33 +735,6 @@ pub fn activate(g: &Game, t: usize) -> String {
             _ => start_bg(g, t - FIRST, Duration::ZERO),
         },
         _ => String::new(),
-    }
-}
-
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
-
-/// On unload, after lib's STOP is set (`crate::nap` then returns false) and scriptthread::remove
-/// has closed the queue (pending calls return at once): wait up to SHUTDOWN_WAIT for our start
-/// threads.
-pub fn shutdown() {
-    let v = std::mem::take(&mut *THREADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-    // the script thread is closed by now, so each script call returns at once and a start
-    // thread ends within a step; a thread still running when the DLL goes crashes the game,
-    // so the wait is generous (it is only long when something is really stuck)
-    let end = Instant::now() + SHUTDOWN_WAIT;
-    while v.iter().any(|h| !h.is_finished()) && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mut left = 0;
-    for h in v {
-        if h.is_finished() {
-            let _ = h.join();
-        } else {
-            left += 1;
-        }
-    }
-    if left != 0 {
-        log!("events: {left} start thread(s) still running at unload");
     }
 }
 
@@ -850,7 +828,7 @@ pub fn go(g: &Game, i: usize) -> String {
             if alt.is_empty() {
                 return e;
             }
-            let k = SPOT_NEXT.fetch_add(1, Ordering::Relaxed) % alt.len();
+            let k = next_spot(i, alt.len());
             crate::teleports::to_point(g, alt[k].1, &format!("{name} ({})", alt[k].0))
         }
     };
@@ -948,6 +926,18 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spot_presses_cycle_per_event() {
+        use super::next_spot;
+        assert_eq!(next_spot(1, 3), 0);
+        assert_eq!(next_spot(1, 3), 1);
+        assert_eq!(next_spot(2, 2), 0);
+        assert_eq!(next_spot(1, 3), 0);
+        assert_eq!(next_spot(1, 3), 1);
+        assert_eq!(next_spot(1, 3), 2);
+        assert_eq!(next_spot(1, 3), 0);
+    }
+
     #[test]
     fn claim_dedupes_until_dropped() {
         let h = 0x5eed_0000_1234;

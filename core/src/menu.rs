@@ -264,12 +264,12 @@ const SUB: usize = 900;
 const TOP: usize = 13;
 
 const SECTIONS: [(&str, &str, &[usize]); 52] = [
-    ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, crate::trainerx::FORCE_FIELD, crate::trainerx::KILL_ME, crate::trainerfx::RAGDOLL, SUB + 46, SUB + 47]),
-    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, crate::trainerx::LOADOUT_SLOT, crate::trainerx::LOADOUT_SAVE, crate::trainerx::LOADOUT_LOAD, crate::trainerx::AIRSTRIKE, SUB + ATTACHMENTS]),
+    ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee, low gravity", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, crate::playerx::MOON, crate::trainerx::FORCE_FIELD, crate::trainerx::KILL_ME, crate::trainerfx::RAGDOLL, SUB + 46, SUB + 47]),
+    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, crate::weaponmods::PART, crate::weaponmods::PART_TOGGLE, crate::trainerx::LOADOUT_SLOT, crate::trainerx::LOADOUT_SAVE, crate::trainerx::LOADOUT_LOAD, crate::trainerx::AIRSTRIKE, SUB + ATTACHMENTS]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD]),
     ("Character & body", "Switch character, play as someone else, phone off, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, crate::phone::PHONE_OFF, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards (formation, weapons), nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, crate::guardx::IDS[0], crate::guardx::IDS[1], crate::guardx::IDS[2], crate::guardx::IDS[3], crate::guardx::IDS[4], crate::guardx::IDS[5], 48, 61, 54]),
-    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, crate::worldx::TIME_LOCK, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT, crate::trainerx::TIME_SCALE, crate::trainerx::SNOW, crate::trainerx::LIGHTNING, crate::trainerfx::TIMECYCLE, crate::trainerfx::POSTFX, crate::trainerfx::WAVE, crate::racers::IDS[0], crate::racers::IDS[1], crate::racers::IDS[2], crate::racers::IDS[3], crate::racers::IDS[4]]),
+    ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props, wind, blackout, calm water", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, crate::worldx::TIME_LOCK, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT, crate::worldx::WAVES, crate::trainerx::TIME_SCALE, crate::trainerx::SNOW, crate::trainerx::LIGHTNING, crate::trainerfx::TIMECYCLE, crate::trainerfx::POSTFX, crate::trainerfx::WAVE, crate::racers::IDS[0], crate::racers::IDS[1], crate::racers::IDS[2], crate::racers::IDS[3], crate::racers::IDS[4]]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
     ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, crate::teleports::TYPE, crate::trainerx::INTO_NEAREST, crate::tpx::SKY, crate::tpx::SKY_CAR, crate::tpx::WAYPOINT_CAR, crate::tpx::NEAREST, crate::tpx::MAP, crate::tpx::MAP_KEY]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
@@ -280,7 +280,7 @@ const SECTIONS: [(&str, &str, &[usize]); 52] = [
     ("Bullets", "Fire bullets, explosive bullets", &[TOGGLE + 37, TOGGLE + 10]),
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot", &[71, 22, 34, 20, 21, 32, 72]),
     ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous, drift, seat belt, drive on water, horn boost", &[30, 36, 33, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7, crate::vehx::DRIFT, crate::vehx::BELT, crate::vehx::WATER, crate::vehx::HORN, crate::trainerx::AUTO_FLIP, crate::trainerx::STOP_CAR, crate::trainerx::CAR_HOP, crate::trainerfx::VEH_GUNS, crate::trainerfx::VEH_GUN_WEAPON]),
-    ("Vehicle looks", "Clean or filthy, random looks, paint, rainbow paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, 19, 14, crate::vehx::RAINBOW, 15, 18, 16, 17, 12, crate::vehlooks::IDS[0], crate::vehlooks::IDS[1], crate::vehlooks::IDS[2], crate::vehlooks::IDS[3]]),
+    ("Vehicle looks", "Clean or filthy, random looks, paint, rainbow paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, 19, 14, crate::vehx::RAINBOW, 15, 18, 16, 17, 12, crate::vehlooks::IDS[0], crate::vehlooks::IDS[1], crate::vehlooks::IDS[2], crate::vehlooks::IDS[3], crate::vehlooks::IDS[4]]),
     ("Controls", "Engine, lights, doors, hazard lights, speedometer", &[67, 68, 69, 70, crate::trainerx::WINDOWS, crate::trainerfx::RADIO, crate::trainerfx::RADIO_SKIP, TOGGLE + 31]),
     ("Playable characters", "Play as Vicki, Mandy, or back to yourself; phone off", &[81, 82, 78, crate::phone::PHONE_OFF]),
     ("Clothes", "Take off / put back; outfit next, remove piece, put piece back", &[60, 90, 57, 58, 59, 144]),
@@ -3214,9 +3214,14 @@ mod tests {
         v.extend(ROOT.iter().copied().filter(|r| !["Jason", "Lucia"].contains(r)));
         v.extend(toggles::NAMES);
         v.extend(crate::scene::tr_labels());
+        v.extend(crate::scenespot::tr_labels().chain(["Go to scene spot"]));
         v.extend(crate::handling::names());
         v.extend(VEHICLE_CLASSES.iter().map(|c| c.1).chain(["Other", "D-pad down"]));
         v.extend(VAR_GROUPS.iter().chain(&CORNERS).chain(&jiggle::NAMES).chain(&jiggle::PART).chain(&people::NEAR_ACTIONS).chain(&crate::bodyscale::PARTS).chain(&crate::bodyscale::FACE).chain(&crate::bodyscale::WHO));
+        // Labels picked at run time and passed to tr as a variable, so the tr("...") scan misses them.
+        v.extend(["natural", "implant", "between", "Weight", "Muscle", "Body type"]);
+        v.extend(crate::hotkey::PAD_CHOICES.iter().flat_map(|p| [p.1, p.2]).filter(|s| !s.is_empty()));
+        v.extend(crate::bodyscale::SKIN.iter().map(|&i| crate::bodyscale::skin_label(i)).filter(|s| !s.contains(':')).map(|s| &*s.leak()));
         v.extend(["game"].into_iter().chain(DIRTS.iter().map(|d| d.0)).chain(FLY_KEYS.iter().map(|f| f.1)));
         v.extend(PEOPLE_GROUPS.iter().map(|g| g.1).chain(["Unnamed"]));
         v.extend(toggles::WEATHERS.iter().map(|w| w.0).chain(toggles::VIGNETTES.iter().map(|w| w.0)).chain(toggles::FLY.iter().map(|w| w.0)).chain(esp::MODES.iter().map(|m| m.0)));
@@ -3225,6 +3230,10 @@ mod tests {
             let rows = (0..SECTIONS.len()).map(Row::Section).chain((0..TOGGLE + toggles::NAMES.len()).chain(crate::bodyscale::ACTIONS..=crate::bodyscale::RESET).chain(crate::bodyscale::FACE_BASE..=crate::bodyscale::FACE_RESET).map(Row::Action));
             for r in rows.chain([Row::Search, Row::Slot(0), Row::Saved(0), Row::Pick(0, 0), Row::Pick(0, 1)]) {
                 v.push(help_en(&m, &r));
+            }
+            // Every action id a module can own (the module ranges go up to the 4000s), not only the root rows.
+            for i in TOGGLE + toggles::NAMES.len()..8000 {
+                v.push(help_en(&m, &Row::Action(i)));
             }
             TRACKED.store(true, Ordering::Relaxed);
             v.push(help_en(&m, &Row::Action(32)));
@@ -3271,8 +3280,8 @@ mod tests {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
-            let have: std::collections::BTreeSet<&str> = text.lines().filter(|l| l.starts_with('"') && !l.trim_end().ends_with("= \"\"")).filter_map(|l| l[1..].split('"').next()).collect();
-            let gone: Vec<&str> = keys.iter().map(String::as_str).filter(|k| !k.contains('"') && !have.contains(k)).collect();
+            let have: std::collections::BTreeSet<String> = text.lines().filter_map(toml_pair).filter(|(_, v)| !v.trim().is_empty()).map(|(k, _)| k).collect();
+            let gone: Vec<&str> = keys.iter().map(String::as_str).filter(|k| !have.contains(*k)).collect();
             if !gone.is_empty() {
                 missing.push(format!("{name}: {} missing: {gone:?}", gone.len()));
             }
@@ -3280,6 +3289,77 @@ mod tests {
         assert!(missing.is_empty(), "translate every new string into every language:
 {}", missing.join("
 "));
+    }
+
+    /// One `"key" = "value"` line of a translations file, with the \\ and \" escapes undone.
+    fn toml_pair(line: &str) -> Option<(String, String)> {
+        fn quoted(it: &mut std::str::Chars) -> Option<String> {
+            let mut s = String::new();
+            loop {
+                match it.next()? {
+                    '"' => return Some(s),
+                    '\\' => s.push(it.next()?),
+                    c => s.push(c),
+                }
+            }
+        }
+        let mut it = line.strip_prefix('"')?.chars();
+        let k = quoted(&mut it)?;
+        let mut it = it.as_str().trim_start().strip_prefix('=')?.trim_start().strip_prefix('"')?.chars();
+        Some((k, quoted(&mut it)?))
+    }
+
+    /// `{0}`, `{name}`, `{}` and similar: they must survive translation unchanged.
+    fn placeholders(s: &str) -> Vec<&str> {
+        let mut v: Vec<&str> = s.match_indices('{').filter_map(|(i, _)| s[i..].find('}').map(|j| &s[i..=i + j])).collect();
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn translation_files_are_clean() {
+        let keys = english_keys();
+        let mut bad = Vec::new();
+        for e in std::fs::read_dir(translations_dir()).into_iter().flatten().flatten() {
+            let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            if !name.ends_with(".toml") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let crlf = text.matches("\r\n").count();
+            if crlf != 0 && crlf != text.matches('\n').count() {
+                bad.push(format!("{name}: mixed CRLF and LF line endings"));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for (n, line) in text.lines().enumerate() {
+                if ["<<<<<<<", "=======", ">>>>>>>", "|||||||"].iter().any(|m| line.starts_with(m)) {
+                    bad.push(format!("{name}:{}: git conflict marker", n + 1));
+                }
+                if !line.starts_with('"') {
+                    continue;
+                }
+                let Some((k, v)) = toml_pair(line) else {
+                    bad.push(format!("{name}:{}: not a \"key\" = \"value\" line", n + 1));
+                    continue;
+                };
+                if !seen.insert(k.clone()) {
+                    bad.push(format!("{name}:{}: {k:?} twice", n + 1));
+                }
+                if !keys.contains(&k) {
+                    bad.push(format!("{name}:{}: {k:?} is no longer in the menu (remove it)", n + 1));
+                } else if !v.is_empty() && placeholders(&k) != placeholders(&v) {
+                    bad.push(format!("{name}:{}: {k:?} placeholders {:?} became {:?}", n + 1, placeholders(&k), placeholders(&v)));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "translation files:\n{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn placeholder_check_works() {
+        assert_eq!(toml_pair(r#""a {0} \"b\" \\ c" = "x {0}""#), Some(("a {0} \"b\" \\ c".into(), "x {0}".into())));
+        assert_eq!(placeholders("{name} and {0}"), ["{0}", "{name}"]);
+        assert_ne!(placeholders("{name}"), placeholders("{имя}"));
     }
 
     #[test]

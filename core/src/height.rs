@@ -8,7 +8,8 @@
 //! offsets (head and feet stay their own size), fingers take 85%. The body is scaled about
 //! SKEL_ROOT, then lifted along entity z by (k - 1) * (root z - lowest foot z), measured by forward
 //! kinematics on this frame's pose, so the feet stay where the animation put them (no sinking or
-//! floating, crouches and jumps included). In a vehicle (the player) the lift is off.
+//! floating, crouches and jumps included). Calf and foot of each leg take their own factor so a
+//! higher foot (slope, step) also stays put. Any scaled ped sitting in a vehicle gets no lift.
 //! Lanes are written in bodyscale's skeleton hook (RVA 0x0429d220) before the update composes the
 //! pose; originals (incl. the "bone default" marker) are recorded and written back at 1.0x.
 
@@ -89,6 +90,35 @@ const SCALED: &[(&str, f32)] = &[
 ];
 const ROOT: &str = "SKEL_ROOT";
 const FEET: [&str; 2] = ["SKEL_L_Foot", "SKEL_R_Foot"];
+const THIGHS: [&str; 2] = ["SKEL_L_Thigh", "SKEL_R_Thigh"];
+/// How far a leg's own factor may differ from the body's (slopes / stairs).
+const LEG_SPREAD: f32 = 0.25;
+/// Below this hip-to-foot height (m) the leg is folded (kneel, sit): it keeps the body factor.
+const MIN_LEG: f32 = 0.25;
+
+fn leg_side(name: &str) -> Option<usize> {
+    match name {
+        "SKEL_L_Calf" | "SKEL_L_Foot" => Some(0),
+        "SKEL_R_Calf" | "SKEL_R_Foot" => Some(1),
+        _ => None,
+    }
+}
+
+/// Factor for one lower leg (calf + foot offsets) so its foot stays where the animation put it.
+/// The body is scaled by `k` about the root and lifted by `lift`, so the hip moves to
+/// root + lift + k * (hip - root); scaling the lower-leg offsets by `s` scales the hip-to-foot
+/// vector by exactly `s` (rotations unchanged). Solve for the foot's original z:
+/// s = (foot - root - lift - k * (hip - root)) / (foot - hip). The lowest foot gets s = k; a foot
+/// higher up (uphill, on a step) would float for k > 1 and sink for k < 1 with plain k, so it gets
+/// more than k when tall and less when short.
+pub fn leg_factor(k: f32, lift: f32, root_z: f32, hip_z: f32, foot_z: f32) -> f32 {
+    let leg = foot_z - hip_z;
+    if !(leg < -MIN_LEG) || ![k, lift, root_z, hip_z, foot_z].iter().all(|x| x.is_finite()) {
+        return k;
+    }
+    let s = (foot_z - root_z - lift - k * (hip_z - root_z)) / leg;
+    if s.is_finite() { s.clamp(k - LEG_SPREAD, k + LEG_SPREAD).max(0.5) } else { k }
+}
 
 // ---- settings and targets ----------------------------------------------------------------
 /// Saved: model hash -> step. Applies to every ped of that model (leads have their own models).
@@ -290,11 +320,13 @@ fn tick_now(g: &Game) {
     publish();
     let mine = SNAP.read().unwrap().as_ref().and_then(|s| s.models.get(&my_model).copied()).unwrap_or(1.0);
     let seated = mine != 1.0 && crate::toggles::in_vehicle();
+    let others = seated_others(g, me, w[1].0);
     if let Some(s) = SNAP.write().unwrap().as_mut() {
         s.still.clear();
         if seated {
             s.still.insert(me);
         }
+        s.still.extend(others);
     }
     let any = SNAP.read().unwrap().as_ref().is_some_and(|s| !s.models.is_empty() || s.peds.values().any(|&f| f != 1.0));
     if any {
@@ -302,6 +334,37 @@ fn tick_now(g: &Game) {
     }
     let pending = run_lock().as_ref().is_some_and(|r| !r.peds.is_empty());
     ACTIVE.store(any || pending, Ordering::SeqCst);
+}
+
+/// Most peds checked per tick for "sitting in a vehicle" (one bounded script-thread job).
+const SEATED_CHECK_MAX: usize = 32;
+
+/// Scaled peds other than the player that sit in a vehicle: no lift for them (as for the player).
+/// Candidates: the partner, per-ped heights, and every ped the pose hook currently scales.
+fn seated_others(g: &Game, me: u64, partner: u64) -> Vec<u64> {
+    let mut c: Vec<u64> = PEDS.lock().unwrap().iter().flat_map(|p| p.keys().copied()).collect();
+    c.push(partner);
+    let run: Vec<u64> = run_lock().iter().flat_map(|r| r.peds.keys().copied()).collect();
+    c.extend(run);
+    let c = seated_candidates(c, me);
+    if c.is_empty() {
+        return Vec::new();
+    }
+    let base = g.base;
+    crate::scriptthread::call_for(std::time::Duration::from_millis(250), move || {
+        use crate::scriptthread::{handle_of, native, IS_PED_SITTING_IN_ANY_VEHICLE};
+        c.into_iter().filter(|&e| crate::game::world_position(e).is_some() && native(IS_PED_SITTING_IN_ANY_VEHICLE, &handle_of(base, e)).is_some_and(|r| r[0] & 0xff != 0)).collect::<Vec<u64>>()
+    })
+    .unwrap_or_default()
+}
+
+/// Unique, non-zero, not the player, at most SEATED_CHECK_MAX.
+fn seated_candidates(mut c: Vec<u64>, me: u64) -> Vec<u64> {
+    c.retain(|&p| p != 0 && p != me);
+    c.sort_unstable();
+    c.dedup();
+    c.truncate(SEATED_CHECK_MAX);
+    c
 }
 
 /// The other lead within 60 m (as bodyscale's partner).
@@ -385,6 +448,8 @@ struct Sb {
     share: f32,
     /// parent is SKEL_ROOT: takes the lift
     top: bool,
+    /// lower leg (calf, foot) of side 0 = L / 1 = R: takes that leg's own factor (slopes)
+    leg: Option<usize>,
 }
 #[derive(Clone, Copy)]
 struct Link {
@@ -393,10 +458,16 @@ struct Link {
     rot: Option<u64>,
     qdef: [f32; 4],
 }
+struct Foot {
+    chain: Vec<Link>,
+    /// index of the thigh (hip joint) in `chain`
+    hip: Option<usize>,
+    side: usize,
+}
 struct Lay {
     bones: Vec<Sb>,
     /// root .. foot, for each foot found
-    feet: Vec<Vec<Link>>,
+    feet: Vec<Foot>,
     report: String,
 }
 #[derive(Default)]
@@ -503,12 +574,17 @@ fn floats(b: [u32; 3], def: [f32; 3]) -> [f32; 3] {
 }
 
 /// Lift along entity z that keeps the lowest foot where it is: (k - 1) * (root z - foot z).
-fn drop_of(pool: u64, l: &Lay, wrote: &HashMap<u64, ([u32; 3], [u32; 3])>) -> Option<([f32; 4], f32)> {
+/// Also per side: (root z, hip z, foot z) for `leg_factor`.
+type Legs = [Option<[f32; 3]>; 2];
+fn drop_of(pool: u64, l: &Lay, wrote: &HashMap<u64, ([u32; 3], [u32; 3])>) -> Option<([f32; 4], f32, Legs)> {
     let mut best: Option<f32> = None;
     let mut root_q = QI;
-    for chain in &l.feet {
+    let mut legs: Legs = [None; 2];
+    for foot in &l.feet {
+        let chain = &foot.chain;
         let (mut p, mut r) = ([0.0f32; 3], QI);
         let mut root_z = 0.0;
+        let mut hip_z = None;
         for (i, b) in chain.iter().enumerate() {
             let t = b.pos.and_then(|s| orig_of(pool + s, wrote)).map_or(b.tdef, |(_, o)| floats(o, b.tdef));
             let q = b.rot.and_then(|s| read::<[u32; 4]>(pool + s)).and_then(|q| unit(std::array::from_fn(|j| if q[j] == MARK { b.qdef[j] } else { f32::from_bits(q[j]) }))).unwrap_or(b.qdef);
@@ -519,18 +595,24 @@ fn drop_of(pool: u64, l: &Lay, wrote: &HashMap<u64, ([u32; 3], [u32; 3])>) -> Op
                 root_z = p[2];
                 root_q = r;
             }
+            if Some(i) == foot.hip {
+                hip_z = Some(p[2]);
+            }
         }
         if p.iter().all(|x| x.is_finite()) {
             let drop = root_z - p[2];
             best = Some(best.map_or(drop, |b: f32| b.max(drop)));
+            legs[foot.side.min(1)] = hip_z.map(|h| [root_z, h, p[2]]);
         }
     }
-    best.map(|d| (root_q, d.clamp(0.0, MAX_DROP)))
+    best.map(|d| (root_q, d.clamp(0.0, MAX_DROP), legs))
 }
 
 fn apply(pool: u64, l: &Lay, k: f32, still: bool, wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
-    let (root_q, drop) = drop_of(pool, l, wrote).unwrap_or((QI, 0.0));
+    let (root_q, drop, legs) = drop_of(pool, l, wrote).unwrap_or((QI, 0.0, [None; 2]));
     let lift = if still { 0.0 } else { (k - 1.0) * drop };
+    // seated: keep the plain factor (the feet rest on the vehicle floor, not the animation's ground)
+    let leg_k = legs.map(|g| g.filter(|_| !still).map_or(k, |[r, h, f]| leg_factor(k, lift, r, h, f)));
     let lift_local = qrot(conj(root_q), [0.0, 0.0, lift]);
     if wrote.len() > 1024 {
         restore(wrote);
@@ -542,7 +624,10 @@ fn apply(pool: u64, l: &Lay, k: f32, still: bool, wrote: &mut HashMap<u64, ([u32
         if !t.iter().all(|x| x.is_finite() && x.abs() < 3.0) {
             continue;
         }
-        let kk = 1.0 + (k - 1.0) * b.share;
+        let kk = match b.leg {
+            Some(side) => 1.0 + (leg_k[side] - 1.0) * b.share,
+            None => 1.0 + (k - 1.0) * b.share,
+        };
         let add = if b.top { lift_local } else { [0.0; 3] };
         let n: [f32; 3] = std::array::from_fn(|i| t[i] * kk + add[i]);
         if !n.iter().all(|x| x.is_finite()) {
@@ -622,20 +707,25 @@ fn build(tracks: u64, s: u64) -> Option<Lay> {
         let short = name.trim_start_matches("SKEL_");
         match (lane(w[0]), tdef(b)) {
             (Some(pos), Some(t)) => {
-                bones.push(Sb { pos, tdef: t, share, top: parent(b) == Some(root) });
+                bones.push(Sb { pos, tdef: t, share, top: parent(b) == Some(root), leg: leg_side(name) });
                 report.push(format!("{short}:T{}", if parent(b) == Some(root) { "^" } else { "" }));
             }
             _ => report.push(format!("{short}:-")),
         }
     }
     let mut feet = Vec::new();
-    for f in FEET {
+    for (side, f) in FEET.into_iter().enumerate() {
         let Some(b) = find(f) else { continue };
+        let thigh = find(THIGHS[side]);
+        let mut hip_from_foot = None;
         let mut chain = Vec::new();
         let mut c = b;
         let mut ok = false;
         for _ in 0..32 {
             let w = rec(c)?;
+            if Some(c) == thigh {
+                hip_from_foot = Some(chain.len());
+            }
             chain.push(Link { pos: lane(w[0]), tdef: tdef(c).unwrap_or([0.0; 3]), rot: lane(w[1]), qdef: qdef(c).unwrap_or(QI) });
             if c == root {
                 ok = true;
@@ -646,7 +736,8 @@ fn build(tracks: u64, s: u64) -> Option<Lay> {
         }
         if ok {
             chain.reverse();
-            feet.push(chain);
+            let hip = hip_from_foot.map(|i| chain.len() - 1 - i);
+            feet.push(Foot { chain, hip, side });
         }
     }
     let report = format!("{} bones with a translation lane of {} named, {} foot chains (^ = takes the lift): {}", bones.len(), SCALED.len(), feet.len(), report.join(" "));
@@ -745,6 +836,56 @@ mod tests {
         let (r, none) = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("height <k> deadlocked");
         assert_eq!(r.as_deref(), Some("Height (you): 1.30x"));
         assert!(none.is_none());
+    }
+
+    #[test]
+    fn leg_factor_keeps_each_foot_in_place() {
+        // root at 1.0, hips at 0.9; left foot at 0 (low), right foot on a 0.2 m step
+        let (root, hip) = (1.0f32, 0.9f32);
+        for k in [0.7f32, 0.85, 1.15, 1.3] {
+            let lift = (k - 1.0) * (root - 0.0);
+            for foot in [0.0f32, 0.2] {
+                let s = leg_factor(k, lift, root, hip, foot);
+                let new_hip = root + lift + k * (hip - root);
+                let new_foot = new_hip + s * (foot - hip);
+                assert!((new_foot - foot).abs() < 1e-4, "k {k} foot {foot}: {new_foot}");
+            }
+            assert!((leg_factor(k, lift, root, hip, 0.0) - k).abs() < 1e-5, "lowest foot takes k");
+        }
+        // tall: the hip rises more than the uphill foot, so that leg reaches further (s > k); short: s < k
+        assert!(leg_factor(1.3, 0.3, root, hip, 0.2) > 1.3);
+        assert!(leg_factor(0.7, -0.3, root, hip, 0.2) < 0.7);
+    }
+
+    #[test]
+    fn leg_factor_limits() {
+        // folded leg (kneel / sit) and bad input keep the body factor
+        assert_eq!(leg_factor(1.2, 0.1, 1.0, 0.5, 0.4), 1.2);
+        assert_eq!(leg_factor(1.2, f32::NAN, 1.0, 0.9, 0.0), 1.2);
+        // a foot far up (ledge) is clamped to the spread
+        assert!((leg_factor(1.3, 0.3, 1.0, 0.9, 0.6) - (1.3 + LEG_SPREAD)).abs() < 1e-5);
+        assert!(leg_factor(0.7, -0.3, 1.0, 0.9, 0.0) >= 0.5);
+    }
+
+    #[test]
+    fn leg_sides() {
+        assert_eq!(leg_side("SKEL_L_Calf"), Some(0));
+        assert_eq!(leg_side("SKEL_R_Foot"), Some(1));
+        assert_eq!(leg_side("SKEL_L_Thigh"), None);
+        // every leg bone is in SCALED, so per-leg factors reach a lane
+        for n in ["SKEL_L_Calf", "SKEL_L_Foot", "SKEL_R_Calf", "SKEL_R_Foot"] {
+            assert!(SCALED.iter().any(|e| e.0 == n));
+        }
+    }
+
+    #[test]
+    fn seated_candidates_unique_bounded() {
+        let mut v = vec![0, 5, 5, 7, 9];
+        v.extend(100..200);
+        let c = seated_candidates(v, 9);
+        assert_eq!(&c[..2], &[5, 7]);
+        assert_eq!(c.len(), SEATED_CHECK_MAX);
+        assert!(!c.contains(&0) && !c.contains(&9));
     }
 
     #[test]

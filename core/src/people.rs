@@ -37,22 +37,44 @@ const SET_PED_AMMO_BY_TYPE: u64 = 0xEE18_9281_A02E_1E0F;
 const SOLDIER: (u64, &str) = (0x3fdc_a8bf_d9f8_00ae, "soldier");
 static MODEL: Mutex<(u64, String)> = Mutex::new((0, String::new()));
 pub static LAST: Mutex<Option<[u64; 2]>> = Mutex::new(None);
-/// Every ped this mod made (newest last, at most 64): anim scenes cast these before ambient people.
-static SPAWNED: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
+/// Every ped this mod made (newest last, at most 64), with the model it was made from (0 = not
+/// read): anim scenes cast these before ambient people.
+static SPAWNED: Mutex<Vec<([u64; 2], u64)>> = Mutex::new(Vec::new());
+const GET_ENTITY_MODEL: u64 = 0x6DEF_2C9A_2589_560C;
 
-/// Handles of the peds this mod spawned, newest first (may include dead or deleted ones).
+/// Handles of the peds this mod spawned that still exist with the same model, newest first.
+/// Entries of deleted peds are dropped first, so a handle the game gives to another ped later
+/// does not make that ped count as one of ours.
 pub fn spawned() -> Vec<[u64; 2]> {
-    SPAWNED.lock().unwrap().iter().rev().copied().collect()
+    let list = SPAWNED.lock().unwrap().clone();
+    let check = move || list.into_iter().map(|e| (e, ours(e))).collect::<Vec<_>>();
+    let seen = if crate::scriptthread::on_script_thread() { Some(check()) } else { crate::scriptthread::call(check) };
+    let mut l = SPAWNED.lock().unwrap();
+    if let Some(seen) = seen {
+        prune(&mut l, |e| seen.iter().find(|(x, _)| *x == e).is_none_or(|&(_, ok)| ok));
+    }
+    l.iter().rev().map(|e| e.0).collect()
 }
 
-fn remember(ped: [u64; 2]) {
-    let mut l = SPAWNED.lock().unwrap();
-    l.retain(|&p| p != ped);
-    l.push(ped);
+/// Script thread: the ped still exists and (when known) has the model it was made with.
+fn ours(e: ([u64; 2], u64)) -> bool {
+    let p = e.0;
+    native(DOES_ENTITY_EXIST, &p).is_some_and(|r| r[0] & 0xff != 0) && (e.1 == 0 || native(GET_ENTITY_MODEL, &p).is_some_and(|r| r[0] & 0xffff_ffff == e.1 & 0xffff_ffff))
+}
+
+/// Keep only the entries `keep` accepts (entries added since the check are kept by the caller).
+fn prune(l: &mut Vec<([u64; 2], u64)>, keep: impl Fn(([u64; 2], u64)) -> bool) {
+    l.retain(|&e| keep(e));
+}
+
+fn remember(l: &mut Vec<([u64; 2], u64)>, ped: [u64; 2], model: u64) {
+    l.retain(|&(p, _)| p != ped);
+    l.push((ped, model));
     if l.len() > 64 {
         l.remove(0);
     }
 }
+
 pub const COUNTS: [usize; 3] = [1, 10, 20];
 pub static COUNT: AtomicUsize = AtomicUsize::new(0);
 const SQUAD: usize = 5;
@@ -131,8 +153,11 @@ pub(crate) fn adult(_g: &Game, key: u64) -> bool {
 }
 
 /// A named model whose name has none of the child words (also used by pedtest's filter).
+/// Checked per `_` token, so adult archetypes whose token only contains a child word
+/// (`sugarbaby`, `kidnap` / `kidnp` victims) are not dropped.
 pub(crate) fn adult_name(name: &str) -> bool {
-    name != "?" && !["baby", "toddler", "kid", "child", "teen", "minor"].iter().any(|w| name.contains(w))
+    const ADULT: [&str; 3] = ["sugarbaby", "kidnap", "kidnp"];
+    name != "?" && !name.split('_').any(|t| !ADULT.iter().any(|a| t.starts_with(a)) && ["baby", "toddler", "kid", "child", "teen", "minor"].iter().any(|w| t.contains(w)))
 }
 
 fn chosen() -> (u64, String) {
@@ -327,8 +352,14 @@ fn create(g: &Game, model: u64, at: [f32; 3], heading: f32, setup: fn([u64; 2], 
         log!("people: no ped from model {model:016x}");
         return None;
     }
-    remember(ped);
+    remember(&mut SPAWNED.lock().unwrap(), ped, 0);
     crate::scriptthread::call_in(thread, has_ped_task, std::time::Duration::from_secs(5), move || {
+        if let Some(m) = native(GET_ENTITY_MODEL, &ped).map(|r| r[0]).filter(|&m| m != 0) {
+            let mut l = SPAWNED.lock().unwrap();
+            if let Some(e) = l.iter_mut().find(|e| e.0 == ped) {
+                e.1 = m;
+            }
+        }
         let me = native(PLAYER_PED_ID, &[]).map_or([0, 0], |r| [r[0], r[1]]);
         native(FREEZE_WAITING_ON_COLLISION, &[ped[0], ped[1], 1]);
         setup(ped, me);
@@ -742,8 +773,27 @@ pub fn fight(peds: Vec<[u64; 2]>, target: Option<[u64; 2]>) -> usize {
     .map_or(0, |r| r.0)
 }
 
+/// A script handle that can name a live entity: not 0 and not -1 (the "no entity" value a
+/// failed lookup or a deleted handle leaves behind; natives given it read through 0xffff...).
+pub fn handle_ok(h: [u64; 2]) -> bool {
+    let v = h[0] as u32;
+    v != 0 && v != u32::MAX && h[0] != u64::MAX
+}
+
+/// Whether `ped` still names a live entity (script thread; false when it did not answer).
+pub fn exists(ped: [u64; 2]) -> bool {
+    handle_ok(ped) && crate::scriptthread::call(move || native(DOES_ENTITY_EXIST, &ped).is_some_and(|r| r[0] & 0xff != 0)).unwrap_or(false)
+}
+
 pub fn delete(ped: [u64; 2]) -> String {
+    if !handle_ok(ped) {
+        return format!("{:?}", Some("deleted (no handle)"));
+    }
     let r = crate::scriptthread::call_in(0, has_ped_task, std::time::Duration::from_secs(5), move || {
+        // already gone (despawned or deleted elsewhere): no native on a dead handle
+        if native(DOES_ENTITY_EXIST, &ped).is_none_or(|r| r[0] & 0xff == 0) {
+            return false;
+        }
         let mut e = ped;
         native(SET_ENTITY_AS_MISSION_ENTITY, &[e[0], e[1], 1, 1]);
         native(DELETE_PED, &[e.as_mut_ptr() as u64]);
@@ -1339,6 +1389,40 @@ pub fn saved_activate(g: &Game, k: usize, over: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spawned_list_drops_gone_and_reused_handles() {
+        let mut l = Vec::new();
+        for i in 1..=70u64 {
+            super::remember(&mut l, [i, 0], 100 + i);
+        }
+        assert_eq!(l.len(), 64);
+        assert_eq!(l[0], ([7, 0], 107));
+        super::remember(&mut l, [7, 0], 5); // same handle again: moves to the end with the new model
+        assert_eq!(l.last(), Some(&([7, 0], 5)));
+        assert_eq!(l.len(), 64);
+        // ped 8 deleted; handle 9 reused by a ped of another model; 10 has an unread model (0)
+        let live = |e: ([u64; 2], u64)| match e.0[0] {
+            8 => None,
+            9 => Some(1),
+            _ => Some(e.1),
+        };
+        super::remember(&mut l, [10, 0], 0);
+        super::prune(&mut l, |e| live(e).is_some_and(|m| e.1 == 0 || m == e.1));
+        assert!(!l.iter().any(|e| e.0[0] == 8 || e.0[0] == 9));
+        assert!(l.iter().any(|e| e.0 == [10, 0]));
+        assert_eq!(l.len(), 62);
+    }
+
+    #[test]
+    fn adult_name_by_token() {
+        for n in ["a_f_y_aa_sugarbaby_swim_mixed_high_00", "m_mny_kidnp_f_00", "cs_nicole_kidnap1", "a_m_x_aa_tourist_swim_xxl_mid_00"] {
+            assert!(super::adult_name(n), "{n}");
+        }
+        for n in ["cs_kat_baby", "cs_tomas_kid", "cs_tomas_toddler", "a_m_y_aa_kid_casual_mixed_low_00", "a_f_y_teenager_00", "?"] {
+            assert!(!super::adult_name(n), "{n}");
+        }
+    }
+
     #[test]
     fn rejects_vacated_ped_slot_with_retained_id() {
         let mut entity = [0u32; 0xa0 / size_of::<u32>()];

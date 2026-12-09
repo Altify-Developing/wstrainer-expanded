@@ -51,7 +51,8 @@ const GROUND_LIFT: f32 = 0.02;
 /// `act clear_near`: peds within this many metres of you are deleted (capture spot cleanup).
 const CLEAR_RADIUS: f32 = 8.0;
 const FREEZE_ENTITY_POSITION: u64 = 0x294E_68AB_8261_0485;
-const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xAD73_8C3C_7C30_C61B;
+// as director.rs / combat.rs (handlers.tsv); was 0xAD73_8C3C_7C30_C61B, a hash no handler answers
+const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xF7D1_A791_23E6_3D77;
 const DELETE_PED: u64 = 0x066C_9A3A_33F1_0EBF;
 
 pub const fn joaat(s: &str) -> u32 {
@@ -83,6 +84,8 @@ enum Kind {
     Scene(usize),
     /// Cycles who plays scenes.
     SceneCast,
+    /// Teleports you to crate::scenespot::spots()[k] (scenes placed by the game only play there).
+    SpotGo(usize),
     /// A group activity of GROUPS: you and the nearest people, placed around you.
     Group(usize),
 }
@@ -247,6 +250,11 @@ const LIST: &[(&str, &str, usize, Kind)] = &[
     ("smoke_ufo", "Smoking (UFO event)", 8, Anim(joaat("scripted@interactive_events@ie_ufos@ig1_smoking"), 0x76B2_477F, LOOP)),
     // Scenes (anim scenes, see scene.rs): club dances in "Club & sexy dances", robots in "Others".
     ("scene_cast", "Scenes played by", 3, SceneCast),
+    ("spot_club_floor", "Go to scene spot", 3, SpotGo(0)),
+    ("spot_main_stage", "Go to scene spot", 3, SpotGo(1)),
+    ("spot_second_stage", "Go to scene spot", 3, SpotGo(2)),
+    ("spot_cage", "Go to scene spot", 3, SpotGo(3)),
+    ("spot_vip_booth", "Go to scene spot", 3, SpotGo(4)),
     ("scene_private", "Scene: private dance", 3, Scene(0)),
     ("scene_private2", "Scene: private dance (two customers)", 3, Scene(1)),
     ("scene_lapdance", "Scene: VIP lap dance", 3, Scene(2)),
@@ -454,6 +462,11 @@ mod tests {
             }
         }
         assert!(seen.iter().all(|&s| s), "a scene without a menu row");
+        let spots: Vec<_> = LIST.iter().filter_map(|e| if let SpotGo(k) = e.3 { Some((e.0, k)) } else { None }).collect();
+        assert_eq!(spots.len(), crate::scenespot::spots().len());
+        for (name, k) in spots {
+            assert_eq!(name, format!("spot_{}", crate::scenespot::spots()[k].name));
+        }
     }
 
     #[test]
@@ -471,6 +484,34 @@ mod tests {
             let free = hold_in(&mut h, Owner::Ped(p), &[100 + p as u32]);
             assert_eq!(free, if p == MAX_PED_HOLDS as u64 { vec![100] } else { vec![] });
         }
+    }
+
+    #[test]
+    fn unload_releases_each_held_dict_once() {
+        let mut h = vec![(5, Owner::Last), (2, Owner::Ped(1)), (5, Owner::Ped(2))];
+        assert_eq!(take_all(&mut h), vec![2, 5]);
+        assert!(h.is_empty());
+        assert!(take_all(&mut h).is_empty());
+    }
+
+    #[test]
+    fn director_actions_keep_the_stop_list() {
+        assert!(replaces_last(Owner::Last));
+        assert!(!replaces_last(Owner::Ped(7)));
+    }
+
+    #[test]
+    fn gone_director_peds_release_their_dicts() {
+        let mut h = Vec::new();
+        hold_in(&mut h, Owner::Last, &[1]);
+        hold_in(&mut h, Owner::Ped(7), &[1, 2]);
+        hold_in(&mut h, Owner::Ped(8), &[3]);
+        hold_in(&mut h, Owner::Ped(9), &[3]);
+        // 7 and 8 deleted: 2 is free, 1 is still Last's, 3 still ped 9's
+        assert_eq!(drop_gone(&mut h, |p| p == 9), vec![2]);
+        assert_eq!(h, vec![(1, Owner::Last), (3, Owner::Ped(9))]);
+        assert_eq!(drop_gone(&mut h, |_| false), vec![3]);
+        assert_eq!(h, vec![(1, Owner::Last)]);
     }
 
     #[test]
@@ -589,8 +630,40 @@ fn hold_in(held: &mut Vec<(u32, Owner)>, owner: Owner, dicts: &[u32]) -> Vec<u32
     old
 }
 
+/// Drops the holds of director peds that `alive` says are gone (deleted without `stop`) and
+/// returns the dicts nobody uses any more.
+fn drop_gone(held: &mut Vec<(u32, Owner)>, alive: impl Fn(u64) -> bool) -> Vec<u32> {
+    let mut old = Vec::new();
+    held.retain(|h| match h.1 {
+        Owner::Ped(p) if !alive(p) => {
+            old.push(h.0);
+            false
+        }
+        _ => true,
+    });
+    old.sort_unstable();
+    old.dedup();
+    old.retain(|d| !held.iter().any(|h| h.0 == *d));
+    old
+}
+
+fn replaces_last(owner: Owner) -> bool {
+    owner == Owner::Last
+}
+
+fn ped_alive(p: u64) -> bool {
+    p != 0 && crate::mem::ptr_ok(p) && crate::game::world_position(p).is_some()
+}
+
 fn hold(owner: Owner, dicts: &[u32]) {
-    let free = hold_in(&mut HELD.lock().unwrap(), owner, dicts);
+    let free = {
+        let mut held = HELD.lock().unwrap();
+        let mut free = drop_gone(&mut held, |p| Owner::Ped(p) == owner || ped_alive(p));
+        free.extend(hold_in(&mut held, owner, dicts));
+        free.sort_unstable();
+        free.dedup();
+        free
+    };
     if !free.is_empty() {
         st::call(move || {
             for d in free {
@@ -598,6 +671,31 @@ fn hold(owner: Owner, dicts: &[u32]) {
             }
         });
     }
+}
+
+/// Every dict still held, once each, and the list emptied (unload).
+fn take_all(held: &mut Vec<(u32, Owner)>) -> Vec<u32> {
+    let mut v: Vec<u32> = std::mem::take(held).into_iter().map(|h| h.0).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// Unload (script thread still open, lib.rs ws_stop): release every anim dict we still hold. The
+/// list lives in this DLL, so after a hot reload nobody would ever REMOVE_ANIM_DICT these (stress4).
+pub fn release_all() {
+    let free = take_all(&mut HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    if free.is_empty() {
+        return;
+    }
+    let n = free.len();
+    let ok = st::call(move || {
+        for d in free {
+            native(REMOVE_ANIM_DICT, &[u64::from(d)]);
+        }
+    })
+    .is_some();
+    crate::log::line(&format!("actions: unload: {n} anim dict(s) {}", if ok { "released" } else { "NOT released, script thread did not answer" }));
 }
 
 pub const fn count(cat: usize) -> usize {
@@ -630,10 +728,13 @@ pub fn label(id: usize) -> String {
     match id {
         STOP => tr("Stop actions").into(),
         TARGET => format!("{}: {}", tr("Play on"), if ALL.load(Ordering::Relaxed) { tr("all nearby people") } else { tr("you") }),
-        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SceneCast) => format!("{}: {}", tr("Scenes played by"), crate::scene::CAST.lock().unwrap().label()),
-        // Paired respawn scenes have translated labels (scene::tr_labels); tr leaves the rest as they are.
-        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Scene(_)) => crate::lang::tr(LIST[i - FIRST].1).into(),
-        i if (FIRST..END).contains(&i) => LIST[i - FIRST].1.into(),
+        i if (FIRST..END).contains(&i) => match LIST[i - FIRST].3 {
+            SceneCast => format!("{}: {}", tr("Scenes played by"), crate::scene::CAST.lock().unwrap().label()),
+            // Paired respawn scenes have translated labels (scene::tr_labels); tr leaves the rest as they are.
+            Scene(_) => crate::lang::tr(LIST[i - FIRST].1).into(),
+            SpotGo(k) => format!("{}: {}", tr("Go to scene spot"), tr(crate::scenespot::spots()[k].label)),
+            _ => LIST[i - FIRST].1.into(),
+        },
         _ => String::new(),
     }
 }
@@ -642,9 +743,13 @@ pub fn help(id: usize) -> &'static str {
     match id {
         STOP => tr("Ends the action on you and on the people you made act"),
         TARGET => tr("Enter / Left / Right: you, or up to 10 people within 15 m"),
-        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, SceneCast) => tr("Enter: you + nearest, nearest people, or the two nearest"),
-        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Scene(_)) => tr("Plays the game's own multi-person scene; Stop actions ends it"),
-        i if (FIRST..END).contains(&i) && matches!(LIST[i - FIRST].3, Group(_)) => tr("You and the 1 to 3 nearest people, placed around you, each playing a game animation; Stop actions ends it"),
+        i if (FIRST..END).contains(&i) => match LIST[i - FIRST].3 {
+            SceneCast => tr("Enter: you + nearest, nearest people, or the two nearest"),
+            Scene(k) => crate::scenespot::hint(crate::scene::LIST[k].name).unwrap_or_else(|| tr("Plays the game's own multi-person scene; Stop actions ends it")),
+            SpotGo(_) => tr("Teleports the player you control now to this spot (ground probe, else the script's z); the scenes listed for it only play there"),
+            Group(_) => tr("You and the 1 to 3 nearest people, placed around you, each playing a game animation; Stop actions ends it"),
+            _ => tr("Plays this game animation; loops or holds where it can"),
+        },
         _ => tr("Plays this game animation; loops or holds where it can"),
     }
 }
@@ -663,6 +768,7 @@ pub fn activate(g: &Game, id: usize) -> String {
                 format!("{}: {}", tr("Scenes played by"), c.label())
             }
             Scene(k) => crate::scene::play(g, k, *crate::scene::CAST.lock().unwrap()),
+            SpotGo(k) => crate::scenespot::go(g, crate::scenespot::spots()[k].name),
             Group(k) => play_group(g, k),
             _ => play(g, i - FIRST, ALL.load(Ordering::Relaxed)),
         },
@@ -681,6 +787,7 @@ pub fn run_by_name(g: &Game, name: &str, all: bool) -> String {
             Some(i) => match LIST[i].3 {
                 Scene(k) => crate::scene::play(g, k, *crate::scene::CAST.lock().unwrap()),
                 SceneCast => String::new(),
+                SpotGo(k) => crate::scenespot::go(g, crate::scenespot::spots()[k].name),
                 Group(k) => play_group(g, k),
                 _ => play(g, i, all),
             },
@@ -759,25 +866,36 @@ fn play(g: &Game, i: usize, all: bool) -> String {
 
 /// Devcmd names of the actions that play on one person (scenes excluded).
 pub fn names() -> Vec<&'static str> {
-    LIST.iter().filter(|e| !matches!(e.3, Scene(_) | SceneCast | Group(_))).map(|e| e.0).collect()
+    LIST.iter().filter(|e| !matches!(e.3, Scene(_) | SceneCast | SpotGo(_) | Group(_))).map(|e| e.0).collect()
 }
 
 /// Director: plays action `name` on one ped (entity address), not on you.
 pub fn run_on(g: &Game, name: &str, ped: u64) -> String {
     match LIST.iter().position(|e| e.0 == name) {
-        Some(i) if matches!(LIST[i].3, Scene(_) | SceneCast) => format!("{name} is a scene: use dir scene"),
+        Some(i) if matches!(LIST[i].3, Scene(_) | SceneCast | SpotGo(_)) => format!("{name} is a scene: use dir scene"),
         Some(i) if matches!(LIST[i].3, Group(_)) => format!("{name} is a group activity: play it with act {name}"),
         Some(i) => play_list(g, i, vec![ped], true, Owner::Ped(ped)),
         None => format!("no action {name} (act list)"),
     }
 }
 
-/// Director: clears the tasks of one ped.
-pub fn stop_on(g: &Game, ped: u64) -> String {
+/// Director: the ped is being deleted (or is gone): release the dicts only it used, no task call.
+pub fn forget_ped(ped: u64) {
+    hold(Owner::Ped(ped), &[]);
+}
+
+/// Director: clears the tasks of one ped; `unfreeze` also lets go of a ped a ground clip froze
+/// (false when the director froze it on purpose).
+pub fn stop_on(g: &Game, ped: u64, unfreeze: bool) -> String {
     let base = g.base;
     let r = st::call(move || {
         let p = st::handle_of(base, ped);
-        native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]).is_some()
+        let ok = native(CLEAR_PED_TASKS, &[p[0], p[1], 1, 0]).is_some();
+        // a ground clip (lie_up, lie_down, sit_ground_clip) froze the ped on the floor
+        if unfreeze {
+            native(FREEZE_ENTITY_POSITION, &[p[0], p[1], 0]);
+        }
+        ok
     });
     hold(Owner::Ped(ped), &[]);
     if r == Some(true) { "stopped".into() } else { tr("the script thread did not answer").into() }
@@ -865,7 +983,7 @@ fn play_kind(g: &Game, name: &str, kind: Kind, others: Vec<u64>, all: bool, owne
                 SkyDive => c(TASK_SKY_DIVE, &[1]),
                 Cower => c(TASK_COWER, &[0xffff_ffff, me[0], me[1], 0]),
                 HandsUp => c(TASK_HANDS_UP, &[0xffff_ffff, 0, 0, 0xffff_ffff, 0]),
-                Scene(_) | SceneCast | Group(_) => {}
+                Scene(_) | SceneCast | SpotGo(_) | Group(_) => {}
             }
             if p != me {
                 c(SET_PED_KEEP_TASK, &[1]);
@@ -877,7 +995,11 @@ fn play_kind(g: &Game, name: &str, kind: Kind, others: Vec<u64>, all: bool, owne
     match done {
         Some(peds) => {
             let n = peds.len();
-            *LAST.lock().unwrap() = peds;
+            // Only your own actions become what Stop actions undoes: a director action on one ped
+            // must not replace that list (its people would stay frozen / blocking events).
+            if replaces_last(owner) {
+                *LAST.lock().unwrap() = peds;
+            }
             if all { format!("{name}: {}", tr("{n} people").replacen("{n}", &n.to_string(), 1)) } else { name.to_string() }
         }
         None => tr("the script thread did not answer").into(),

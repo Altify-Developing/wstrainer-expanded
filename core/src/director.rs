@@ -82,13 +82,15 @@ pub const BRING: usize = BASE + 37;
 pub const TURN: usize = BASE + 38;
 pub const PRESET: usize = BASE + 39;
 pub const PRESET_SAVE: usize = BASE + 40;
-pub const END: usize = BASE + 41;
+/// director6: walk style for the selected person (or the marked people).
+pub const WALK: usize = BASE + 41;
+pub const END: usize = BASE + 42;
 /// Menu order: Undo after Step, Duplicate after Delete, the attach and group rows (then Arrange
 /// and Face) after that, the XML rows after Load; director5: Select by type after Select nearest,
 /// Mark by type after Mark selected.
-pub const ITEMS: [usize; 41] = [
+pub const ITEMS: [usize; 42] = [
     CAT_GROUP, CAT_PROP, PLACE_DIST, BRING, TURN, PRESET, PRESET_SAVE, SPAWN_PERSON, SPAWN_PROP, SPAWN_VEHICLE, CAPTURE, SELECT, NEAREST, SELECT_TYPE, MOVE, STEP, UNDO, GROUND, FREEZE, COLLISION, DELETE, DUPLICATE,
-    ATTACH, BONE, DETACH, MARK, MARK_TYPE, GROUP, UNMARK, ARRANGE, FACE, ACT, SCENE, POSE, STOP, CAMERA, SAVE, LOAD, EXPORT, IMPORT, CLEAR,
+    ATTACH, BONE, DETACH, MARK, MARK_TYPE, GROUP, UNMARK, ARRANGE, FACE, ACT, SCENE, POSE, WALK, STOP, CAMERA, SAVE, LOAD, EXPORT, IMPORT, CLEAR,
 ];
 /// What "Attach to" attaches the selected item to.
 const TARGETS: [&str; 3] = ["previous selection", "nearest placed", "you"];
@@ -137,6 +139,8 @@ struct Item {
     att: Option<Attach>,
     /// Marked for group move / rotate.
     marked: bool,
+    /// director6: walk style (walk.rs index, 0 = the game's own walk); people only.
+    walk: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -181,6 +185,8 @@ static PICK: Mutex<(usize, usize, usize, usize)> = Mutex::new((0, 0, 0, 0)); // 
 /// Picks of the Arrange (SHAPES) and Face (FACE_TARGETS) rows.
 static SHAPE_AT: AtomicUsize = AtomicUsize::new(0);
 static FACE_AT: AtomicUsize = AtomicUsize::new(0);
+/// director6: pick of the Walk style row (walk.rs index).
+static WALK_AT: AtomicUsize = AtomicUsize::new(1);
 /// director5: which kind the Select by type / Mark by type rows work on (index into KINDS).
 static KIND_AT: AtomicUsize = AtomicUsize::new(0);
 /// Undo steps of moves, turns, snaps, arranges and faces.
@@ -291,7 +297,7 @@ fn place_ped(g: &Game, key: u64, variant: usize, at: [f32; 3], yaw: f32, ground:
         }
     }
     let ent = ent.ok_or(tr("the person was made but not found in the pool"))?;
-    Ok(Item { kind: Kind::Ped, name: crate::people::name_of(g, key), hash: key, ent, variant, rot: [0.0, 0.0, yaw], frozen: false, collision: true, task: String::new(), att: None, marked: false })
+    Ok(Item { kind: Kind::Ped, name: crate::people::name_of(g, key), hash: key, ent, variant, rot: [0.0, 0.0, yaw], frozen: false, collision: true, task: String::new(), att: None, marked: false, walk: 0 })
 }
 
 fn place_model(g: &Game, kind: Kind, name: &str, hash: u64, at: [f32; 3], yaw: f32, ground: bool) -> Result<Item, String> {
@@ -312,7 +318,7 @@ fn place_model(g: &Game, kind: Kind, name: &str, hash: u64, at: [f32; 3], yaw: f
         crate::spawn::spawn_model(g, model, at, [-fwd[0], -fwd[1]])
     };
     let ent = ent.ok_or_else(|| tr("{name}: spawn failed (see log)").replacen("{name}", name, 1))?;
-    Ok(Item { kind, name: name.to_string(), hash, ent, variant: 0, rot: [0.0, 0.0, yaw_of(ent)], frozen: false, collision: true, task: String::new(), att: None, marked: false })
+    Ok(Item { kind, name: name.to_string(), hash, ent, variant: 0, rot: [0.0, 0.0, yaw_of(ent)], frozen: false, collision: true, task: String::new(), att: None, marked: false, walk: 0 })
 }
 
 /// Model hash and name of a prop / building (names.txt, names2.txt, props.txt) or vehicle (vehicles.txt).
@@ -635,11 +641,19 @@ fn set_collision(g: &Game, on: Option<bool>) -> String {
 
 /// Removes one item from the game, the way its kind was made.
 fn remove(g: &Game, it: &Item) {
+    if it.kind == Kind::Ped {
+        crate::walk::forget_directed(it.ent);
+        // its anim dicts, even when the ped is already gone (deleted without `stop`)
+        crate::actions::forget_ped(it.ent);
+    }
     if !ent_ok(it.ent) {
         return;
     }
     match it.kind {
         Kind::Ped => {
+            if crate::moves::pose_of(it.ent).is_some() {
+                crate::moves::pose_stop(g, it.ent);
+            }
             let h = st::call({
                 let (base, e) = (g.base, it.ent);
                 move || st::handle_of(base, e)
@@ -1200,7 +1214,8 @@ fn duplicate(g: &Game, count: usize, gap: Option<f32>) -> String {
             Rec { kind: it.kind, hash: it.hash, variant: it.variant, pos: [p[0] + o[0], p[1] + o[1], p[2] + o[2]], rot, frozen: it.frozen, collision: it.collision, task: task.clone(), name: it.name.clone() }
         })
         .collect();
-    let (ok, _, bad) = place_all(g, recs, Vec::new(), 0, "duplicate");
+    let walks: Vec<(usize, usize)> = if it.walk != 0 { (1..=count).map(|k| (k, it.walk)).collect() } else { Vec::new() };
+    let (ok, _, bad) = place_all(g, recs, Vec::new(), &walks, 0, "duplicate");
     format!("{}{}", tr("{n} copies of {name}").replacen("{n}", &ok.to_string(), 1).replacen("{name}", &it.name, 1), if bad > 0 { tr(", {n} failed (see log)").replacen("{n}", &bad.to_string(), 1) } else { String::new() })
 }
 
@@ -1212,9 +1227,17 @@ enum Shape {
     Circle,
     /// A ring, everyone facing out.
     Out,
+    /// director6: two rows face to face across the heading, partners opposite each other.
+    Pairs,
+    /// director6: a half ring (audience / photo crowd) facing a point ahead along the heading.
+    Arc,
 }
 
-const SHAPES: [Shape; 3] = [Shape::Line, Shape::Circle, Shape::Out];
+const SHAPES: [Shape; 5] = [Shape::Line, Shape::Circle, Shape::Out, Shape::Pairs, Shape::Arc];
+/// Distance between the two rows of Pairs, metres (default).
+const PAIR_GAP: f32 = 1.2;
+/// Half of the Arc's opening, degrees.
+const ARC_HALF: f32 = 60.0;
 /// Default gap between neighbours in a line / around a ring, metres.
 const LINE_GAP: f32 = 1.0;
 const RING_GAP: f32 = 1.2;
@@ -1224,6 +1247,8 @@ fn shape_label(s: Shape) -> &'static str {
         Shape::Line => tr("line"),
         Shape::Circle => tr("circle facing in"),
         Shape::Out => tr("circle facing out"),
+        Shape::Pairs => tr("pairs facing each other"),
+        Shape::Arc => tr("half circle facing ahead"),
     }
 }
 
@@ -1264,8 +1289,50 @@ fn layout(shape: Shape, pts: &[[f32; 3]], heading: f32, size: Option<f32>) -> Ve
                 out[i] = ([c[0] - sa * r, c[1] + ca * r, pts[i][2]], wrap_deg(yaw));
             }
         }
+        Shape::Pairs => {
+            // forward of the heading is (-s, k); across (left to right) is (k, s). Row A stands
+            // behind the centre facing forward, row B in front facing back; slot j of each row
+            // is at the same place across, so partners face each other. Odd one out: end of row A.
+            let row_gap = size.unwrap_or(PAIR_GAP);
+            let fwd = |p: &[f32; 3]| -(p[0] - c[0]) * s + (p[1] - c[1]) * k;
+            let along = |p: &[f32; 3]| (p[0] - c[0]) * k + (p[1] - c[1]) * s;
+            order.sort_by(|&a, &b| fwd(&pts[a]).total_cmp(&fwd(&pts[b])));
+            let na = n.div_ceil(2);
+            let (mut a, mut b): (Vec<usize>, Vec<usize>) = (order[..na].to_vec(), order[na..].to_vec());
+            a.sort_by(|&x, &y| along(&pts[x]).total_cmp(&along(&pts[y])));
+            b.sort_by(|&x, &y| along(&pts[x]).total_cmp(&along(&pts[y])));
+            for (row, sign, yaw) in [(&a, -1.0f32, heading), (&b, 1.0, heading + 180.0)] {
+                for (slot, &i) in row.iter().enumerate() {
+                    let t = (slot as f32 - (na - 1) as f32 / 2.0) * LINE_GAP;
+                    let f = sign * row_gap / 2.0;
+                    out[i] = ([c[0] + k * t - s * f, c[1] + s * t + k * f, pts[i][2]], wrap_deg(yaw));
+                }
+            }
+        }
+        Shape::Arc => {
+            // everyone on a half ring behind a focus point ahead of the centre, facing it
+            let r = size.unwrap_or_else(|| arc_radius(n));
+            let focus = [c[0] - s * r, c[1] + k * r];
+            let along = |p: &[f32; 3]| (p[0] - c[0]) * k + (p[1] - c[1]) * s;
+            order.sort_by(|&a, &b| along(&pts[a]).total_cmp(&along(&pts[b])));
+            for (slot, &i) in order.iter().enumerate() {
+                let t = if n == 1 { 0.0 } else { slot as f32 / (n - 1) as f32 * 2.0 - 1.0 };
+                // angle about the focus, measured from straight back (towards the centre);
+                // left to right as the slots go (the right is clockwise seen from above)
+                let a = heading + 180.0 + t * ARC_HALF;
+                let (sa, ca) = a.to_radians().sin_cos();
+                let at = [focus[0] - sa * r, focus[1] + ca * r, pts[i][2]];
+                out[i] = (at, yaw_to(at, [focus[0], focus[1], at[2]]).unwrap_or(heading));
+            }
+        }
     }
     out
+}
+
+/// Arc radius: neighbours RING_GAP apart along the arc, at least 2 m.
+fn arc_radius(n: usize) -> f32 {
+    let span = (2.0 * ARC_HALF).to_radians();
+    (n.saturating_sub(1) as f32 * RING_GAP / span).max(2.0)
 }
 
 /// Lays out the marked free items; `ground` puts each on the ground after.
@@ -1418,6 +1485,37 @@ fn pose(g: &Game, name: &str) -> String {
     }
 }
 
+/// director6: walk.rs tells the Director the style it gave a placed person (menu Walk style
+/// row of the selected person), so it is saved with the scene.
+pub fn note_walk(ent: u64, k: usize) {
+    update(ent, |i| {
+        if i.kind == Kind::Ped {
+            i.walk = k;
+        }
+    });
+}
+
+/// Gives walk style `k` to the selected person, or to every marked person when `grp`.
+fn walk(g: &Game, k: usize, grp: bool) -> String {
+    let k = k % crate::walk::COUNT;
+    let targets: Vec<Item> = if grp {
+        group().into_iter().filter(|i| i.kind == Kind::Ped && ent_ok(i.ent)).collect()
+    } else {
+        match ped_selected() {
+            Ok(i) => vec![i],
+            Err(e) => return e,
+        }
+    };
+    if targets.is_empty() {
+        return "no marked people".into();
+    }
+    for it in &targets {
+        crate::walk::set_directed(g.base, it.ent, k);
+        update(it.ent, |i| i.walk = k);
+    }
+    format!("{}: {} ({})", tr("Walk style"), crate::walk::label_of(k), targets.len())
+}
+
 fn pose_names() -> Vec<&'static str> {
     crate::moves::POSES.iter().map(|p| p.0).collect()
 }
@@ -1434,7 +1532,7 @@ fn stop(g: &Game) -> String {
         crate::moves::pose_stop(g, it.ent);
     }
     update(it.ent, |i| i.task.clear());
-    crate::actions::stop_on(g, it.ent)
+    crate::actions::stop_on(g, it.ent, !it.frozen)
 }
 
 fn run_task(g: &Game, task: &str) -> String {
@@ -1494,6 +1592,25 @@ struct AttRec {
 
 const HEADER: &str = "# worldsmith director scene: kind hash variant x y z pitch roll yaw frozen collision task name\n# attach <item#> <parent item#|me> <bone|-> ox oy oz pitch roll yaw  (item numbers count the item lines from 1)\n";
 
+/// director6: `walk <item#> <style word>` lines (walk.rs keys), after the attach lines.
+fn format_walks(walks: &[(usize, usize)]) -> String {
+    walks.iter().filter(|w| w.0 > 0 && w.1 != 0).map(|&(n, k)| format!("walk {n} {}
+", crate::walk::key(k))).collect()
+}
+
+/// (item#, style) of each good `walk` line; unknown styles and item 0 are dropped.
+fn parse_walks(text: &str) -> Vec<(usize, usize)> {
+    text.lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            match w.as_slice() {
+                ["walk", n, k] => Some((n.parse::<usize>().ok().filter(|&n| n > 0)?, crate::walk::parse_key(k).filter(|&k| k != 0)?)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 fn format_scene(recs: &[Rec], atts: &[AttRec]) -> String {
     let mut out = String::from(HEADER);
     for r in recs {
@@ -1515,6 +1632,10 @@ fn parse_scene(text: &str) -> (Vec<Rec>, Vec<AttRec>, usize) {
     for l in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
         let w: Vec<&str> = l.split_whitespace().collect();
         let num = |k: usize| w.get(k).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+        if w[0] == "walk" {
+            // director6 lines, read by parse_walks
+            continue;
+        }
         if w[0] == "attach" {
             let child = w.get(1).and_then(|s| s.parse::<usize>().ok()).filter(|&c| c > 0);
             let parent = match w.get(2) {
@@ -1570,9 +1691,10 @@ fn save(name: &str) -> String {
             Some(AttRec { child: k + 1, parent, bone: a.bone.clone(), off: a.off, rot: a.rot })
         })
         .collect();
+    let walks: Vec<(usize, usize)> = kept.iter().enumerate().filter(|(_, (it, _))| it.kind == Kind::Ped && it.walk != 0).map(|(k, (it, _))| (k + 1, it.walk)).collect();
     drop(s);
-    match std::fs::write(&path, format_scene(&recs, &atts)) {
-        Ok(()) => tr("saved {n} items, {a} attachments to {path}").replacen("{n}", &recs.len().to_string(), 1).replacen("{a}", &atts.len().to_string(), 1).replacen("{path}", &path.display().to_string(), 1),
+    match std::fs::write(&path, format_scene(&recs, &atts) + &format_walks(&walks)) {
+        Ok(()) => tr("saved {n} items, {a} attachments, {w} walk styles to {path}").replacen("{n}", &recs.len().to_string(), 1).replacen("{a}", &atts.len().to_string(), 1).replacen("{w}", &walks.len().to_string(), 1).replacen("{path}", &path.display().to_string(), 1),
         Err(e) => tr("could not save: {e}").replacen("{e}", &e.to_string(), 1),
     }
 }
@@ -1582,13 +1704,14 @@ fn load(g: &Game, name: &str) -> String {
     let Ok(text) = std::fs::read_to_string(&path) else { return tr("no {name}").replacen("{name}", &path.display().to_string(), 1) };
     clear(g);
     let (recs, atts, bad) = parse_scene(&text);
-    let (ok, hung, bad) = place_all(g, recs, atts, bad, "load");
+    let walks = parse_walks(&text);
+    let (ok, hung, bad) = place_all(g, recs, atts, &walks, bad, "load");
     format!("{}{}{}", tr("loaded {n} items").replacen("{n}", &ok.to_string(), 1), if hung > 0 { tr(", {n} attachments").replacen("{n}", &hung.to_string(), 1) } else { String::new() }, if bad > 0 { tr(", {n} failed (see log)").replacen("{n}", &bad.to_string(), 1) } else { String::new() })
 }
 
 /// Places item records and then their attachments (load and Menyoo import): (placed, attached,
 /// failed incl. `bad` from before). Stops placing when the scene is full; what is left counts as failed.
-fn place_all(g: &Game, recs: Vec<Rec>, atts: Vec<AttRec>, mut bad: usize, what: &str) -> (usize, usize, usize) {
+fn place_all(g: &Game, recs: Vec<Rec>, atts: Vec<AttRec>, walks: &[(usize, usize)], mut bad: usize, what: &str) -> (usize, usize, usize) {
     let mut ok = 0;
     // entity of each item line, in order (None: not placed)
     let mut ents: Vec<Option<u64>> = Vec::new();
@@ -1623,6 +1746,16 @@ fn place_all(g: &Game, recs: Vec<Rec>, atts: Vec<AttRec>, mut bad: usize, what: 
                 ents.push(None);
                 log!("director: {what} {}: {e}", r.name);
                 bad += 1;
+            }
+        }
+    }
+    // director6: walk styles of the placed people (bad item numbers are skipped quietly)
+    for &(n, k) in walks {
+        if let Some(e) = n.checked_sub(1).and_then(|i| ents.get(i)).copied().flatten() {
+            let is_ped = STATE.lock().unwrap().items.iter().any(|i| i.ent == e && i.kind == Kind::Ped);
+            if is_ped && k != 0 {
+                crate::walk::set_directed(g.base, e, k);
+                update(e, |i| i.walk = k);
             }
         }
     }
@@ -1706,7 +1839,7 @@ fn placements(g: &Game) -> Vec<director_xml::Placement> {
             let bone = if matches!(parse_bone(&a.bone), Some(BoneRef::Root) | None) { String::new() } else { a.bone.clone() };
             Some(director_xml::PAttach { to, bone_index: bone_index(g, a.parent, &a.bone), bone, off: a.off, rot: a.rot })
         });
-        ps.push(director_xml::Placement { kind: it.kind, model: Some(it.hash), hash_name: it.name.clone(), handle: (k + 1).to_string(), pos: *p, rot: it.rot, frozen: it.frozen, attach, variant: it.variant, task: it.task.clone(), ground: false });
+        ps.push(director_xml::Placement { kind: it.kind, model: Some(it.hash), hash_name: it.name.clone(), handle: (k + 1).to_string(), pos: *p, rot: it.rot, frozen: it.frozen, attach, variant: it.variant, task: it.task.clone(), ground: false, walk: if it.kind == Kind::Ped && it.walk != 0 { crate::walk::key(it.walk).to_string() } else { String::new() } });
     }
     ps
 }
@@ -1740,9 +1873,10 @@ fn catalog(kind: Kind) -> director_xml::Catalog {
 type Resolver<'a> = dyn FnMut(Kind, &str, Option<u64>) -> Option<(String, u64)> + 'a;
 
 /// Placements as scene records: models resolved through the catalogs (unknown ones skipped and
-/// logged), attachments by InitialHandle ("PLAYER" = you). Returns (records, attachments, skipped).
-fn import_recs(im: &director_xml::Import, resolve: &mut Resolver) -> (Vec<Rec>, Vec<AttRec>, usize) {
-    let (mut recs, mut atts, mut skipped) = (Vec::new(), Vec::new(), 0);
+/// logged), attachments by InitialHandle ("PLAYER" = you). Returns (records, attachments, skipped,
+/// walk styles as (record#, walk.rs index); director7: unknown style words are ignored).
+fn import_recs(im: &director_xml::Import, resolve: &mut Resolver) -> (Vec<Rec>, Vec<AttRec>, usize, Vec<(usize, usize)>) {
+    let (mut recs, mut atts, mut skipped, mut walks) = (Vec::new(), Vec::new(), 0, Vec::new());
     // placement index -> 1-based record number
     let mut num: Vec<Option<usize>> = Vec::new();
     for (k, p) in im.placements.iter().enumerate() {
@@ -1750,6 +1884,11 @@ fn import_recs(im: &director_xml::Import, resolve: &mut Resolver) -> (Vec<Rec>, 
             Some((name, hash)) => {
                 recs.push(Rec { kind: p.kind, hash, variant: p.variant, pos: p.pos, rot: p.rot, frozen: p.frozen, collision: true, task: p.task.clone(), name });
                 num.push(Some(recs.len()));
+                if p.kind == Kind::Ped {
+                    if let Some(w) = crate::walk::parse_key(&p.walk).filter(|&w| w != 0) {
+                        walks.push((recs.len(), w));
+                    }
+                }
             }
             None => {
                 log!("director: import #{} {} {} '{}': unknown model, skipped", k + 1, p.kind.word(), p.model.map_or("-".into(), |h| format!("{h:#x}")), p.hash_name);
@@ -1786,7 +1925,7 @@ fn import_recs(im: &director_xml::Import, resolve: &mut Resolver) -> (Vec<Rec>, 
             }
         }
     }
-    (recs, atts, skipped)
+    (recs, atts, skipped, walks)
 }
 
 /// devcmd `dir import <name>`: places director-<name>.xml (or <name>.xml) beside the log.
@@ -1829,8 +1968,8 @@ fn import_text(g: &Game, xml: &str, what: &str, verb: &str) -> String {
         }
         cats.iter().find(|c| c.0 == kind).and_then(|c| c.1.resolve(n, h))
     };
-    let (recs, atts, skipped) = import_recs(&im, &mut resolve);
-    let (ok, hung, bad) = place_all(g, recs, atts, im.bad, "import");
+    let (recs, atts, skipped, walks) = import_recs(&im, &mut resolve);
+    let (ok, hung, bad) = place_all(g, recs, atts, &walks, im.bad, "import");
     log!("director: import {what}: {ok} placed, {hung} attached, {skipped} skipped, {bad} failed, {} over the limit", im.over);
     format!(
         "{}{}{}{}",
@@ -2216,6 +2355,11 @@ pub fn label(i: usize) -> String {
         DUPLICATE => tr("Duplicate selected").into(),
         ARRANGE => format!("{}: {}", tr("Arrange the marked group"), shape_label(SHAPES[SHAPE_AT.load(Ordering::Relaxed) % SHAPES.len()])),
         FACE => format!("{}: {}", tr("Turn to face"), face_label(FACE_AT.load(Ordering::Relaxed))),
+        WALK => {
+            let cur = selected().ok().filter(|i| i.kind == Kind::Ped).map(|i| i.walk);
+            let now = cur.map_or(String::new(), |k| format!(" ({}: {})", tr("now"), crate::walk::label_of(k)));
+            format!("{}: {}{now}", tr("Walk style"), crate::walk::label_of(WALK_AT.load(Ordering::Relaxed) % crate::walk::COUNT))
+        }
         UNDO => format!("{} ({})", tr("Undo the last move"), undo_count()),
         SELECT_TYPE => format!("{}: {}", tr("Select next of type"), kind_label(kind_pick())),
         MARK_TYPE => {
@@ -2291,8 +2435,9 @@ pub fn help(i: usize) -> &'static str {
         EXPORT => tr("Writes props, people, vehicles, positions, rotations, frozen and attachments as Menyoo SpoonerPlacements; devcmd dir export <name> for other names"),
         IMPORT => tr("Places a Menyoo SpoonerPlacements file (up to 500 placements, as many as the scene holds); unknown models are skipped and logged"),
         DUPLICATE => tr("Places a copy to its right: same model, outfit, rotation, frozen, collision, action or pose"),
-        ARRANGE => tr("Left / Right: line, circle facing in or circle facing out; Enter lays out the marked free items about their centre"),
+        ARRANGE => tr("Left / Right: line, circle facing in, circle facing out, pairs facing each other or half circle facing ahead; Enter lays out the marked free items about their centre"),
         FACE => tr("Left / Right: the camera, you or the item selected before; Enter turns the selected item (the marked group when move mode moves the group)"),
+        WALK => tr("Left / Right: walk style; Enter gives it to the selected person (the marked people when move mode moves the group). Saved with the scene"),
         SELECT_TYPE => tr("Left / Right: people, props or vehicles; Enter selects the next placed item of that type"),
         MARK_TYPE => tr("Left / Right: people, props or vehicles; Enter marks every placed item of that type, or unmarks them when all are marked"),
         UNDO => tr("Puts back the items of the last move, turn, snap to ground, arrange or face (32 steps; one held move mode key is one step)"),
@@ -2324,6 +2469,7 @@ pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         BONE => Some((Some(ATT_PICK.lock().unwrap().1 % BONES.len()), BONES.len())),
         ARRANGE => Some((Some(SHAPE_AT.load(Ordering::Relaxed) % SHAPES.len()), SHAPES.len())),
         FACE => Some((Some(FACE_AT.load(Ordering::Relaxed) % FACE_TARGETS.len()), FACE_TARGETS.len())),
+        WALK => Some((Some(WALK_AT.load(Ordering::Relaxed) % crate::walk::COUNT), crate::walk::COUNT)),
         SELECT_TYPE | MARK_TYPE => Some((Some(KIND_AT.load(Ordering::Relaxed) % KINDS.len()), KINDS.len())),
         CAT_GROUP => {
             let n = categories(&cat_list()).len().max(1);
@@ -2358,6 +2504,7 @@ pub fn slide(i: usize, fwd: bool) -> Option<String> {
         }
         ARRANGE => SHAPE_AT.store(bump(SHAPE_AT.load(Ordering::Relaxed), SHAPES.len()), Ordering::Relaxed),
         FACE => FACE_AT.store(bump(FACE_AT.load(Ordering::Relaxed), FACE_TARGETS.len()), Ordering::Relaxed),
+        WALK => WALK_AT.store(bump(WALK_AT.load(Ordering::Relaxed), crate::walk::COUNT), Ordering::Relaxed),
         SELECT_TYPE | MARK_TYPE => KIND_AT.store(bump(KIND_AT.load(Ordering::Relaxed), KINDS.len()), Ordering::Relaxed),
         CAT_GROUP => {
             let n = categories(&cat_list()).len();
@@ -2438,6 +2585,7 @@ pub fn activate(g: &Game, i: usize) -> String {
         DUPLICATE => duplicate(g, 1, None),
         ARRANGE => arrange(g, SHAPES[SHAPE_AT.load(Ordering::Relaxed) % SHAPES.len()], None, false),
         FACE => face(g, FACE_TARGETS[FACE_AT.load(Ordering::Relaxed) % FACE_TARGETS.len()], group_active()),
+        WALK => walk(g, WALK_AT.load(Ordering::Relaxed), group_active()),
         UNDO => undo(g),
         SELECT_TYPE => select_kind(kind_pick(), 1),
         MARK_TYPE => mark_kind(kind_pick(), None),
@@ -2583,7 +2731,9 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
                 "line" => Shape::Line,
                 "circle" | "ring" | "in" => Shape::Circle,
                 "out" => Shape::Out,
-                _ => return "dir arrange line|circle|out [size] [ground]".into(),
+                "pairs" | "pair" => Shape::Pairs,
+                "arc" | "half" => Shape::Arc,
+                _ => return "dir arrange line|circle|out|pairs|arc [size] [ground]".into(),
             };
             let ground = rest.contains(&"ground");
             let size = rest.iter().find_map(|s| num(s));
@@ -2622,6 +2772,11 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
         ["preset", "save", n] => save_preset(g, n),
         ["preset", "load", n] | ["preset", n] => load_preset(g, n),
         ["face", t] => face(g, t, false),
+        ["walk"] => format!("dir walk <style> | dir group walk <style>; styles: {}", (0..crate::walk::COUNT).map(crate::walk::key).collect::<Vec<_>>().join(" ")),
+        ["walk", st] | ["group", "walk", st] => match crate::walk::parse_key(st) {
+            Some(k) => walk(g, k, w[0] == "group"),
+            None => format!("no walk style {st} (dir walk lists them)"),
+        },
         ["group", "face", t] => face(g, t, true),
         ["group", o @ ("on" | "off")] => {
             GROUP_MOVE.store(*o == "on", Ordering::Relaxed);
@@ -2721,13 +2876,14 @@ Beach	00000000000000cc	p_cool	cooler
             variant: 2,
             task: "act:dance".into(),
             ground: true,
+            walk: String::new(),
         }];
         let im = director_xml::read_placements(&director_xml::write_doc(&ps, true)).unwrap();
         assert!(im.preset);
         assert_eq!(im.placements, ps);
         assert!(!director_xml::read_placements(&director_xml::write_placements(&ps)).unwrap().preset);
         let mut resolve = |_: Kind, n: &str, h: Option<u64>| Some((n.to_string(), h.unwrap_or(0)));
-        let (recs, _, skipped) = import_recs(&im, &mut resolve);
+        let (recs, _, skipped, _) = import_recs(&im, &mut resolve);
         assert_eq!((recs[0].variant, recs[0].task.as_str(), skipped), (2, "act:dance", 0));
     }
 
@@ -2826,6 +2982,46 @@ Beach	00000000000000cc	p_cool	cooler
     }
 
     #[test]
+    fn director7_walk_styles_round_trip_in_xml_and_presets() {
+        let ped = |h: &str, walk: &str| director_xml::Placement {
+            kind: Kind::Ped,
+            model: Some(0x1234),
+            hash_name: "someone".into(),
+            handle: h.into(),
+            pos: [1.0, 2.0, 1.0],
+            rot: [0.0; 3],
+            frozen: false,
+            attach: None,
+            variant: 0,
+            task: String::new(),
+            ground: false,
+            walk: walk.into(),
+        };
+        let injured = crate::walk::parse_key("injured").unwrap();
+        let drunk = crate::walk::parse_key("drunk").unwrap();
+        let mut prop = ped("3", "drunk");
+        prop.kind = Kind::Prop;
+        let ps = vec![ped("1", crate::walk::key(injured)), ped("2", ""), prop, ped("4", "drunk"), ped("5", "no_such_style")];
+        for preset in [false, true] {
+            let xml = director_xml::write_doc(&ps, preset);
+            assert_eq!(xml.matches("<WorldsmithWalk>").count(), 4, "{xml}");
+            let im = director_xml::read_placements(&xml).unwrap();
+            assert_eq!((im.preset, &im.placements), (preset, &ps));
+            let mut resolve = |_: Kind, n: &str, h: Option<u64>| Some((n.to_string(), h.unwrap_or(0)));
+            let (recs, _, skipped, walks) = import_recs(&im, &mut resolve);
+            // props and unknown words carry nothing; record numbers count every placed item
+            assert_eq!((recs.len(), skipped), (5, 0));
+            assert_eq!(walks, [(1, injured), (4, drunk)]);
+        }
+        // older files (no <WorldsmithWalk>) still read, with no walk styles
+        let old = director_xml::write_doc(&[ped("1", "")], true);
+        assert!(!old.contains("WorldsmithWalk"));
+        let im = director_xml::read_placements(&old).unwrap();
+        let mut resolve = |_: Kind, n: &str, h: Option<u64>| Some((n.to_string(), h.unwrap_or(0)));
+        assert!(import_recs(&im, &mut resolve).3.is_empty());
+    }
+
+    #[test]
     fn menyoo_import_maps_models_and_attachments() {
         let xml = "<SpoonerPlacements>            <Placement><ModelHash>0x10</ModelHash><Type>3</Type><HashName>table</HashName><InitialHandle>7</InitialHandle><FrozenPos>true</FrozenPos>              <PositionRotation><X>1</X><Y>2</Y><Z>3</Z><Yaw>90</Yaw></PositionRotation></Placement>            <Placement><ModelHash>0x99</ModelHash><Type>3</Type><HashName>unknown</HashName><InitialHandle>8</InitialHandle>              <PositionRotation><X>0</X></PositionRotation></Placement>            <Placement><Type>3</Type><HashName>cup</HashName><InitialHandle>9</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>7</AttachedTo><BoneIndex>0</BoneIndex><Z>0.8</Z></Attachment></Placement>            <Placement><Type>3</Type><HashName>cup</HashName><InitialHandle>10</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>8</AttachedTo><BoneIndex>3</BoneIndex></Attachment></Placement>            <Placement><Type>1</Type><HashName>guy</HashName><InitialHandle>11</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>PLAYER</AttachedTo><BoneIndex>5</BoneIndex><BoneName>SKEL_Head</BoneName></Attachment></Placement>            <Placement><Type>2</Type><HashName>cup</HashName><InitialHandle>12</InitialHandle><PositionRotation><X>1</X></PositionRotation>              <Attachment isAttached=\"true\"><AttachedTo>9</AttachedTo><BoneIndex>2</BoneIndex></Attachment></Placement>            </SpoonerPlacements>";
         let im = director_xml::read_placements(xml).unwrap();
@@ -2838,7 +3034,8 @@ Beach	00000000000000cc	p_cool	cooler
             Kind::Prop => props.resolve(n, h),
             Kind::Vehicle => vehs.resolve(n, h),
         };
-        let (recs, atts, skipped) = import_recs(&im, &mut resolve);
+        let (recs, atts, skipped, walks) = import_recs(&im, &mut resolve);
+        assert!(walks.is_empty(), "Menyoo files carry no walk styles");
         // the unknown prop is skipped, and so is the attachment to it (the cup stays, free)
         assert_eq!(skipped, 2);
         assert_eq!(recs.iter().map(|r| (r.kind, r.hash, r.name.as_str())).collect::<Vec<_>>(), [(Kind::Prop, 0x1000, "table"), (Kind::Prop, 0x2000, "cup"), (Kind::Prop, 0x2000, "cup"), (Kind::Ped, 0x3000, "guy"), (Kind::Vehicle, 0x4000, "cup")]);
@@ -2869,6 +3066,7 @@ Beach	00000000000000cc	p_cool	cooler
             task: String::new(),
             att: parent.map(|parent| Attach { parent, bone: String::new(), off: [0.0; 3], rot: [0.0; 3] }),
             marked: false,
+            walk: 0,
         };
         let items = [item(1, true, None), item(2, false, Some(Parent::Me)), item(3, true, Some(Parent::Ent(1))), item(4, true, Some(Parent::Me))];
         assert_eq!(on_player(&items), [(2, false), (4, true)]);
@@ -3050,5 +3248,93 @@ Beach	00000000000000cc	p_cool	cooler
             assert!((BASE..END).contains(a) && !ITEMS[..i].contains(a), "{a}");
         }
         assert_eq!(ITEMS.len(), END - BASE);
+    }
+
+    #[test]
+    fn director6_pairs_face_each_other() {
+        let d = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        for heading in [0.0f32, 90.0, -37.0] {
+            // 4 people scattered: 2 rows of 2, partners 1.2 m apart and facing each other
+            let pts = [[0.3, -1.0, 5.0], [-0.4, -0.9, 5.0], [0.2, 1.1, 6.0], [-0.6, 0.8, 6.0]];
+            let out = layout(Shape::Pairs, &pts, heading, None);
+            assert_eq!(out.len(), 4);
+            for (i, (p, _)) in out.iter().enumerate() {
+                assert_eq!(p[2], pts[i][2], "height kept");
+            }
+            for (i, (p, y)) in out.iter().enumerate() {
+                // exactly one partner PAIR_GAP away, and both look at each other
+                let partner: Vec<usize> = (0..4).filter(|&j| j != i && (d(*p, out[j].0) - PAIR_GAP).abs() < 1e-3).collect();
+                assert_eq!(partner.len(), 1, "heading {heading}: {out:?}");
+                let q = out[partner[0]].0;
+                let to = yaw_to(*p, q).unwrap();
+                assert!(wrap_deg(to - y).abs() < 1e-2, "heading {heading}: {i} faces {y}, partner at {to}");
+            }
+            // no two people on the same spot
+            for i in 0..4 {
+                for j in 0..i {
+                    assert!(d(out[i].0, out[j].0) > 0.9);
+                }
+            }
+        }
+        // two people: face to face about their centre
+        let out = layout(Shape::Pairs, &[[0.0, 0.0, 0.0], [0.0, 3.0, 0.0]], 0.0, Some(2.0));
+        assert!(close(out[0].0, [0.0, 0.5, 0.0]) && close(out[1].0, [0.0, 2.5, 0.0]), "{out:?}");
+        assert!(wrap_deg(out[0].1).abs() < 1e-3 && (wrap_deg(out[1].1).abs() - 180.0).abs() < 1e-3);
+        // odd count: everyone placed, finite
+        let out = layout(Shape::Pairs, &[[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]], 0.0, None);
+        assert!(out.iter().all(|(p, y)| p.iter().all(|x| x.is_finite()) && y.is_finite()));
+    }
+
+    #[test]
+    fn director6_arc_faces_the_focus() {
+        for (n, heading) in [(2usize, 0.0f32), (5, 90.0), (8, -120.0)] {
+            let pts: Vec<[f32; 3]> = (0..n).map(|i| [i as f32 * 0.7, (i % 3) as f32, 1.0]).collect();
+            let c = centre(&pts).unwrap();
+            let r = arc_radius(n);
+            let (s, k) = heading.to_radians().sin_cos();
+            let focus = [c[0] - s * r, c[1] + k * r, 1.0];
+            let out = layout(Shape::Arc, &pts, heading, None);
+            for (p, y) in &out {
+                assert!(((p[0] - focus[0]).hypot(p[1] - focus[1]) - r).abs() < 1e-3, "on the ring");
+                assert!(wrap_deg(yaw_to(*p, focus).unwrap() - y).abs() < 1e-2, "faces the focus");
+                // everyone stands behind the focus (no one past it)
+                let ahead = -(p[0] - focus[0]) * s + (p[1] - focus[1]) * k;
+                assert!(ahead <= 1e-3, "{n} {heading}: {ahead}");
+            }
+            for i in 0..n {
+                for j in 0..i {
+                    assert!((out[i].0[0] - out[j].0[0]).hypot(out[i].0[1] - out[j].0[1]) > 1.0, "neighbours apart");
+                }
+            }
+        }
+        assert_eq!(arc_radius(1), 2.0);
+        assert!(layout(Shape::Arc, &[[0.0; 3]], 0.0, None)[0].1.is_finite());
+    }
+
+    #[test]
+    fn director6_walk_lines_round_trip() {
+        let walks = [(1usize, 6usize), (3, 15), (2, 0), (0, 5)];
+        let text = format_walks(&walks);
+        assert_eq!(text, "walk 1 injured
+walk 3 tired
+");
+        assert_eq!(parse_walks(&text), [(1, 6), (3, 15)]);
+        // walk lines do not disturb the item / attach reader, and old files have none
+        let old = "ped 0000000000000001 0 1 2 3 0 0 0 0 1 - A
+prop 0000000000000002 0 1 2 3 0 0 0 0 1 - B
+";
+        let (recs, atts, bad) = parse_scene(&format!("{old}walk 1 drunk
+walk 9 moonwalk
+walk x tired
+"));
+        assert_eq!((recs.len(), atts.len(), bad), (2, 0, 0));
+        assert_eq!(parse_walks(&format!("{old}walk 1 drunk
+walk 9 moonwalk
+walk 0 tired
+walk 2
+")), [(1, 5)]);
+        assert!(parse_walks(old).is_empty());
+        assert!(SHAPES.contains(&Shape::Pairs) && SHAPES.contains(&Shape::Arc));
+        assert!(ITEMS.contains(&WALK));
     }
 }

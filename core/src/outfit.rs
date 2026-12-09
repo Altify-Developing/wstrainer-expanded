@@ -146,7 +146,7 @@ pub fn next_outfit(g: &Game) -> String {
     let o = u64::from(list[i]);
     OFF.lock().unwrap().retain(|x| x.0 != ped);
     let ok = put_on(g, ped, REQUEST_OUTFIT_FROM_PED, 0, move |t| vec![ped[0], ped[1], o, 0, u64::from(t)]);
-    crate::bodyscale::outfit_changed();
+    crate::bodyscale::outfit_changed(e);
     format!("{}: outfit {}/{}{}", label(g, e, false), i + 1, list.len(), if ok { "" } else { " (not applied)" })
 }
 
@@ -199,7 +199,7 @@ pub fn put_back(g: &Game) -> String {
         mine.into_iter().map(|x| (x.1, x.2)).collect()
     };
     let n = dress(g, ped, &mine);
-    crate::bodyscale::outfit_changed();
+    crate::bodyscale::outfit_changed(e);
     format!("{}: {n}/{} pieces back on", label(g, e, false), mine.len())
 }
 
@@ -251,7 +251,7 @@ pub fn undress(g: &Game, e: u64, ped: [u64; 2]) -> usize {
     let mut extra = body_clothing(g, e, ped);
     extra.extend(accessories(g, e, ped).into_iter().filter(|w| !extra.contains(w)).collect::<Vec<_>>());
     OFF.lock().unwrap().extend(extra.iter().map(|&(kit, var)| (ped, kit, var)));
-    crate::bodyscale::outfit_changed();
+    crate::bodyscale::outfit_changed(e);
     add_detail(g, e, ped);
     worn.len() + extra.len()
 }
@@ -264,10 +264,25 @@ pub fn dress_back(g: &Game, ped: [u64; 2]) -> usize {
         mine.into_iter().map(|x| (x.1, x.2)).collect()
     };
     JOBS.lock().unwrap().retain(|j| j.0 != ped);
+    // A lower-detail donor run still in progress ends with restore(), which takes off every kit
+    // not in its "before" list: the pieces put back here. Let it finish first (pedtest dressed
+    // back ~1.5 s after undress while the donor run was still restoring: "0 of 3 pieces back").
+    wait_lower_worker();
     remove_detail(ped);
     let n = dress(g, ped, &mine);
-    crate::bodyscale::outfit_changed();
+    crate::bodyscale::outfit_changed(entity_of(g, ped).unwrap_or(0));
     n
+}
+
+/// The person is gone (deleted or despawned): drop everything tracked for it without calling
+/// a native on its handle (dress_back would put clothes on a dead handle).
+pub fn forget(ped: [u64; 2]) {
+    OFF.lock().unwrap().retain(|x| x.0 != ped);
+    JOBS.lock().unwrap().retain(|j| j.0 != ped);
+    ADDED.lock().unwrap().retain(|x| x.0 != ped);
+    if ADDED.lock().unwrap().is_empty() {
+        release_kits();
+    }
 }
 
 pub fn dress_default(g: &Game, ped: [u64; 2], model: u64) {
@@ -310,7 +325,7 @@ pub fn toggle(g: &Game) -> String {
         JOBS.lock().unwrap().retain(|j| j.0 != ped);
         remove_detail(ped);
         let n = dress(g, ped, &off);
-        crate::bodyscale::outfit_changed();
+        crate::bodyscale::outfit_changed(e);
         if let Some(p) = my_file() {
             let _ = std::fs::remove_file(p);
         }
@@ -352,7 +367,7 @@ fn strip_me(g: &Game, e: u64, ped: [u64; 2]) -> Vec<(u32, u32)> {
     off.extend(extra.into_iter().filter(|w| !off.contains(w)).collect::<Vec<_>>());
     let acc = accessories(g, e, ped);
     off.extend(acc.into_iter().filter(|w| !off.contains(w)).collect::<Vec<_>>());
-    crate::bodyscale::outfit_changed();
+    crate::bodyscale::outfit_changed(e);
     // Same finish as undress() on NPCs: an NPC body (played via swap) needs the chest detail / lower layers added.
     add_detail(g, e, ped);
     off
@@ -752,6 +767,10 @@ fn add_detail(g: &Game, e: u64, ped: [u64; 2]) {
     }
     let (mesh, worn) = parts(g, e);
     crate::log!("outfit: detail for {:016x}: upper mesh {mesh:016x}, (kit/var/slot/tone) {:08x?}", model_of(e), worn);
+    if let Some(why) = unknown_upper(mesh) {
+        crate::log!("outfit: detail skipped for {:016x}: upper mesh {mesh:016x} {why}, no detail and no lower piece", model_of(e));
+        return;
+    }
     let has = |s: u32| worn.iter().any(|x| x.2 == s);
     if mesh == FEMALE_UPPER && hold_kits(g, DETAIL_MODEL) {
         for (kit, slot) in DETAIL {
@@ -769,14 +788,39 @@ fn add_detail(g: &Game, e: u64, ped: [u64; 2]) {
     if lucia && !has(LUCIA_LOWER.1) {
         add_lower(g, ped);
     }
-    if !lucia
-        && (LOWER_ON.load(std::sync::atomic::Ordering::Relaxed) || lower_add())
+    if donor_lower(lucia, mesh, LOWER_ON.load(std::sync::atomic::Ordering::Relaxed), lower_add())
         && let Some(&(_, slot, donors)) = LOWER.iter().find(|x| x.0 == mesh)
         && !has(slot)
     {
-        crate::log!("outfit: ped tone {skin:08x} is not Lucia's {LUCIA_TONE:08x}: lower detail from a tone-matched donor");
-        queue_lower(g, ped, slot, donors);
+        if has_donor(donors, skin) {
+            crate::log!("outfit: ped tone {skin:08x} is not Lucia's {LUCIA_TONE:08x}: lower detail from a tone-matched donor");
+            queue_lower(g, ped, slot, donors);
+        } else {
+            crate::log!("outfit: no lower piece of tone {skin:08x} known for a {} body: lower detail skipped", if mesh == MALE_UPPER { "male" } else { "female" });
+        }
     }
+}
+
+/// Why an upper body mesh gets no detail: None for the two known meshes (female, male).
+fn unknown_upper(mesh: u64) -> Option<&'static str> {
+    match mesh {
+        FEMALE_UPPER | MALE_UPPER => None,
+        0 => Some("not found (no body upper kit worn)"),
+        _ => Some("is neither the female nor the male body"),
+    }
+}
+
+/// The donor table has models for this tone. Male bodies have none for c68aaaa9 (no male model of
+/// that tone is in the repo's data), so those are skipped with a log line instead of a worker run.
+fn has_donor(donors: Donors, tone: u32) -> bool {
+    donors.iter().any(|d| d.0 == tone)
+}
+
+/// The tone-matched donor search runs when the experimental LOWER_ON is set, or as the stand-in for
+/// Lucia's kit on a female upper body whose tone is not hers. "Add lower detail" alone must not start
+/// the donor worker for male bodies (it never added anything to them before).
+fn donor_lower(lucia: bool, mesh: u64, lower_on: bool, add: bool) -> bool {
+    !lucia && (lower_on || add && mesh == FEMALE_UPPER)
 }
 
 /// Lucia's lower kit may go on a ped whose skin tone is hers, or unknown (0).
@@ -832,6 +876,18 @@ fn queue_lower(g: &Game, ped: [u64; 2], slot: u32, donors: Donors) {
             lower_detail(&g, ped, slot, donors);
         }
     }));
+}
+
+/// Waits for the donor worker's current job (its queue for the ped was already dropped).
+fn wait_lower_worker() {
+    let t = WORKER.lock().unwrap().take();
+    if let Some(t) = t {
+        if t.thread().id() == std::thread::current().id() {
+            *WORKER.lock().unwrap() = Some(t);
+            return;
+        }
+        let _ = t.join();
+    }
 }
 
 fn tags(g: &Game, e: u64) -> Option<(u32, u64, Vec<u8>)> {
@@ -1004,6 +1060,52 @@ fn remove_detail(ped: [u64; 2]) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn unknown_upper_mesh_is_reported() {
+        assert!(super::unknown_upper(super::FEMALE_UPPER).is_none());
+        assert!(super::unknown_upper(super::MALE_UPPER).is_none());
+        assert!(super::unknown_upper(0).is_some());
+        assert!(super::unknown_upper(0x1234_5678_9abc_def0).is_some());
+    }
+
+    #[test]
+    fn donor_tones() {
+        let fem = super::LOWER.iter().find(|x| x.0 == super::FEMALE_UPPER).unwrap().2;
+        let male = super::LOWER.iter().find(|x| x.0 == super::MALE_UPPER).unwrap().2;
+        for t in [0xbcd9_9747, 0x9311_440f, 0xa15a_e0a2, 0xc68a_aaa9, 0xe9f4_717c] {
+            assert!(super::has_donor(fem, t));
+        }
+        assert!(super::has_donor(male, 0xa15a_e0a2));
+        assert!(!super::has_donor(male, 0xc68a_aaa9));
+        assert!(!super::has_donor(fem, 0));
+    }
+
+    #[test]
+    fn donor_models_are_nudists() {
+        // newpeds5: every donor is a nudist model of ped-models.tsv (or the one unnamed female
+        // donor 701b45ece9eef895). Female-upper donors are a_f_ models; the male table holds one
+        // female model (a_f_y_aa_nudist, tone a15ae0a2) next to two male ones, flagged for live.
+        let Ok(t) = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lists-extract/out/ped-models.tsv")) else { return };
+        let name = |k: u64| t.lines().find(|l| u64::from_str_radix(l.split('\t').next().unwrap_or(""), 16) == Ok(k)).and_then(|l| l.split('\t').nth(2)).unwrap_or("").to_string();
+        for (mesh, _, donors) in super::LOWER {
+            for &(_, keys) in donors {
+                for &k in keys {
+                    let n = name(k);
+                    if k == 0x701b_45ec_e9ee_f895 {
+                        assert_eq!(n, "?");
+                        continue;
+                    }
+                    assert!(n.contains("_nudist"), "{k:016x} {n}");
+                    if mesh == super::FEMALE_UPPER || k == 0x0c33_6006_df26_28f4 {
+                        assert!(n.starts_with("a_f_"), "{n}");
+                    } else {
+                        assert!(n.starts_with("a_m_"), "{n}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cloth_rule() {
         assert!(super::is_cloth(0, 0x9311_440f));
         assert!(super::is_cloth(0xbcd9_9747, 0x9311_440f));
@@ -1015,6 +1117,11 @@ mod tests {
         assert!(!super::needs_base(0x1234_5678, &[0x1234_5678]));
         assert!(!super::needs_base(super::BASE, &[]));
         assert!(!super::lucia_fits(0xbcd9_9747));
+        // donor stand-in only for a female body off Lucia's tone; males only with LOWER_ON
+        assert!(super::donor_lower(false, super::FEMALE_UPPER, false, true));
+        assert!(!super::donor_lower(false, super::MALE_UPPER, false, true));
+        assert!(super::donor_lower(false, super::MALE_UPPER, true, true));
+        assert!(!super::donor_lower(true, super::FEMALE_UPPER, true, true));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
-//! World extras (wind, wind direction, blackout) and the menu dispatch for the extra modules:
+//! World extras (wind, wind direction, blackout, calm water (gaps7)) and the menu dispatch for the extra modules:
 //! worldx, hud, camerafov, walk, teleports, vehlooks, weaponmods, playerx, vehx, guardx, phone,
 //! cheats (ids 4000..4400).
 //! Freeze time already exists (toggles "Freeze time of day", World section); gaps4 adds Lock time
@@ -20,6 +20,8 @@ const PAUSE_CLOCK: u64 = 0x6D40_C881_B2E5_A6F3;
 const SET_CLOCK_TIME: u64 = 0x04D2_1127_C5AD_3A60;
 const GET_CLOCK_HOURS: u64 = 0x3D4E_6E66_37D3_0DF7;
 const GET_CLOCK_MINUTES: u64 = 0x47DC_2440_B1E9_DDCE;
+/// WATER, 1 cell (float), confidence context+layout, 2 script calls; GTA V's default is 1.0.
+const SET_CALMED_WAVE_HEIGHT_SCALER: u64 = 0x7231_1B09_CC69_CACF;
 
 pub const EXT_BASE: usize = 4000;
 pub const EXT_END: usize = 4400;
@@ -30,8 +32,12 @@ pub const WIND_DIR: usize = BASE + 1;
 pub const BLACKOUT: usize = BASE + 2;
 /// Lock time at: off, or an hour 00..23 (slider value k = hour + 1).
 pub const TIME_LOCK: usize = BASE + 3;
-pub const END: usize = BASE + 4;
-pub const IDS: [usize; 4] = [WIND, WIND_DIR, BLACKOUT, TIME_LOCK];
+/// Calm water (slider): game, flat, low waves.
+pub const WAVES: usize = BASE + 4;
+pub const END: usize = BASE + 5;
+pub const IDS: [usize; 5] = [WIND, WIND_DIR, BLACKOUT, TIME_LOCK, WAVES];
+/// Wave height scale per Calm water step; index 0 leaves the game's own.
+const WAVE_SCALES: [f32; 3] = [1.0, 0.0, 0.4];
 const LOCKS: usize = 25;
 
 /// Wind speeds in m/s; index 0 leaves the game's own wind alone.
@@ -43,7 +49,11 @@ static WIND_K: AtomicUsize = AtomicUsize::new(0);
 static DIR_K: AtomicUsize = AtomicUsize::new(0);
 static DARK: AtomicBool = AtomicBool::new(false);
 static LOCK_K: AtomicUsize = AtomicUsize::new(0);
-/// Something to undo on the next tick (bit 0 wind direction, bit 1 blackout, bit 2 time lock).
+static WAVE_K: AtomicUsize = AtomicUsize::new(0);
+/// Calm water switched itself off (the native call failed) until the slider moves again.
+static WAVE_OFF: AtomicBool = AtomicBool::new(false);
+/// Something to undo on the next tick (bit 0 wind direction, bit 1 blackout, bit 2 time lock,
+/// bit 3 calm water).
 static UNDO: AtomicUsize = AtomicUsize::new(0);
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -87,6 +97,25 @@ pub(crate) fn clock_may_run(freeze_on: bool, locked: bool) -> bool {
     !freeze_on && !locked
 }
 
+fn wave_name(k: usize) -> &'static str {
+    if WAVE_OFF.load(Ordering::Relaxed) {
+        return tr("off (see log)");
+    }
+    match k {
+        1 => tr("flat"),
+        2 => tr("low waves"),
+        _ => tr("game"),
+    }
+}
+
+/// Calm water could not be set: off for the session (until the slider moves), logged.
+fn wave_fail() {
+    if WAVE_K.swap(0, Ordering::Relaxed) != 0 {
+        WAVE_OFF.store(true, Ordering::Relaxed);
+        crate::log::line("worldx: calm water switched off: SET_CALMED_WAVE_HEIGHT_SCALER did not run");
+    }
+}
+
 pub(crate) fn on_off(b: bool) -> &'static str {
     if b { tr("on") } else { tr("off") }
 }
@@ -100,6 +129,7 @@ pub fn label(i: usize) -> String {
             Some(h) => format!("{}: {h:02}:00", tr("Lock time at")),
             None => format!("{}: {}", tr("Lock time at"), tr("off")),
         },
+        WAVES => format!("{}: {}", tr("Calm water"), wave_name(WAVE_K.load(Ordering::Relaxed))),
         _ => String::new(),
     }
 }
@@ -109,6 +139,7 @@ pub fn help(i: usize) -> &'static str {
         WIND => tr("Left / Right: game, calm, breeze, windy, gale (trees, water, rain; experimental)"),
         WIND_DIR => tr("Left / Right: where the wind blows from (experimental)"),
         TIME_LOCK => tr("Left / Right: off or an hour; the clock stays at that hour (missions cannot move it on) until off"),
+        WAVES => tr("Left / Right: game, flat, low waves; scales the sea's wave height (experimental)"),
         _ => tr("Turns off the far-away city and car lights (the game has no full blackout command)"),
     }
 }
@@ -118,6 +149,7 @@ pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         WIND => Some((Some(WIND_K.load(Ordering::Relaxed)), WINDS.len())),
         WIND_DIR => Some((Some(DIR_K.load(Ordering::Relaxed)), DIRS.len())),
         TIME_LOCK => Some((Some(LOCK_K.load(Ordering::Relaxed)), LOCKS)),
+        WAVES => Some((Some(WAVE_K.load(Ordering::Relaxed)), WAVE_SCALES.len())),
         _ => None,
     }
 }
@@ -126,6 +158,7 @@ fn step(i: usize, fwd: bool) -> String {
     let (k, n) = match i {
         WIND => (&WIND_K, WINDS.len()),
         TIME_LOCK => (&LOCK_K, LOCKS),
+        WAVES => (&WAVE_K, WAVE_SCALES.len()),
         _ => (&DIR_K, DIRS.len()),
     };
     let v = (k.load(Ordering::Relaxed) + if fwd { 1 } else { n - 1 }) % n;
@@ -136,13 +169,19 @@ fn step(i: usize, fwd: bool) -> String {
     if i == TIME_LOCK && v == 0 {
         UNDO.fetch_or(4, Ordering::Relaxed);
     }
+    if i == WAVES {
+        WAVE_OFF.store(false, Ordering::Relaxed);
+        if v == 0 {
+            UNDO.fetch_or(8, Ordering::Relaxed);
+        }
+    }
     NEXT.store(0, Ordering::Relaxed);
     label(i)
 }
 
 pub fn activate(_g: &Game, i: usize) -> String {
     match i {
-        WIND | WIND_DIR | TIME_LOCK => step(i, true),
+        WIND | WIND_DIR | TIME_LOCK | WAVES => step(i, true),
         BLACKOUT => {
             let on = !DARK.fetch_xor(true, Ordering::Relaxed);
             if !on {
@@ -157,7 +196,7 @@ pub fn activate(_g: &Game, i: usize) -> String {
 
 pub fn slide_back(i: usize) -> String {
     match i {
-        WIND | WIND_DIR | TIME_LOCK => step(i, false),
+        WIND | WIND_DIR | TIME_LOCK | WAVES => step(i, false),
         _ => String::new(),
     }
 }
@@ -175,10 +214,11 @@ pub fn tick(g: &Game) {
     NEXT.store(now + 2000, Ordering::Relaxed);
     let (w, d, dark, undo) = (WIND_K.load(Ordering::Relaxed), DIR_K.load(Ordering::Relaxed), DARK.load(Ordering::Relaxed), UNDO.swap(0, Ordering::Relaxed));
     let lock = lock_hour(LOCK_K.load(Ordering::Relaxed));
-    if w == 0 && d == 0 && !dark && lock.is_none() && undo == 0 {
+    let wv = WAVE_K.load(Ordering::Relaxed);
+    if w == 0 && d == 0 && !dark && lock.is_none() && wv == 0 && undo == 0 {
         return;
     }
-    apply(w, d, dark, lock, undo);
+    apply(w, d, dark, lock, wv, undo);
 }
 
 /// Script thread: hold the clock at the locked hour, or (undo) let it run again unless Freeze
@@ -195,10 +235,24 @@ fn clock(lock: Option<u64>, undo: bool) {
     }
 }
 
+/// Script thread: set the wave scale (or put the game's 1.0 back on undo); a failed call
+/// switches Calm water off.
+fn waves(wv: usize, undo: bool) {
+    let scale = match wv {
+        0 if undo => 1.0,
+        0 => return,
+        k => WAVE_SCALES[k % WAVE_SCALES.len()],
+    };
+    if native(SET_CALMED_WAVE_HEIGHT_SCALER, &[f(scale)]).is_none() {
+        wave_fail();
+    }
+}
+
 /// Bounded (a stalled script thread must not hold the worker for 5 s); a job not started in time
 /// is dropped, so its undo bits go back for the next tick.
-fn apply(w: usize, d: usize, dark: bool, lock: Option<u64>, undo: usize) {
+fn apply(w: usize, d: usize, dark: bool, lock: Option<u64>, wv: usize, undo: usize) {
     let done = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
+        waves(wv, undo & 8 != 0);
         clock(lock, undo & 4 != 0);
         if w != 0 {
             native(SET_WIND_SPEED, &[f(WINDS[w])]);
@@ -231,6 +285,10 @@ pub fn reset_all() {
     }
     if LOCK_K.swap(0, Ordering::Relaxed) != 0 {
         UNDO.fetch_or(4, Ordering::Relaxed);
+    }
+    WAVE_OFF.store(false, Ordering::Relaxed);
+    if WAVE_K.swap(0, Ordering::Relaxed) != 0 {
+        UNDO.fetch_or(8, Ordering::Relaxed);
     }
     NEXT.store(0, Ordering::Relaxed);
     crate::hud::off();
@@ -266,6 +324,7 @@ pub fn shutdown() {
                 native(DISABLE_VEHICLE_DISTANTLIGHTS, &[0]);
             }
             clock(None, undo & 4 != 0);
+            waves(0, undo & 8 != 0);
         });
     }
 }
@@ -395,8 +454,29 @@ mod tests {
     fn undo_kept_when_the_job_does_not_run() {
         use std::sync::atomic::Ordering;
         // no script thread in tests: call_for returns None at once
-        super::apply(0, 0, false, None, 6);
-        assert_eq!(super::UNDO.swap(0, Ordering::Relaxed) & 6, 6);
+        super::apply(0, 0, false, None, 0, 14);
+        assert_eq!(super::UNDO.swap(0, Ordering::Relaxed) & 14, 14);
+    }
+
+    #[test]
+    fn calm_water_slider_and_fail() {
+        use super::*;
+        assert_eq!(WAVE_SCALES[0], 1.0, "index 0 is the game's own scale");
+        let n = WAVE_SCALES.len();
+        assert_eq!(slide_back(WAVES), label(WAVES));
+        assert_eq!(slider(WAVES), Some((Some(n - 1), n)));
+        // a failed call switches the row off and says so
+        wave_fail();
+        assert_eq!(WAVE_K.load(Ordering::Relaxed), 0);
+        assert!(label(WAVES).ends_with(tr("off (see log)")));
+        // moving the slider again clears that; back to game queues the undo
+        step(WAVES, true);
+        assert!(!WAVE_OFF.load(Ordering::Relaxed) && label(WAVES).ends_with(tr("flat")));
+        step(WAVES, false);
+        assert_eq!(WAVE_K.load(Ordering::Relaxed), 0);
+        // with no script thread the job does not run: nothing switched off by itself
+        waves(0, false);
+        assert!(!WAVE_OFF.load(Ordering::Relaxed));
     }
 
     #[test]

@@ -179,7 +179,7 @@ fn move_frame(m: usize, ph: f32) -> Frame {
 }
 
 /// Held poses: (devcmd name, label).
-pub const POSES: [(&str, &str); 37] = [
+pub const POSES: [(&str, &str); 45] = [
     ("back_legs_up", "Lying on the back, legs raised"),
     ("face_down", "Lying face down"),
     ("side_leg", "Side-lying, leg lifted"),
@@ -218,7 +218,18 @@ pub const POSES: [(&str, &str); 37] = [
     ("stretch", "Stretch, arms forward"),
     ("hands_head", "Stretch, hands behind head"),
     ("rest_knees", "Bent over, hands on knees"),
+    // director6: everyday sitting / crouching / standing poses; held above the floor by floor_clamp
+    ("sit_ledge", "Sitting on a ledge or bench (seat about 0.45 m)"),
+    ("sit_hug_knees", "Sitting on the ground, hugging the knees"),
+    ("sit_lean_back", "Sitting on the ground, leaning back on the hands"),
+    ("crouch", "Crouching on the heels"),
+    ("lean_rail", "Forearms on a rail (rail about 1.1 m)"),
+    ("phone_ear", "On the phone (hand to ear, arm only)"),
+    ("hands_back", "Hands behind the back"),
+    ("beckon", "Beckoning (come here)"),
 ];
+/// POSES from this index on are director6's: their frame goes through `floor_clamp` every tick.
+const D6_POSES: usize = 37;
 /// POSES before this index have hand-written frames in `pose_frame`; the rest come from SPECS.
 const LEGACY_POSES: usize = 20;
 
@@ -348,7 +359,7 @@ const fn sp(name: &'static str, bones: &'static [(&'static str, [f32; 3])], spin
 const HIP_L: [(&str, [f32; 3]); 2] = [(LUA, [-10.0, 40.0, 0.0]), (LFA, [0.0, -75.0, 0.0])];
 const HIP_R: [(&str, [f32; 3]); 2] = [(RUA, [-10.0, 40.0, 0.0]), (RFA, [0.0, -75.0, 0.0])];
 
-const SPECS: [Spec; 23] = [
+const SPECS: [Spec; 31] = [
     // poses (names match POSES)
     sp("arms_crossed", &[(LUA, [20.0, -8.0, 0.0]), (RUA, [20.0, -8.0, 0.0]), (LFA, [72.0, 0.0, -82.0]), (RFA, [66.0, 0.0, -82.0])], 0.0, 0.0),
     sp("hands_hips", &[HIP_L[0], HIP_L[1], HIP_R[0], HIP_R[1]], 0.0, 0.0),
@@ -367,6 +378,15 @@ const SPECS: [Spec; 23] = [
     sp("stretch", &[(LUA, [90.0, 0.0, -8.0]), (RUA, [90.0, 0.0, -8.0])], -8.0, 0.0),
     sp("hands_head", &[(LUA, [-10.0, 130.0, 0.0]), (RUA, [-10.0, 130.0, 0.0]), (LFA, [0.0, 120.0, 0.0]), (RFA, [0.0, 120.0, 0.0]), (NCK, [5.0, 0.0, 0.0])], 5.0, 0.0),
     sp("rest_knees", &[(LTH, [25.0, 0.0, 0.0]), (RTH, [25.0, 0.0, 0.0]), (LCA, [-30.0, 0.0, 0.0]), (RCA, [-30.0, 0.0, 0.0]), (LFO, [5.0, 0.0, 0.0]), (RFO, [5.0, 0.0, 0.0]), (LUA, [45.0, 0.0, 0.0]), (RUA, [45.0, 0.0, 0.0])], -35.0, -0.06),
+    // director6 (lift: root height so the lowest point of the floor model below sits on the ground)
+    sp("sit_ledge", &[(LTH, [90.0, 0.0, 0.0]), (RTH, [90.0, 0.0, 0.0]), (LCA, [-90.0, 0.0, 0.0]), (RCA, [-90.0, 0.0, 0.0]), (LUA, [20.0, 0.0, 0.0]), (RUA, [20.0, 0.0, 0.0]), (LFA, [40.0, 0.0, 0.0]), (RFA, [40.0, 0.0, 0.0])], -5.0, -0.42),
+    sp("sit_hug_knees", &[(LTH, [130.0, 0.0, 0.0]), (RTH, [130.0, 0.0, 0.0]), (LCA, [-165.0, 0.0, 0.0]), (RCA, [-165.0, 0.0, 0.0]), (LUA, [60.0, -10.0, 0.0]), (RUA, [60.0, -10.0, 0.0]), (LFA, [70.0, 0.0, -20.0]), (RFA, [70.0, 0.0, -20.0]), (NCK, [-10.0, 0.0, 0.0])], -25.0, -0.82),
+    sp("sit_lean_back", &[(LTH, [90.0, 0.0, 0.0]), (RTH, [90.0, 0.0, 0.0]), (LUA, [-53.0, 10.0, 0.0]), (RUA, [-53.0, 10.0, 0.0]), (NCK, [-10.0, 0.0, 0.0])], 30.0, -0.87),
+    sp("crouch", &[(LTH, [120.0, 0.0, 0.0]), (RTH, [120.0, 0.0, 0.0]), (LCA, [-150.0, 0.0, 0.0]), (RCA, [-150.0, 0.0, 0.0]), (LFO, [30.0, 0.0, 0.0]), (RFO, [30.0, 0.0, 0.0]), (LUA, [45.0, 0.0, 0.0]), (RUA, [45.0, 0.0, 0.0]), (LFA, [30.0, 0.0, 0.0]), (RFA, [30.0, 0.0, 0.0])], -20.0, -0.72),
+    sp("lean_rail", &[(LUA, [70.0, 0.0, -10.0]), (RUA, [70.0, 0.0, -10.0]), (LFA, [60.0, 0.0, -30.0]), (RFA, [60.0, 0.0, -30.0]), (NCK, [10.0, 0.0, 0.0])], -25.0, 0.0),
+    sp("phone_ear", &[(RUA, [35.0, 25.0, 0.0]), (RFA, [135.0, 0.0, -10.0]), (NCK, [0.0, 0.0, 0.0])], 0.0, 0.0),
+    sp("hands_back", &[(LUA, [-25.0, 5.0, 0.0]), (RUA, [-25.0, 5.0, 0.0]), (LFA, [20.0, 0.0, -80.0]), (RFA, [20.0, 0.0, -80.0])], 0.0, 0.0),
+    sp("beckon", &[(RUA, [70.0, 10.0, 0.0]), (RFA, [80.0, 0.0, 0.0])], 0.0, 0.0),
     // group-only roles
     sp("huddle_lean", &[(LUA, [60.0, 70.0, 0.0]), (RUA, [60.0, 70.0, 0.0]), (LFA, [0.0, 0.0, -30.0]), (RFA, [0.0, 0.0, -30.0]), (NCK, [-15.0, 0.0, 0.0]), (LTH, [15.0, 0.0, 0.0]), (RTH, [15.0, 0.0, 0.0]), (LCA, [-25.0, 0.0, 0.0]), (RCA, [-25.0, 0.0, 0.0])], -30.0, -0.04),
     sp("shoulder_both", &[(LUA, [-15.0, 90.0, 0.0]), (RUA, [-15.0, 90.0, 0.0]), (LFA, [0.0, -20.0, 0.0]), (RFA, [0.0, -20.0, 0.0])], 0.0, 0.0),
@@ -411,6 +431,65 @@ fn spec_frame(name: &str) -> Frame {
     }
     f.lift = s.lift;
     f
+}
+
+// ---- director6: floor model ----------------------------------------------------------------
+// A side-on stick figure in entity space, metres above the ground the ped stands on (root lift 0
+// = standing). Only good for an upright body (no ROOT pitch / roll; those poses return None).
+// Lengths are GTA-sized guesses: hip joint 0.97 m, thigh 0.45, shin 0.45, ankle 0.07 above the
+// sole, kneecap 0.05, buttocks 0.10 below the hip joint, hip to shoulder 0.50, upper arm 0.30,
+// forearm + hand 0.28. Abduction ("out") shortens a limb's drop by cos(out); twist is ignored.
+const HIP_Z: f32 = 0.97;
+const THIGH_LEN: f32 = 0.45;
+const SHIN_LEN: f32 = 0.45;
+const ANKLE_Z: f32 = 0.07;
+const KNEE_R: f32 = 0.05;
+const SEAT: f32 = 0.10;
+const TORSO: f32 = 0.50;
+const UPPER_LEN: f32 = 0.30;
+const FORE_LEN: f32 = 0.28;
+
+/// Lowest point (sole, knee, buttocks, hand) of a frame above the ground, metres; None when the
+/// whole body is pitched or rolled (lying poses: the model does not cover them).
+fn lowest(f: &Frame) -> Option<f32> {
+    if f.r[ROOT][0].abs() > 1.0 || f.r[ROOT][1].abs() > 1.0 {
+        return None;
+    }
+    let c = |d: f32| d.to_radians().cos();
+    let hip = HIP_Z + f.lift[2];
+    let mut low = hip - SEAT;
+    for s in 0..2 {
+        let (t, k) = (f.r[THIGH[s]], f.r[CALF[s]]);
+        let out = c(t[1]);
+        let knee = hip - THIGH_LEN * c(t[0]) * out;
+        let ankle = knee - SHIN_LEN * c(t[0] + k[0]) * out;
+        low = low.min(knee - KNEE_R).min(ankle - ANKLE_Z);
+    }
+    // spine bend: sum of the four spine x lanes, - forward; an arm's world angle from straight
+    // down (forward +) is its flex plus the spine bend
+    let bend: f32 = SPINE.iter().map(|&b| f.r[b][0]).sum();
+    let shoulder = hip + TORSO * c(bend);
+    for s in 0..2 {
+        let (u, fo) = (f.r[UPPER[s]], f.r[FORE[s]]);
+        let a = u[0] + bend;
+        let elbow = shoulder - UPPER_LEN * c(a) * c(u[1]);
+        let hand = elbow - FORE_LEN * c(a + fo[0]) * c(u[1] + fo[1]);
+        low = low.min(hand);
+    }
+    Some(low)
+}
+
+/// Raises the root so no modelled point is below the ground; never lowers it. Lying (pitched)
+/// frames are left alone. Returns how far it raised (metres).
+fn floor_clamp(f: &mut Frame) -> f32 {
+    match lowest(f) {
+        Some(z) if z.is_finite() && z < 0.0 => {
+            let up = (-z).min(1.5);
+            f.lift[2] += up;
+            up
+        }
+        _ => 0.0,
+    }
 }
 
 // ---- director5: poses.toml (live tuning without a rebuild) ---------------------------------
@@ -590,6 +669,15 @@ pub fn pose_stop(g: &Game, ped: u64) {
             ACTIVE.store(!m.is_empty(), Ordering::SeqCst);
         }
         unfreeze(g, ped);
+    }
+}
+
+/// The ped is gone: drop its pose entry without touching it (pose_stop would unfreeze a stale
+/// entity address through handle_of).
+pub fn pose_forget(ped: u64) {
+    if let Some(m) = RUNS.lock().unwrap().as_mut() {
+        m.remove(&ped);
+        ACTIVE.store(!m.is_empty(), Ordering::SeqCst);
     }
 }
 
@@ -1141,7 +1229,11 @@ pub fn on_pose(ctx: u64, mat: u64) {
         What::Move(m) => move_frame(m, run.phase).scaled(run.k),
         What::Pose(p) => {
             let k = if run.sway { run.k * (0.9 + 0.1 * run.phase.sin()) } else { run.k };
-            pose_frame(p).scaled(k)
+            let mut f = pose_frame(p).scaled(k);
+            if p >= D6_POSES {
+                floor_clamp(&mut f);
+            }
+            f
         }
         What::Group(g, r) => group_frame(g, r, run.phase).scaled(run.k),
     };
@@ -1554,6 +1646,85 @@ lift = [-99, 99, -99]
         let f = f.scaled(safe_k(9.0));
         assert!(f.r.iter().flatten().all(|x| x.is_finite() && x.abs() <= 270.0), "{:?}", f.r);
         assert!(f.lift.iter().all(|x| x.is_finite() && x.abs() < 2.0), "{:?}", f.lift);
+    }
+
+    /// director6 frame as tick() builds it: tuned, scaled, clamped.
+    fn d6_frame(p: usize, k: f32) -> Frame {
+        let mut f = pose_frame_base(p).scaled(safe_k(k));
+        floor_clamp(&mut f);
+        f
+    }
+
+    #[test]
+    fn director6_floor_model_basics() {
+        // standing: soles on the ground
+        let z = lowest(&Frame::new()).unwrap();
+        assert!(z.abs() < 0.011, "standing lowest {z}");
+        // a lying frame is not modelled and not touched
+        let mut f = Frame::new();
+        f.body(90.0, 0.0).lift(0.0, -3.0);
+        assert_eq!(lowest(&f), None);
+        assert_eq!(floor_clamp(&mut f), 0.0);
+        assert_eq!(f.lift[2], -3.0);
+        // sunk 0.5 m: raised exactly back to the ground
+        let mut f = Frame::new();
+        f.lift(0.0, -0.5);
+        let up = floor_clamp(&mut f);
+        assert!((up - 0.5).abs() < 0.011 && lowest(&f).unwrap().abs() < 1e-4, "{up}");
+        // never lowers a floating body
+        let mut f = Frame::new();
+        f.lift(0.0, 0.3);
+        assert_eq!(floor_clamp(&mut f), 0.0);
+        assert_eq!(f.lift[2], 0.3);
+        // a hand reaching below the soles (deep forward bend) counts
+        let mut f = Frame::new();
+        f.spine(-90.0).both(UPPER, 0.0);
+        f.r[SPINE[0]][0] = -60.0;
+        assert!(lowest(&f).is_some());
+        // NaN lift never moves anything
+        let mut f = Frame::new();
+        f.lift[2] = f32::NAN;
+        assert_eq!(floor_clamp(&mut f), 0.0);
+    }
+
+    #[test]
+    fn director6_no_limb_through_the_ground() {
+        let ks = [-1.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.15, 1.3, 1.5, 9.0, f32::NAN];
+        for p in D6_POSES..POSES.len() {
+            for &k in &ks {
+                let f = d6_frame(p, k);
+                let z = lowest(&f).unwrap_or_else(|| panic!("{} is not upright", POSES[p].0));
+                assert!(z >= -1e-4, "{} at {k}: lowest point {z} below the ground", POSES[p].0);
+                assert!(f.lift.iter().all(|x| x.is_finite() && x.abs() < 2.0), "{}: lift {:?}", POSES[p].0, f.lift);
+            }
+        }
+        // the ground poses rest on the ground at full intensity (not floating), the ledge sit
+        // leaves the seat height under the buttocks and the feet on the ground
+        for (name, max) in [("sit_hug_knees", 0.06), ("sit_lean_back", 0.06), ("crouch", 0.06), ("sit_ledge", 0.06)] {
+            let p = POSES.iter().position(|e| e.0 == name).unwrap();
+            let z = lowest(&d6_frame(p, 1.0)).unwrap();
+            assert!(z <= max, "{name} floats {z} m above the ground");
+        }
+        let p = POSES.iter().position(|e| e.0 == "sit_ledge").unwrap();
+        let seat = HIP_Z + d6_frame(p, 1.0).lift[2] - SEAT;
+        assert!((0.38..=0.52).contains(&seat), "ledge seat {seat}");
+        // standing director6 poses keep the root where it is
+        for name in ["lean_rail", "phone_ear", "hands_back", "beckon"] {
+            let p = POSES.iter().position(|e| e.0 == name).unwrap();
+            assert!(d6_frame(p, 1.0).lift[2].abs() < 0.02, "{name} moved the root");
+        }
+    }
+
+    #[test]
+    fn director6_clamp_leaves_older_poses_alone() {
+        // the runtime clamp is only for director6 poses: older poses (and poses.toml tuning of
+        // them) keep their values; every one is still finite
+        for p in 0..D6_POSES {
+            let f = pose_frame_base(p);
+            assert!(f.lift.iter().all(|x| x.is_finite()), "{}", POSES[p].0);
+        }
+        assert_eq!(POSES[D6_POSES].0, "sit_ledge");
+        assert_eq!(POSES[D6_POSES - 1].0, "rest_knees");
     }
 
     #[test]
