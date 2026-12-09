@@ -16,6 +16,7 @@ pub(crate) fn guard<R: Default>(what: &'static str, f: impl FnOnce() -> R) -> R 
 
 mod actions;
 mod altmap;
+mod brand;
 mod body;
 mod bodyscale;
 mod build;
