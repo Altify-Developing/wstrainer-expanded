@@ -651,9 +651,9 @@ fn run(g: &Game, line: &str) -> String {
         ("plate", _) => crate::vehlooks::plate_cmd(g, rest),
         ("gears", [] | ["list"]) => crate::bodyscale::run_line(g, "handling gears"),
         ("gears", _) => crate::bodyscale::run_line(g, &format!("handling gears {rest}")),
-        ("loadout", ["save", n]) => n.parse::<usize>().map_or("usage: /loadout save|load <n>".into(), |n| crate::trainerx::save_loadout(n.saturating_sub(1))),
-        ("loadout", ["load", n]) => n.parse::<usize>().map_or("usage: /loadout save|load <n>".into(), |n| crate::trainerx::load_loadout(g, n.saturating_sub(1))),
-        ("loadout", _) => "usage: /loadout save|load <n>".into(),
+        ("loadout", ["save", n]) if loadout_slot(n).is_some() => crate::trainerx::save_loadout(loadout_slot(n).unwrap_or(0)),
+        ("loadout", ["load", n]) if loadout_slot(n).is_some() => crate::trainerx::load_loadout(g, loadout_slot(n).unwrap_or(0)),
+        ("loadout", _) => format!("usage: /loadout save|load <1-{}>", crate::trainerx::LOADOUT_SLOTS),
         ("giveall", _) => crate::people::give_weapons(g),
         ("forcefield", _) => crate::trainerx::toggle_force_field(g),
         ("timescale", [x, ..]) => match x.trim_end_matches('x').parse::<f32>() {
@@ -683,6 +683,12 @@ fn run(g: &Game, line: &str) -> String {
             r => r,
         },
     }
+}
+
+/// `/loadout save|load <n>`: slot n of 1..=LOADOUT_SLOTS as an index. Slot 0, 4 and up used to
+/// wrap around (0 and 4 both wrote over slot 1).
+fn loadout_slot(n: &str) -> Option<usize> {
+    n.parse::<usize>().ok().filter(|n| (1..=crate::trainerx::LOADOUT_SLOTS).contains(n)).map(|n| n - 1)
 }
 
 /// trainerx time scale step nearest to x (0 = 1.0x, then 0.8 .. 0.1).
@@ -822,6 +828,16 @@ mod tests {
         assert_eq!(best_match(&n, "zzzz"), None);
         assert_eq!(best_match(&n, ""), None);
         assert_eq!(best_match(&crate::teleports::PLACES, "strip"), crate::teleports::PLACES.iter().position(|p| *p == "Strip club"));
+    }
+
+    #[test]
+    fn loadout_slots_are_one_to_three() {
+        assert_eq!(loadout_slot("1"), Some(0));
+        assert_eq!(loadout_slot("3"), Some(2));
+        assert_eq!(loadout_slot("0"), None, "was slot 1");
+        assert_eq!(loadout_slot("4"), None, "was slot 1");
+        assert_eq!(loadout_slot("x"), None);
+        assert_eq!(loadout_slot("-1"), None);
     }
 
     #[test]
