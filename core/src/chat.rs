@@ -793,6 +793,13 @@ fn paint(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
 mod tests {
     use super::*;
 
+    /// The tests that set the chat key (a global) run one at a time.
+    static KEY_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn key_lock() -> std::sync::MutexGuard<'static, ()> {
+        KEY_TESTS.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     #[test]
     fn fuzzy_matching() {
         let n = ["dance_club", "dance", "wave", "sit_ground", "pushups", "Vice City airport", "Vice Beach"];
@@ -854,6 +861,7 @@ mod tests {
 
     #[test]
     fn chat_key_setting() {
+        let _key = key_lock();
         assert_eq!(set_key("t"), "chat opens with T");
         assert_eq!(to_settings(), "chat_key=54\n");
         from_settings(Some("bf"));
@@ -864,6 +872,7 @@ mod tests {
 
     #[test]
     fn history_and_editing() {
+        let _key = key_lock();
         // the hook only sees keys while the game has focus: drive on_key directly
         let type_line = |s: &str| {
             for ch in s.chars() {
