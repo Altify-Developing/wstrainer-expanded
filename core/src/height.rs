@@ -377,7 +377,9 @@ fn partner(g: &Game, me: u64) -> Option<(u64, u32)> {
     // loading); a job that times out is dropped, not run later on stale ped pointers.
     let e = crate::scriptthread::call_for(std::time::Duration::from_millis(250), move || {
         near.into_iter().find(|&e| {
-            e != me && crate::scriptthread::native(GET_ENTITY_MODEL, &crate::scriptthread::handle_of(base, e)).is_some_and(|r| crate::character::LEADS.contains(&(r[0] as u32)))
+            // handle_of gives [0, 0] for a ped freed since the scan (streamed out, deleted)
+            let h = crate::scriptthread::handle_of(base, e);
+            e != me && h[0] != 0 && crate::scriptthread::native(GET_ENTITY_MODEL, &h).is_some_and(|r| crate::character::LEADS.contains(&(r[0] as u32)))
         })
     })
     .flatten()?;

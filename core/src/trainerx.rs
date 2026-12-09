@@ -41,12 +41,9 @@ const GET_SNOW_LEVEL: u64 = 0xBE41_E8F6_E1A2_8D8F;
 const FORCE_LIGHTNING_FLASH: u64 = 0xAEF0_5F7F_C962_4A4D;
 const ROLL_DOWN_WINDOWS: u64 = 0x96BA_A334_B9DD_FC73;
 const ROLL_UP_WINDOW: u64 = 0xDA11_EA31_D6B9_4BA3;
-const SET_PED_INTO_VEHICLE: u64 = 0x61E3_F9C2_08A4_F29D;
-const IS_VEHICLE_SEAT_FREE: u64 = 0x355B_131B_1FAD_3E4E;
 const HAS_PED_GOT_WEAPON: u64 = 0x770B_D743_7213_4FD0;
 const GET_SELECTED_PED_WEAPON: u64 = 0xA8FE_D254_7BDA_3A0F;
 const DRIVER: u64 = 0xffff_ffff; // seat -1
-const ANY_SEAT: u64 = 0xffff_fffe; // seat -2
 
 pub const BASE: usize = 4369;
 pub const AUTO_FLIP: usize = BASE;
@@ -234,24 +231,27 @@ pub fn car_hop() -> String {
 
 /// Put you into the nearest vehicle (30 m): the driver's seat if free, else any free seat.
 pub fn into_nearest_vehicle(g: &Game) -> String {
-    let mine = crate::scriptthread::call(|| me().and_then(my_vehicle)).flatten();
-    let Some(v) = crate::spawn::nearest_vehicle(g, NEAREST_RADIUS) else { return tr("no vehicle within 30 m").into() };
+    let Ok(me_ped) = crate::game::player_ped(g) else { return tr("no player").into() };
+    let Some(at) = crate::game::world_position(me_ped) else { return tr("no player").into() };
+    // the car the mod spawned last, when still there and close (`/car x` then `/getin`), else the nearest
+    let last = crate::spawn::LAST_VEHICLE.load(std::sync::atomic::Ordering::Relaxed);
+    let close = |v: u64| crate::spawn::is_live_vehicle(g, v) && crate::game::world_position(v).is_some_and(|q| (q[0] - at[0]).hypot(q[1] - at[1]) < NEAREST_RADIUS);
+    let Some(v) = Some(last).filter(|&v| v != 0 && close(v)).or_else(|| crate::spawn::nearest_vehicle(g, NEAREST_RADIUS)) else {
+        return tr("no vehicle within 30 m").into();
+    };
     let base = g.base;
-    let r = crate::scriptthread::call(move || {
-        let me = me()?;
+    let mine = crate::scriptthread::call(move || {
         let h = crate::scriptthread::handle_of(base, v);
-        if h[0] == 0 || !yes(DOES_ENTITY_EXIST, &h) || Some(h) == mine {
-            return Some(false);
-        }
-        let seat = if yes(IS_VEHICLE_SEAT_FREE, &[h[0], h[1], DRIVER]) { DRIVER } else { ANY_SEAT };
-        native(SET_PED_INTO_VEHICLE, &[me[0], me[1], h[0], h[1], seat]);
-        Some(true)
-    })
-    .flatten();
-    match r {
-        Some(true) => tr("In the nearest vehicle").into(),
-        Some(false) => tr("you are already in the nearest vehicle").into(),
-        None => tr("no player").into(),
+        h[0] != 0 && me().and_then(my_vehicle) == Some(h)
+    });
+    match mine {
+        None => return tr("no player").into(),
+        Some(true) => return tr("you are already in the nearest vehicle").into(),
+        Some(false) => {}
+    }
+    match crate::spawn::seat_ped(g, me_ped, v, false) {
+        crate::spawn::Seated::Yes => tr("In the nearest vehicle").into(),
+        _ => tr("could not seat you").into(),
     }
 }
 

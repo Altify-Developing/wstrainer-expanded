@@ -1212,7 +1212,12 @@ fn partner(g: &Game, me: u64, my_model: u32) -> Option<(u64, u32)> {
     let base = g.base;
     crate::scriptthread::call(move || {
         near.into_iter().find_map(|e| {
-            let m = crate::scriptthread::native(GET_ENTITY_MODEL, &crate::scriptthread::handle_of(base, e))?[0] as u32;
+            // handle_of gives [0, 0] for a ped freed since the scan (streamed out, deleted)
+            let h = crate::scriptthread::handle_of(base, e);
+            if h[0] == 0 {
+                return None;
+            }
+            let m = crate::scriptthread::native(GET_ENTITY_MODEL, &h)?[0] as u32;
             (crate::character::LEADS.contains(&m) && e != me).then_some(e)
         })
     })
