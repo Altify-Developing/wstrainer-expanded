@@ -234,7 +234,7 @@ fn spawn_all(g: &Game, n: usize, mode: Mode, dist: f32, cars: &[(String, u64)]) 
                     native(TASK_VEHICLE_DRIVE_TO_DESTINATION, &[ped[0], ped[1], v[0], v[1], to[0], to[1], f(RACE_SPEED), STYLE_RACE, 1, f(4.0), f(5.0), 0, 0]);
                 }
                 (Mode::Chase, _) => {
-                    native(TASK_VEHICLE_FOLLOW, &[ped[0], ped[1], v[0], v[1], me[0], me[1], f(CHASE_SPEED), STYLE_RUSHED, 8]); // minDistance is an int (a float here read as ~1e9 m: "already there", the car never moved)
+                    native(TASK_VEHICLE_FOLLOW, &[ped[0], ped[1], v[0], v[1], me[0], me[1], f(CHASE_SPEED), STYLE_RACE, 8]); // minDistance is an int (a float here read as ~1e9 m: "already there", the car never moved)
                 }
                 _ => {
                     native(TASK_VEHICLE_DRIVE_WANDER, &[ped[0], ped[1], v[0], v[1], f(CRUISE_SPEED), STYLE_RUSHED, 0]);
