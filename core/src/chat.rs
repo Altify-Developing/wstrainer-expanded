@@ -513,7 +513,8 @@ fn pick_and_run(g: &Game, list_out: &str, args: &[&str], what: &str, run: impl F
 }
 
 fn set_key(arg: &str) -> String {
-    let k = match arg {
+    // typed with Shift or Caps Lock it is still the T key ("T" was read as a bad hex number)
+    let k = match arg.trim().to_ascii_lowercase().as_str() {
         "slash" | "/" => Some(SLASH),
         "t" => Some(T),
         h => u16::from_str_radix(h.trim_start_matches("0x"), 16).ok().filter(|v| (0x30..=0xfe).contains(v)),
@@ -948,6 +949,10 @@ mod tests {
         let _key = key_lock();
         assert_eq!(set_key("t"), "chat opens with T");
         assert_eq!(to_settings(), "chat_key=54\n");
+        assert_eq!(set_key("Slash"), "chat opens with /");
+        assert_eq!(set_key("T"), "chat opens with T", "typed with Shift");
+        assert_eq!(set_key("0X54"), "chat opens with T");
+        assert!(set_key("zz").starts_with("chat key: T"), "junk changes nothing");
         from_settings(Some("bf"));
         assert_eq!(KEY.load(Ordering::Relaxed), SLASH);
         from_settings(Some("5"));
