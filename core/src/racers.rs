@@ -159,6 +159,7 @@ fn road_node(g: &Game, xy: [f32; 2], z: f32, fw: [f32; 2]) -> Option<([f32; 3], 
         d = [-d[0], -d[1]];
     }
     let _ = g;
+    log!("racers: road node near ({:.0}, {:.0}) accepted: ({:.1}, {:.1}, {:.1}) heading {h:.0}", xy[0], xy[1], q[0], q[1], q[2]);
     Some((q, d))
 }
 
@@ -284,6 +285,30 @@ fn remove(g: &Game, list: Vec<Racer>) {
     crate::spawn::delete_vehicles(g, &cars);
 }
 
+/// `racers status`: each racer's distance from you and speed over one second (m/s).
+pub fn status(g: &Game) -> String {
+    let cars: Vec<u64> = RACERS.lock().unwrap().1.iter().map(|x| x.car).collect();
+    if cars.is_empty() {
+        return "no racers".into();
+    }
+    let me = crate::game::player_ped(g).ok().and_then(crate::game::world_position);
+    let a: Vec<Option<[f32; 3]>> = cars.iter().map(|&c| crate::game::world_position(c)).collect();
+    crate::nap(Duration::from_secs(1));
+    let b: Vec<Option<[f32; 3]>> = cars.iter().map(|&c| crate::game::world_position(c)).collect();
+    let mut out = Vec::new();
+    for (i, c) in cars.iter().enumerate() {
+        match (a[i], b[i]) {
+            (Some(p), Some(q)) => {
+                let v = (q[0] - p[0]).hypot(q[1] - p[1]);
+                let d = me.map_or(-1.0, |m| (q[0] - m[0]).hypot(q[1] - m[1]));
+                out.push(format!("{c:#x} at ({:.0}, {:.0}, {:.0}) {d:.0} m away, {v:.1} m/s", q[0], q[1], q[2]));
+            }
+            _ => out.push(format!("{c:#x} gone")),
+        }
+    }
+    out.join("; ")
+}
+
 pub fn clear(g: &Game) -> String {
     let list = std::mem::take(&mut RACERS.lock().unwrap().1);
     let n = list.len();
@@ -351,6 +376,7 @@ pub fn run_line(g: &Game, line: &str) -> String {
     let w: Vec<&str> = line.split_whitespace().skip(1).collect();
     match w.as_slice() {
         ["clear" | "off" | "remove"] => clear(g),
+        ["status" | "list"] => status(g),
         args => match parse_args(args) {
             Ok((n, mode, dist)) => start(g, n, mode, dist),
             Err(e) => e,
