@@ -49,9 +49,10 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 86] = [
+const COMMANDS: [&str; 93] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "callcar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "face", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
+    "passmission", "skipobj", "unlock", "maxskills", "nosave", "freeroam", "perf",
     // dev verbs (bodyscale::run_line, director, moves, ...)
     "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole",
 ];
@@ -897,6 +898,28 @@ mod tests {
         assert_eq!(complete("/zzz").0, "/zzz");
         let (b, _) = complete("/giv");
         assert_eq!(b, "/give", "common prefix of givecar and giveweapon");
+    }
+
+    #[test]
+    fn every_command_in_help_completes() {
+        // the story commands were in /help but Tab did not know them
+        let mut n = 0;
+        for line in HELP {
+            for (i, _) in line.match_indices('/') {
+                if line[..i].chars().next_back().is_some_and(|c| !matches!(c, ' ' | '(')) {
+                    continue;
+                }
+                let name: String = line[i + 1..].chars().take_while(char::is_ascii_lowercase).collect();
+                if name.is_empty() {
+                    continue;
+                }
+                assert!(COMMANDS.contains(&name.as_str()), "/{name} is in /help but not in COMMANDS");
+                n += 1;
+            }
+        }
+        assert!(n > 70, "{n}");
+        assert_eq!(complete("/passm").0, "/passmission ");
+        assert_eq!(complete("/freer").0, "/freeroam ");
     }
 
     #[test]
