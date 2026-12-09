@@ -231,7 +231,7 @@ pub fn bring_ahead(g: &Game, ahead: f32, skip: &[u64]) -> Option<u64> {
     let (s, cap, flags, occ) = (read::<u64>(pool)?, read::<u32>(pool + 0xc)?, read::<u64>(pool + 0x28)?, read::<u32>(pool + 0x30)?);
     let ours = ours();
     let obj = (0..u64::from(cap))
-        .filter(|i| read::<u32>(flags + i * 4).unwrap_or(0) & occ == occ)
+        .filter(|i| slot_taken(read::<u32>(flags + i * 4), occ))
         .map(|i| s + i * 0x110)
         .filter(|e| !ours.contains(e) && !skip.contains(e) && read::<u64>(e + 0x38).unwrap_or(0) == 0)
         .filter(|&e| (0.5..3.0).contains(&radius_of(e)))
@@ -388,7 +388,7 @@ fn in_pool(slot: u64, obj: u64) -> Option<bool> {
     let pool: u64 = read(slot).filter(|&p| ptr_ok(p))?;
     let (s, cap, flags, occ) = (read::<u64>(pool)?, read::<u32>(pool + 0xc)?, read::<u64>(pool + 0x28)?, read::<u32>(pool + 0x30)?);
     let i = pool_index(s, u64::from(cap), obj)?;
-    Some(read::<u32>(flags + i * 4).unwrap_or(0) & occ == occ)
+    Some(slot_taken(read::<u32>(flags + i * 4), occ))
 }
 
 /// Slot index of `obj` in a pool of `cap` 0x110-byte slots at `s`, if it is one.
@@ -471,7 +471,7 @@ fn keep_alive(g: &Game) -> Option<u32> {
     let (s, cap, flags, occ) = (read::<u64>(pool)?, read::<u32>(pool + 0xc)?, read::<u64>(pool + 0x28)?, read::<u32>(pool + 0x30)?);
     let ours = ours();
     (0..u64::from(cap))
-        .filter(|i| read::<u32>(flags + i * 4).unwrap_or(0) & occ == occ)
+        .filter(|i| slot_taken(read::<u32>(flags + i * 4), occ))
         .map(|i| s + i * 0x110)
         .find(|&e| !ours.contains(&e) && read::<u16>(e + 0xc0) == Some(0xd) && read::<u64>(e + 0x28).unwrap_or(0) != 0 && read::<u64>(e + 0x80) == Some(0))
         .and_then(|e| read::<u32>(e + 0xb4))
@@ -691,7 +691,7 @@ pub fn spawn_ahead(g: &Game, ahead: f32) -> Option<u64> {
     let ours = ours();
     let dist = |e: u64| world_position(e).map_or(f32::MAX, |p| (p[0] - me[0]).hypot(p[1] - me[1]));
     let donor = (0..u64::from(cap))
-        .filter(|i| read::<u32>(flags + i * 4).unwrap_or(0) & occ == occ)
+        .filter(|i| slot_taken(read::<u32>(flags + i * 4), occ))
         .map(|i| s + i * 0x110)
         .filter(|&e| !ours.contains(&e) && read::<u16>(e + 0xc0) != Some(0xa) && read::<u64>(e + 0x38).unwrap_or(0) != 0 && read::<u64>(e + 0x28).unwrap_or(0) != 0)
         .filter(|&e| (0.3..2.5).contains(&radius_of(e)) && dist(e) > 1.0)
@@ -2048,15 +2048,23 @@ fn respray(g: &Game, veh: u64, vs: u64, hash: Option<u32>, model: Option<u64>) -
     .flatten()
 }
 
+/// Whether a pool slot is taken, from its flags word and the pool's occupancy mask. A mask that
+/// reads 0 (the pool header could not be read, or is not laid out as expected) says nothing:
+/// `flags & 0 == 0` held for every slot, so every address on a slot start counted as a live car
+/// and every slot of the pool as a car near you. Now nothing is live then.
+pub(crate) fn slot_taken(flags: Option<u32>, occ: u32) -> bool {
+    occ != 0 && flags.is_some_and(|f| f & occ == occ)
+}
+
 pub fn is_live_vehicle(g: &Game, v: u64) -> bool {
     let ptr = |x: u64| read::<u64>(x).filter(|&v| ptr_ok(v)).unwrap_or(0);
     let pool = ptr(g.base + g.build.offsets.entity_pools + 2 * 8);
     let (storage, elem, n, flags, occ) = (ptr(pool), u64::from(read::<u32>(pool + 8).unwrap_or(0)), read::<u32>(pool + 0xc).unwrap_or(0), ptr(pool + 0x28), read::<u32>(pool + 0x30).unwrap_or(0));
-    if elem == 0 || v < storage || (v - storage) % elem != 0 {
+    if elem == 0 || flags == 0 || v < storage || (v - storage) % elem != 0 {
         return false;
     }
     let i = (v - storage) / elem;
-    i < u64::from(n) && read::<u32>(flags + i * 4).unwrap_or(0) & occ == occ
+    i < u64::from(n) && slot_taken(read::<u32>(flags + i * 4), occ)
 }
 
 pub fn vehicles_near(g: &Game, at: [f32; 2], r: f32) -> Vec<u64> {
@@ -2064,7 +2072,7 @@ pub fn vehicles_near(g: &Game, at: [f32; 2], r: f32) -> Vec<u64> {
     let pool = ptr(g.base + g.build.offsets.entity_pools + 2 * 8);
     let (storage, elem, n, flags, occ) = (ptr(pool), u64::from(read::<u32>(pool + 8).unwrap_or(0)), read::<u32>(pool + 0xc).unwrap_or(0), ptr(pool + 0x28), read::<u32>(pool + 0x30).unwrap_or(0));
     (0..u64::from(n))
-        .filter(|&i| read::<u32>(flags + i * 4).unwrap_or(0) & occ == occ)
+        .filter(|&i| slot_taken(read::<u32>(flags + i * 4), occ))
         .map(|i| storage + i * elem)
         .filter(|&v| world_position(v).is_some_and(|q| (q[0] - at[0]).hypot(q[1] - at[1]) < r))
         .collect()
@@ -2076,7 +2084,7 @@ pub fn nearest_vehicle(g: &Game, r: f32) -> Option<u64> {
     let pool = ptr(g.base + g.build.offsets.entity_pools + 2 * 8);
     let (storage, elem, n, flags, occ) = (ptr(pool), u64::from(read::<u32>(pool + 8)?), read::<u32>(pool + 0xc)?, ptr(pool + 0x28), read::<u32>(pool + 0x30)?);
     (0..u64::from(n))
-        .filter(|&i| read::<u32>(flags + i * 4).unwrap_or(0) & occ == occ)
+        .filter(|&i| slot_taken(read::<u32>(flags + i * 4), occ))
         .map(|i| storage + i * elem)
         .map(|v| (v, world_position(v).map_or(f32::MAX, |q| (q[0] - p[0]).hypot(q[1] - p[1]))))
         .filter(|x| x.1 < r)
@@ -2087,6 +2095,25 @@ pub fn nearest_vehicle(g: &Game, r: f32) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::{Record, parse, pool_index, trimmed};
+
+    #[test]
+    fn a_pool_mask_of_zero_makes_no_slot_live() {
+        use super::slot_taken;
+        assert!(slot_taken(Some(0x3), 0x1) && slot_taken(Some(0x3), 0x3));
+        assert!(!slot_taken(Some(0x2), 0x3), "only part of the mask");
+        assert!(!slot_taken(Some(0), 0x1) && !slot_taken(None, 0x1));
+        // the old test, flags & 0 == 0, said yes to all of these
+        assert!(!slot_taken(Some(0), 0) && !slot_taken(Some(0xffff_ffff), 0) && !slot_taken(None, 0));
+    }
+
+    #[test]
+    fn no_car_is_live_without_a_readable_pool() {
+        // no game: the pool table cannot be read, so no address is a live car and none is near
+        let g = crate::locate::Game { base: 0, build: &crate::build::BUILDS[0] };
+        assert!(!super::is_live_vehicle(&g, 0));
+        assert!(!super::is_live_vehicle(&g, 0x1000));
+        assert!(super::vehicles_near(&g, [0.0, 0.0], 1e9).is_empty());
+    }
 
     const TEXT: &str = "7 0x100 0x5 0x2a\n7 0x200 0x5 0x2b\n9 0x300 0x5 0x2c\n7 0x100 released\n8 0x400 0x5 0x2d\n7 0x500 0x6 0x2e\n7 0x600 0x6 0x2f\n";
 
