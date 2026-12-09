@@ -22,12 +22,26 @@ pub struct Loc {
 struct Data {
     locs: Vec<Loc>,
     cats: Vec<String>,
+    read: std::time::Instant,
 }
 
 static DATA: Mutex<Option<Arc<Data>>> = Mutex::new(None);
+/// With nothing read (no file yet, or an empty one) the file is looked at again this often.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether to read the file again: only while there is nothing, and not more often than
+/// LOOK_AGAIN. The first answer used to be kept for the whole session, so a locations.json put
+/// beside the log while the game ran (or read before the folder was known) stayed "no map data"
+/// until the next start.
+fn look_again(have: usize, age: std::time::Duration) -> bool {
+    have == 0 && age >= LOOK_AGAIN
+}
 
 fn data() -> Arc<Data> {
     let mut d = DATA.lock().unwrap_or_else(|p| p.into_inner());
+    if d.as_ref().is_some_and(|d| look_again(d.locs.len(), d.read.elapsed())) {
+        *d = None;
+    }
     d.get_or_insert_with(|| {
         let text = crate::log::beside("locations.json").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         let locs = parse_locations(&text);
@@ -37,8 +51,10 @@ fn data() -> Arc<Data> {
                 cats.push(l.cat.clone());
             }
         }
-        log!("locations: {} in {} categories", locs.len(), cats.len());
-        Arc::new(Data { locs, cats })
+        if !locs.is_empty() {
+            log!("locations: {} in {} categories", locs.len(), cats.len());
+        }
+        Arc::new(Data { locs, cats, read: std::time::Instant::now() })
     })
     .clone()
 }
@@ -210,5 +226,29 @@ mod tests {
         assert_eq!(l.len(), 1);
         assert_eq!((l[0].cat.as_str(), l[0].name.as_str(), l[0].p, l[0].hidden), ("shops", "A \"b\"", [1.5, -2.0, 3.0], true));
         assert!(parse_locations("not json").is_empty());
+    }
+
+    #[test]
+    fn an_empty_list_is_read_again_later() {
+        use std::time::Duration;
+        assert!(!look_again(0, Duration::from_secs(1)), "not on every label drawn");
+        assert!(look_again(0, LOOK_AGAIN), "the file may have been put there since");
+        assert!(!look_again(3, Duration::from_secs(3600)), "a list that was read is kept");
+    }
+
+    #[test]
+    fn broken_files_end_the_read() {
+        // cut off anywhere, the reader stops instead of walking past the end
+        let full = r#"{"locations": [{"cat": "a", "name": "bé \n \ud83d", "x": 1e2, "y": -2.5, "hidden": false}, [1, [2, {"k": null}]]]}"#;
+        let l = parse_locations(full);
+        assert_eq!((l.len(), l[0].name.as_str(), l[0].p), (1, "b\u{e9} \n ?", [100.0, -2.5, 0.0]));
+        for n in 0..full.len() {
+            if full.is_char_boundary(n) {
+                let _ = parse_locations(&full[..n]);
+            }
+        }
+        let deep = "[".repeat(5000);
+        assert!(parse_locations(&deep).is_empty());
+        assert!(parse_locations(&format!("{{\"locations\": {deep}")).is_empty());
     }
 }

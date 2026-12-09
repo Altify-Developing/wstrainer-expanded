@@ -145,21 +145,41 @@ pub fn guard(secs: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Main tick: drops the guard once its time is up (unless held by the menu switch).
+/// Whether save requests should be refused right now: a hold is on, or a timed guard has time left.
+fn want_block(hold: bool, until: Option<Instant>, now: Instant) -> bool {
+    hold || until.is_some_and(|t| now < t)
+}
+
+fn hooked() -> bool {
+    AT.iter().all(|a| a.load(Ordering::SeqCst) != 0)
+}
+
+/// Brings the guard in line with the holds and the deadline: down once nothing asks for it, and
+/// back up when a hold is on and it is down. A hold used to be set after its `guard(0)`; a tick
+/// between the two saw a guard with no time left and no hold, dropped it, and from then on left
+/// it down (it only ever looked at a guard that was up): the switch said on and saves went through.
+fn settle() {
+    let hold = HOLD.load(Ordering::SeqCst) || HOLD_FREEROAM.load(Ordering::SeqCst);
+    let mut u = UNTIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let want = want_block(hold, *u, Instant::now());
+    let up = BLOCK.load(Ordering::SeqCst) != 0;
+    if want && !up && hooked() {
+        BLOCK.store(1, Ordering::SeqCst);
+        log!("nosave: guard back up (a hold is on)");
+    } else if !want && up {
+        *u = None;
+        BLOCK.store(0, Ordering::SeqCst);
+        log!("nosave: guard down ({} save requests blocked so far)", BLOCKED.load(Ordering::Relaxed));
+    }
+}
+
+/// Main tick: drops the guard once its time is up (unless held by the menu switch or freeroam).
 pub fn tick() {
     let n = BLOCKED.load(Ordering::Relaxed);
     if LOGGED.swap(n, Ordering::Relaxed) != n {
         log!("nosave: blocked save, reported success ({n} so far)");
     }
-    if BLOCK.load(Ordering::Relaxed) == 0 || HOLD.load(Ordering::Relaxed) || HOLD_FREEROAM.load(Ordering::Relaxed) {
-        return;
-    }
-    let mut u = UNTIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if u.is_none_or(|t| Instant::now() >= t) {
-        *u = None;
-        BLOCK.store(0, Ordering::SeqCst);
-        log!("nosave: guard down ({} save requests blocked so far)", BLOCKED.load(Ordering::Relaxed));
-    }
+    settle();
 }
 
 pub fn held() -> bool {
@@ -170,30 +190,51 @@ pub fn held() -> bool {
 /// (a save queued as the story programs come back is still refused), then drops unless held.
 pub fn hold_for_freeroam(on: bool, grace: u64) -> Result<(), String> {
     if on {
-        guard(0)?;
+        // the hold first: the tick must never see this guard without it
         HOLD_FREEROAM.store(true, Ordering::SeqCst);
+        if let Err(e) = guard(0) {
+            HOLD_FREEROAM.store(false, Ordering::SeqCst);
+            return Err(e);
+        }
     } else if HOLD_FREEROAM.swap(false, Ordering::SeqCst) {
         guard(grace)?;
     }
     Ok(())
 }
 
-/// Sets the "Block game saves" switch (settings load). Off just drops the hold; on puts the hooks in.
+/// Sets the "Block game saves" switch (settings load). Off just drops the hold; on puts the hooks
+/// in. When they cannot go in the switch still stays on: it is what settings.txt keeps, and a
+/// session without the hooks must not turn the saved default into "saves allowed".
 pub fn set_hold(on: bool) {
-    if on != HOLD.load(Ordering::Relaxed) {
+    if on == HOLD.load(Ordering::SeqCst) {
+        return;
+    }
+    if !on {
         let r = toggle_hold();
         crate::log!("nosave: hold from settings: {r}");
+        return;
+    }
+    HOLD.store(true, Ordering::SeqCst);
+    match guard(0) {
+        Ok(()) => crate::log!("nosave: hold from settings: {}", status()),
+        Err(e) => crate::log!("nosave: hold from settings: {e}; game saves are NOT blocked this session (the switch stays on in settings.txt)"),
     }
 }
 
 pub fn toggle_hold() -> String {
-    let on = !HOLD.load(Ordering::Relaxed);
+    let on = !HOLD.load(Ordering::SeqCst);
     if on {
+        // the hold first: the tick must never see this guard without it
+        HOLD.store(true, Ordering::SeqCst);
         if let Err(e) = guard(0) {
+            HOLD.store(false, Ordering::SeqCst);
             return e;
         }
+    } else {
+        HOLD.store(false, Ordering::SeqCst);
+        // now, not on the next tick: the answer below says whether saves are still blocked
+        settle();
     }
-    HOLD.store(on, Ordering::Relaxed);
     status()
 }
 
@@ -230,6 +271,33 @@ pub fn remove() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hold_keeps_the_guard_wanted() {
+        use super::want_block;
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        assert!(!want_block(false, None, now));
+        assert!(want_block(false, Some(now + Duration::from_secs(5)), now), "a timed guard with time left");
+        assert!(!want_block(false, Some(now), now), "its time is up");
+        assert!(want_block(true, Some(now), now), "guard(0) with the hold set: the tick keeps it");
+        assert!(want_block(true, None, now));
+    }
+
+    #[test]
+    fn the_saved_switch_survives_a_session_without_the_hooks() {
+        // no game here, so the hooks cannot go in: the switch from settings.txt still stays on
+        // (settings.txt is written from it), and turning it off by hand answers at once
+        super::set_hold(true);
+        assert!(super::held());
+        assert_eq!(super::BLOCK.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let said = super::toggle_hold();
+        assert!(!super::held());
+        assert!(said.contains(crate::lang::tr("allowed")), "{said}");
+        // by hand, without the hooks: refused and left off
+        let said = super::toggle_hold();
+        assert!(!super::held(), "{said}");
+    }
+
     #[test]
     fn stub_jump_skips_the_original_path() {
         let c = super::stub(0x1234);

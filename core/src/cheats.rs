@@ -56,6 +56,8 @@ const LIST: [Cheat; 41] = [
     Cheat::Car("emerus", 0x9132_b1fa_6b15_6c7c, 5.12),
     Cheat::Car("firetruk2", 0x9f17_4535_f077_6a5b, 9.94),
     Cheat::Car("inflatableflamingo", 0x3b2b_1267_72b9_9471, 2.26),
+    // 3.14 m is this cart's length, not pi (clippy stops the whole build on it otherwise)
+    #[allow(clippy::approx_constant)]
     Cheat::Car("golfcarthotrod", 0xb59f_fda0_14cf_5c1a, 3.14),
     Cheat::Car("mallard", 0xf9c6_1f0e_9075_2bed, 8.15),
     Cheat::Car("mobilityscooter", 0x3cbd_42c5_0f14_6e14, 1.46),

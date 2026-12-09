@@ -6,10 +6,13 @@
 //! is multiplied by the factor. Joints stay connected and the mesh between them stretches with
 //! them; limb thickness is unchanged. Face bones (children of SKEL_Head) and toes keep their
 //! offsets (head and feet stay their own size), fingers take 85%. The body is scaled about
-//! SKEL_ROOT, then lifted along entity z by (k - 1) * (root z - lowest foot z), measured by forward
-//! kinematics on this frame's pose, so the feet stay where the animation put them (no sinking or
-//! floating, crouches and jumps included). Calf and foot of each leg take their own factor so a
-//! higher foot (slope, step) also stays put. Any scaled ped sitting in a vehicle gets no lift.
+//! SKEL_ROOT, then lifted along entity z by exactly what the lowest foot would have moved: forward
+//! kinematics on this frame's pose, once as animated and once with the factor on every offset that
+//! will really be written (a bone with no translation lane keeps its length). The lift goes on
+//! SKEL_ROOT's own translation lane, else on the root's children; with neither the legs keep their
+//! length and only the upper body scales. So the feet stay where the animation put them (no
+//! sinking or floating, crouches and jumps included). Calf and foot of each leg take their own
+//! factor so a higher foot (slope, step) also stays put. A scaled ped sitting in a vehicle gets no lift.
 //! Lanes are written in bodyscale's skeleton hook (RVA 0x0429d220) before the update composes the
 //! pose; originals (incl. the "bone default" marker) are recorded and written back at 1.0x.
 
@@ -110,14 +113,89 @@ fn leg_side(name: &str) -> Option<usize> {
 /// vector by exactly `s` (rotations unchanged). Solve for the foot's original z:
 /// s = (foot - root - lift - k * (hip - root)) / (foot - hip). The lowest foot gets s = k; a foot
 /// higher up (uphill, on a step) would float for k > 1 and sink for k < 1 with plain k, so it gets
-/// more than k when tall and less when short.
+/// more than k when tall and less when short. (The case where every offset from the root down
+/// scales; `leg_scale` is the general one.)
 pub fn leg_factor(k: f32, lift: f32, root_z: f32, hip_z: f32, foot_z: f32) -> f32 {
     let leg = foot_z - hip_z;
-    if !(leg < -MIN_LEG) || ![k, lift, root_z, hip_z, foot_z].iter().all(|x| x.is_finite()) {
+    leg_scale(k, lift, &FootFk { foot: foot_z, hip_k: root_z + k * (hip_z - root_z), leg, leg_scaled: leg, root_q: QI }, true)
+}
+
+/// One link of a root-to-foot chain as the lift maths sees it: its offset from its parent (in the
+/// parent's frame), its rotation, and the share of the factor that will really be written on the
+/// offset (0 when the bone is not scaled or has no translation lane, so it keeps its length).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seg {
+    pub t: [f32; 3],
+    pub q: [f32; 4],
+    pub share: f32,
+}
+
+/// What scaling does to one foot, in entity space, before any lift.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FootFk {
+    /// Foot z as the animation has it.
+    pub foot: f32,
+    /// Hip z after the links from the root down to the thigh took the body factor (the foot
+    /// itself when the chain has no known hip).
+    pub hip_k: f32,
+    /// Hip-to-foot z as animated.
+    pub leg: f32,
+    /// The part of it that scales (each lower-leg link weighted by its share).
+    pub leg_scaled: f32,
+    /// Rotation of the root bone (for a lift written in the root's frame).
+    pub root_q: [f32; 4],
+}
+
+/// Forward kinematics of one chain (root first): links up to and including `hip` take the body
+/// factor `k` by their share, the links after it are the lower leg.
+pub(crate) fn foot_fk(chain: impl Iterator<Item = Seg>, hip: Option<usize>, k: f32) -> Option<FootFk> {
+    let (mut p0, mut pk, mut r) = ([0.0f32; 3], [0.0f32; 3], QI);
+    let (mut leg, mut leg_scaled, mut root_q, mut n) = (0.0f32, 0.0f32, QI, 0usize);
+    for (i, s) in chain.enumerate() {
+        let d = qrot(r, s.t);
+        p0 = [p0[0] + d[0], p0[1] + d[1], p0[2] + d[2]];
+        if hip.is_none_or(|h| i <= h) {
+            let f = 1.0 + (k - 1.0) * s.share;
+            pk = [pk[0] + d[0] * f, pk[1] + d[1] * f, pk[2] + d[2] * f];
+        } else {
+            leg += d[2];
+            leg_scaled += d[2] * s.share;
+        }
+        r = qmul(r, s.q);
+        if i == 0 {
+            root_q = r;
+        }
+        n = i + 1;
+    }
+    let out = FootFk { foot: p0[2], hip_k: pk[2], leg, leg_scaled, root_q };
+    (n > 0 && [out.foot, out.hip_k, out.leg, out.leg_scaled].iter().all(|x| x.is_finite())).then_some(out)
+}
+
+/// Where the foot ends (entity z, before the lift) when its lower leg takes factor `s`.
+pub(crate) fn foot_after(f: &FootFk, s: f32) -> f32 {
+    f.hip_k + f.leg + (s - 1.0) * f.leg_scaled
+}
+
+/// The lift (entity z) that puts the lowest foot back where the animation had it when every leg
+/// takes the body factor: its original z minus where scaling moved it. Positive for k > 1 (the
+/// longer legs push the body up), negative for k < 1. Capped at MAX_DROP per unit of factor.
+pub(crate) fn lift_for(feet: &[Option<FootFk>; 2], k: f32) -> f32 {
+    let low = feet.iter().flatten().min_by(|a, b| a.foot.total_cmp(&b.foot));
+    let cap = MAX_DROP * (k - 1.0).abs();
+    low.map_or(0.0, |f| (f.foot - foot_after(f, k)).clamp(-cap, cap))
+}
+
+/// Factor for one lower leg so that, with the body lifted by `lift`, its foot is back at its
+/// animated z: solve hip_k + lift + leg + (s - 1) * leg_scaled = foot. `lifted` says whether a
+/// lift can be written at all; without one the legs have to stay near their own length, so the
+/// allowed range reaches from 1 to k instead of sitting around k.
+pub(crate) fn leg_scale(k: f32, lift: f32, f: &FootFk, lifted: bool) -> f32 {
+    if !(f.leg_scaled < -MIN_LEG) || ![k, lift, f.foot, f.hip_k, f.leg].iter().all(|x| x.is_finite()) {
         return k;
     }
-    let s = (foot_z - root_z - lift - k * (hip_z - root_z)) / leg;
-    if s.is_finite() { s.clamp(k - LEG_SPREAD, k + LEG_SPREAD).max(0.5) } else { k }
+    let s = 1.0 + (f.foot - lift - f.hip_k - f.leg) / f.leg_scaled;
+    let (lo, hi) = if lifted { (k, k) } else { (k.min(1.0), k.max(1.0)) };
+    if s.is_finite() { s.clamp(lo - LEG_SPREAD, hi + LEG_SPREAD).max(0.5) } else { k }
 }
 
 // ---- settings and targets ----------------------------------------------------------------
@@ -476,6 +554,18 @@ struct Link {
     tdef: [f32; 3],
     rot: Option<u64>,
     qdef: [f32; 4],
+    /// Share of the factor `apply` writes on this link's offset (0: not scaled, or no lane).
+    share: f32,
+}
+/// What can take the lift.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Carrier {
+    /// SKEL_ROOT's own translation lane (entity space).
+    Root,
+    /// The scaled children of the root (the first link of every foot chain is one of them).
+    Tops,
+    /// Nothing: the legs keep their length.
+    None,
 }
 struct Foot {
     chain: Vec<Link>,
@@ -487,6 +577,9 @@ struct Lay {
     bones: Vec<Sb>,
     /// root .. foot, for each foot found
     feet: Vec<Foot>,
+    carrier: Carrier,
+    /// SKEL_ROOT's translation lane and rest offset, when it has a lane of its own
+    root: Option<(u64, [f32; 3])>,
     report: String,
 }
 #[derive(Default)]
@@ -592,47 +685,29 @@ fn floats(b: [u32; 3], def: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| if b[i] == MARK { def[i] } else { f32::from_bits(b[i]) })
 }
 
-/// Lift along entity z that keeps the lowest foot where it is: (k - 1) * (root z - foot z).
-/// Also per side: (root z, hip z, foot z) for `leg_factor`.
-type Legs = [Option<[f32; 3]>; 2];
-fn drop_of(pool: u64, l: &Lay, wrote: &HashMap<u64, ([u32; 3], [u32; 3])>) -> Option<([f32; 4], f32, Legs)> {
-    let mut best: Option<f32> = None;
-    let mut root_q = QI;
-    let mut legs: Legs = [None; 2];
+/// This frame's chains: each foot's forward kinematics, as animated and with the factor on the
+/// offsets that will be written. Reads the original offsets (not what `apply` wrote last frame).
+fn measure(pool: u64, l: &Lay, k: f32, wrote: &HashMap<u64, ([u32; 3], [u32; 3])>) -> [Option<FootFk>; 2] {
+    let mut feet = [None; 2];
     for foot in &l.feet {
-        let chain = &foot.chain;
-        let (mut p, mut r) = ([0.0f32; 3], QI);
-        let mut root_z = 0.0;
-        let mut hip_z = None;
-        for (i, b) in chain.iter().enumerate() {
-            let t = b.pos.and_then(|s| orig_of(pool + s, wrote)).map_or(b.tdef, |(_, o)| floats(o, b.tdef));
-            let q = b.rot.and_then(|s| read::<[u32; 4]>(pool + s)).and_then(|q| unit(std::array::from_fn(|j| if q[j] == MARK { b.qdef[j] } else { f32::from_bits(q[j]) }))).unwrap_or(b.qdef);
-            let d = qrot(r, t);
-            p = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
-            r = qmul(r, q);
-            if i == 0 {
-                root_z = p[2];
-                root_q = r;
-            }
-            if Some(i) == foot.hip {
-                hip_z = Some(p[2]);
-            }
-        }
-        if p.iter().all(|x| x.is_finite()) {
-            let drop = root_z - p[2];
-            best = Some(best.map_or(drop, |b: f32| b.max(drop)));
-            legs[foot.side.min(1)] = hip_z.map(|h| [root_z, h, p[2]]);
-        }
+        let segs = foot.chain.iter().map(|b| Seg {
+            t: b.pos.and_then(|s| orig_of(pool + s, wrote)).map_or(b.tdef, |(_, o)| floats(o, b.tdef)),
+            q: b.rot.and_then(|s| read::<[u32; 4]>(pool + s)).and_then(|q| unit(std::array::from_fn(|j| if q[j] == MARK { b.qdef[j] } else { f32::from_bits(q[j]) }))).unwrap_or(b.qdef),
+            share: b.share,
+        });
+        feet[foot.side.min(1)] = foot_fk(segs, foot.hip, k);
     }
-    best.map(|d| (root_q, d.clamp(0.0, MAX_DROP), legs))
+    feet
 }
 
 fn apply(pool: u64, l: &Lay, k: f32, still: bool, wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>) {
-    let (root_q, drop, legs) = drop_of(pool, l, wrote).unwrap_or((QI, 0.0, [None; 2]));
-    let lift = if still { 0.0 } else { (k - 1.0) * drop };
-    // seated: keep the plain factor (the feet rest on the vehicle floor, not the animation's ground)
-    let leg_k = legs.map(|g| g.filter(|_| !still).map_or(k, |[r, h, f]| leg_factor(k, lift, r, h, f)));
-    let lift_local = qrot(conj(root_q), [0.0, 0.0, lift]);
+    let feet = measure(pool, l, k, wrote);
+    // seated: no lift and the plain factor (the feet rest on the vehicle floor, not the animation's ground)
+    let lifted = l.carrier != Carrier::None && !still;
+    let lift = if lifted { lift_for(&feet, k) } else { 0.0 };
+    let leg_k = feet.map(|f| f.filter(|_| !still).map_or(k, |f| leg_scale(k, lift, &f, lifted)));
+    let root_q = feet.iter().flatten().next().map_or(QI, |f| f.root_q);
+    let lift_local = if l.carrier == Carrier::Tops { qrot(conj(root_q), [0.0, 0.0, lift]) } else { [0.0; 3] };
     if wrote.len() > 1024 {
         restore(wrote);
     }
@@ -655,6 +730,23 @@ fn apply(pool: u64, l: &Lay, k: f32, still: bool, wrote: &mut HashMap<u64, ([u32
         let nb = n.map(f32::to_bits);
         if write3(slot, cur, nb) {
             wrote.insert(slot, (o, nb));
+        }
+    }
+    // the root's own lane takes the lift along entity z (its parent is the entity)
+    if let (Carrier::Root, Some((lane, tdef))) = (l.carrier, l.root) {
+        let slot = pool + lane;
+        let Some((cur, o)) = orig_of(slot, wrote) else { return };
+        let t = floats(o, tdef);
+        let nb = if lift == 0.0 { o } else { [t[0], t[1], t[2] + lift].map(f32::to_bits) };
+        if !t.iter().all(|x| x.is_finite() && x.abs() < 3.0) || nb == cur {
+            return;
+        }
+        if write3(slot, cur, nb) {
+            if nb == o {
+                wrote.remove(&slot);
+            } else {
+                wrote.insert(slot, (o, nb));
+            }
         }
     }
 }
@@ -718,8 +810,11 @@ fn build(tracks: u64, s: u64) -> Option<Lay> {
     let tdef = |b: u32| read::<[f32; 4]>(defs + 0x50 * u64::from(b) + 0x10).map(|t| [t[0], t[1], t[2]]).filter(|t| t.iter().all(|x| x.is_finite() && x.abs() < 3.0));
     let qdef = |b: u32| read::<[f32; 4]>(defs + 0x50 * u64::from(b)).and_then(unit);
     let root = find(ROOT)?;
+    let root_lane = rec(root).and_then(|w| lane(w[0])).zip(tdef(root));
     let mut bones = Vec::new();
     let mut report = Vec::new();
+    // bone -> share of the factor its offset will be written with
+    let mut written: HashMap<u32, f32> = HashMap::default();
     for &(name, share) in SCALED {
         let Some(b) = find(name) else { continue };
         let w = rec(b)?;
@@ -727,6 +822,7 @@ fn build(tracks: u64, s: u64) -> Option<Lay> {
         match (lane(w[0]), tdef(b)) {
             (Some(pos), Some(t)) => {
                 bones.push(Sb { pos, tdef: t, share, top: parent(b) == Some(root), leg: leg_side(name) });
+                written.insert(b, share);
                 report.push(format!("{short}:T{}", if parent(b) == Some(root) { "^" } else { "" }));
             }
             _ => report.push(format!("{short}:-")),
@@ -745,7 +841,7 @@ fn build(tracks: u64, s: u64) -> Option<Lay> {
             if Some(c) == thigh {
                 hip_from_foot = Some(chain.len());
             }
-            chain.push(Link { pos: lane(w[0]), tdef: tdef(c).unwrap_or([0.0; 3]), rot: lane(w[1]), qdef: qdef(c).unwrap_or(QI) });
+            chain.push(Link { pos: lane(w[0]), tdef: tdef(c).unwrap_or([0.0; 3]), rot: lane(w[1]), qdef: qdef(c).unwrap_or(QI), share: written.get(&c).copied().unwrap_or(0.0) });
             if c == root {
                 ok = true;
                 break;
@@ -759,8 +855,27 @@ fn build(tracks: u64, s: u64) -> Option<Lay> {
             feet.push(Foot { chain, hip, side });
         }
     }
-    let report = format!("{} bones with a translation lane of {} named, {} foot chains (^ = takes the lift): {}", bones.len(), SCALED.len(), feet.len(), report.join(" "));
-    Some(Lay { bones, feet, report })
+    let carrier = carrier_of(root_lane.is_some(), &feet.iter().map(|f| f.chain.get(1).is_some_and(|l| l.share > 0.0)).collect::<Vec<_>>());
+    let how = match carrier {
+        Carrier::Root => "lift on the root's own lane",
+        Carrier::Tops => "lift on the root's children (^)",
+        Carrier::None => "NO lane can take the lift: legs keep their length, only the upper body scales",
+    };
+    let report = format!("{} bones with a translation lane of {} named, {} foot chains, {how}: ROOT:{} {}", bones.len(), SCALED.len(), feet.len(), if root_lane.is_some() { "T" } else { "-" }, report.join(" "));
+    Some(Lay { bones, feet, carrier, root: root_lane, report })
+}
+
+/// What takes the lift: the root's own translation lane when it has one; else the root's scaled
+/// children, but only when every foot chain starts with one (a pelvis without a lane would leave
+/// the legs behind while the spine rose); else nothing.
+fn carrier_of(root_lane: bool, first_link_scaled: &[bool]) -> Carrier {
+    if root_lane {
+        Carrier::Root
+    } else if !first_link_scaled.is_empty() && first_link_scaled.iter().all(|&x| x) {
+        Carrier::Tops
+    } else {
+        Carrier::None
+    }
 }
 
 fn bone_count(s: u64) -> Option<u32> {
@@ -884,6 +999,90 @@ mod tests {
         // a foot far up (ledge) is clamped to the spread
         assert!((leg_factor(1.3, 0.3, 1.0, 0.9, 0.6) - (1.3 + LEG_SPREAD)).abs() < 1e-5);
         assert!(leg_factor(0.7, -0.3, 1.0, 0.9, 0.0) >= 0.5);
+    }
+
+    /// A standing skeleton as this build has it: the root carries the hip height, the pelvis sits
+    /// on the root and has no translation lane, the legs hang off it.
+    fn leg(thigh_pitch: f32) -> Vec<Seg> {
+        let (s, c) = (thigh_pitch / 2.0).sin_cos();
+        vec![
+            Seg { t: [0.0, 0.0, -0.03], q: QI, share: 0.0 },
+            Seg { t: [0.0; 3], q: QI, share: 0.0 },
+            Seg { t: [0.06, 0.0, -0.09], q: [s, 0.0, 0.0, c], share: 1.0 },
+            Seg { t: [0.0, 0.0, -0.42], q: QI, share: 1.0 },
+            Seg { t: [0.0, 0.0, -0.41], q: QI, share: 1.0 },
+        ]
+    }
+
+    /// Foot z after `apply` wrote its factors and the lift: the same walk as the game's pose.
+    fn foot_z(chain: &[Seg], hip: usize, k: f32, leg_k: f32, lift: f32) -> f32 {
+        let (mut p, mut r) = ([0.0f32, 0.0, lift], QI);
+        for (i, s) in chain.iter().enumerate() {
+            let f = 1.0 + (if i > hip { leg_k } else { k } - 1.0) * s.share;
+            let d = qrot(r, s.t.map(|x| x * f));
+            p = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
+            r = qmul(r, s.q);
+        }
+        p[2]
+    }
+
+    #[test]
+    fn feet_stay_on_the_ground_when_the_pelvis_has_no_lane() {
+        // the 0.85x float / 1.15x sink: the pelvis has no translation lane in this build, so nothing
+        // took the lift and the legs grew down from a pelvis that stayed where it was
+        let chains = [leg(0.0), leg(0.5)];
+        let was: Vec<f32> = chains.iter().map(|c| foot_z(c, 2, 1.0, 1.0, 0.0)).collect();
+        assert!(was[1] > was[0] + 0.05, "the bent leg's foot is higher");
+        for k in STEPS {
+            let feet = [foot_fk(chains[0].iter().copied(), Some(2), k), foot_fk(chains[1].iter().copied(), Some(2), k)];
+            let lift = lift_for(&feet, k);
+            assert!((lift - (k - 1.0) * (0.09 + 0.42 + 0.41)).abs() < 1e-4, "k {k}: lift {lift}");
+            assert!(lift * (k - 1.0) >= 0.0, "taller lifts, shorter lowers");
+            for (i, c) in chains.iter().enumerate() {
+                let s = leg_scale(k, lift, &feet[i].unwrap(), true);
+                let now = foot_z(c, 2, k, s, lift);
+                assert!((now - was[i]).abs() < 1e-4, "k {k} foot {i}: {} -> {now}", was[i]);
+            }
+            // what the old code did (no lift written, plain k): the foot moves by the whole change
+            let old = foot_z(&chains[0], 2, k, k, 0.0);
+            assert!((old - was[0] + lift).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn without_a_lift_the_legs_keep_their_length() {
+        let c = leg(0.0);
+        let was = foot_z(&c, 2, 1.0, 1.0, 0.0);
+        for k in [0.7f32, 0.85, 1.15, 1.3] {
+            let f = foot_fk(c.iter().copied(), Some(2), k).unwrap();
+            let s = leg_scale(k, 0.0, &f, false);
+            assert!((s - 1.0).abs() < 0.05, "k {k}: {s}");
+            assert!((foot_z(&c, 2, k, s, 0.0) - was).abs() < 1e-4, "k {k}");
+        }
+    }
+
+    #[test]
+    fn lift_goes_on_the_root_lane_first() {
+        assert_eq!(carrier_of(true, &[false, false]), Carrier::Root);
+        assert_eq!(carrier_of(false, &[true, true]), Carrier::Tops);
+        assert_eq!(carrier_of(false, &[true, false]), Carrier::None, "one leg would stay behind");
+        assert_eq!(carrier_of(false, &[]), Carrier::None);
+    }
+
+    #[test]
+    fn foot_maths_limits() {
+        // a chain with no known hip scales as a whole; the lift is capped
+        let c = leg(0.0);
+        let f = foot_fk(c.iter().copied(), None, 1.3).unwrap();
+        assert_eq!((f.leg, f.leg_scaled), (0.0, 0.0));
+        assert_eq!(leg_scale(1.3, 0.2, &f, true), 1.3);
+        assert!(foot_fk(std::iter::empty(), None, 1.3).is_none());
+        let mut bad = leg(0.0);
+        bad[3].t[2] = f32::NAN;
+        assert!(foot_fk(bad.iter().copied(), Some(2), 1.3).is_none());
+        let far = FootFk { foot: -9.0, hip_k: 0.0, leg: -9.0, leg_scaled: -9.0, root_q: QI };
+        assert!((lift_for(&[Some(far), None], 1.1) - MAX_DROP * 0.1).abs() < 1e-5);
+        assert_eq!(lift_for(&[None, None], 1.3), 0.0);
     }
 
     #[test]

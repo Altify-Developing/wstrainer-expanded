@@ -2942,39 +2942,138 @@ pub fn search_remote(text: &str) -> String {
 }
 
 /// devcmd `menu <key>`: up | down | left | right | select | back | open | close | rows, any key
-/// `remote` takes, or `menu goto <section> <row>` (case-insensitive parts of the English labels;
-/// row may be omitted). Lets testers drive HUD, FOV, Cheats and handling Extras rows by script.
-pub fn devcmd(w: &[&str]) -> String {
+/// `remote` takes, or `menu goto <section> [row]` (case-insensitive English labels, or `#<id>`
+/// for a row by its number). Lets testers drive HUD, FOV, Cheats and handling Extras rows by script.
+pub fn devcmd(g: &Game, w: &[&str]) -> String {
     match w {
-        ["goto", section, row @ ..] => goto(section, &row.join(" ")),
+        ["goto", rest @ ..] if !rest.is_empty() => goto(g, rest),
         ["select"] => remote("run"),
         [k] => remote(k),
-        _ => "usage: menu up|down|left|right|select|back|open|close|rows | menu goto <section> [row]".into(),
+        _ => "usage: menu up|down|left|right|select|back|open|close|rows | menu goto <section> [row | #id]".into(),
     }
 }
 
-fn goto(section: &str, row: &str) -> String {
-    let (sq, rq) = (section.to_ascii_lowercase(), row.to_ascii_lowercase());
-    let Some(k) = SECTIONS.iter().position(|x| x.0.eq_ignore_ascii_case(section)).or_else(|| SECTIONS.iter().position(|x| x.0.to_ascii_lowercase().contains(&sq))) else {
-        return format!("no section {section}");
-    };
+/// Lower case, single spaces: how `menu goto` compares names (a devcmd line arrives as words).
+fn plain(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// `menu goto` words: the section they start with and the row words left over. Section names
+/// have up to five words ("Vehicle tuning", "Money & Jason & Lucia"): the longest run of leading
+/// words that is a section's whole name wins, then the longest that starts one, then the longest
+/// that is part of one. (Taking only the first word sent `menu goto vehicle tuning flip` to
+/// Vehicles and looked for a row "tuning flip" there.)
+fn goto_target(words: &[&str]) -> Option<(usize, String)> {
+    let names: Vec<String> = SECTIONS.iter().map(|x| plain(x.0)).collect();
+    let tiers: [&dyn Fn(&str, &str) -> bool; 3] = [&|n, q| n == q, &|n, q| n.starts_with(q), &|n, q| n.contains(q)];
+    for hit in tiers {
+        for n in (1..=words.len()).rev() {
+            let q = plain(&words[..n].join(" "));
+            if let Some(k) = names.iter().position(|name| hit(name, &q)) {
+                return Some((k, words[n..].join(" ")));
+            }
+        }
+    }
+    None
+}
+
+/// The row a typed name names exactly, among English labels: the whole label, then the label
+/// without its value ("Time scale: game" is "time scale", a section row is its name without the
+/// arrow).
+fn pick_exact(labels: &[String], query: &str) -> Option<usize> {
+    let q = plain(query);
+    let full: Vec<String> = labels.iter().map(|l| plain(l)).collect();
+    let bare: Vec<String> = labels.iter().map(|l| plain(&row_view(l.clone()).0)).collect();
+    let name: Vec<&str> = bare.iter().map(|l| l.split(':').next().unwrap_or(l).trim()).collect();
+    full.iter().position(|l| *l == q).or_else(|| bare.iter().position(|l| *l == q)).or_else(|| name.iter().position(|l| *l == q))
+}
+
+/// The first label that starts with the typed words, else the first that contains them.
+fn pick_loose(labels: &[String], query: &str) -> Option<usize> {
+    let q = plain(query);
+    let full: Vec<String> = labels.iter().map(|l| plain(l)).collect();
+    full.iter().position(|l| l.starts_with(&q)).or_else(|| full.iter().position(|l| l.contains(&q)))
+}
+
+fn pick_row(labels: &[String], query: &str) -> Option<usize> {
+    pick_exact(labels, query).or_else(|| pick_loose(labels, query))
+}
+
+/// Why a section's row is not shown right now (`applies`).
+fn why_hidden(i: usize) -> &'static str {
+    match i {
+        32 => "no advanced tracker in this car",
+        30 => "needs a damaged car you are in or beside",
+        36 => "needs a car on its side or roof",
+        37 | 38 | 39 | 40 | 12 | 14..=19 | 33 | 121 => "needs a car you are in or beside",
+        67..=70 | 72 => "get in a vehicle first",
+        23 => "you are not wanted",
+        29 => "you are not hurt",
+        53 => "no mission route",
+        74 => "no waypoint on the map",
+        78 => "you are not playing as someone else",
+        90 => "your clothes are on",
+        48 => "you have no bodyguards",
+        t if (crate::weaponmods::SLOT0..crate::weaponmods::END).contains(&t) => "the weapon in your hand has no such attachment",
+        t if (crate::plugin::BASE..crate::plugin::END).contains(&t) => "no plugin row there",
+        _ => "not shown here",
+    }
+}
+
+fn goto(g: &Game, words: &[&str]) -> String {
+    let Some((k, row)) = goto_target(words) else { return format!("no section {}", words.join(" ")) };
+    // which rows a section shows follows where you are (in a car, wanted, hurt); the menu looks
+    // once a second while open and every 2 s while shut, so a `goto` right after getting into a
+    // car missed that car's rows: look now
+    if let Some(h) = sense(g) {
+        *HERE.lock().unwrap() = h;
+    }
     if !is_open() {
         remote("open");
     }
     let mut m = MENU.lock().unwrap();
-    go_to(&mut m, parent(k), Row::Section(k));
+    goto_in(&mut m, k, &row)
+}
+
+/// Opens section `k` in the menu and selects the row `row` names (empty: the first row).
+fn goto_in(m: &mut Menu, k: usize, row: &str) -> String {
+    end_search(m);
+    go_to(m, parent(k), Row::Section(k));
     m.section = Some(k);
-    rebuild(&mut m);
+    rebuild(m);
     m.sel.push(0);
-    if !rq.is_empty() {
-        let labels: Vec<String> = m.rows.iter().map(|r| row_label(&m, r).to_ascii_lowercase()).collect();
-        match labels.iter().position(|l| l.starts_with(&rq)).or_else(|| labels.iter().position(|l| l.contains(&rq))) {
-            Some(i) => *m.sel.last_mut().unwrap() = i,
-            None => return format!("{}: no row {row}", SECTIONS[k].0),
+    let english = |m: &Menu, r: &Row| crate::lang::english(|| row_label(m, r));
+    if !row.trim().is_empty() {
+        let all = SECTIONS[k].2;
+        let shown: Vec<String> = m.rows.iter().map(|r| english(m, r)).collect();
+        let every: Vec<String> = all.iter().map(|&i| english(m, &item_row(i))).collect();
+        let by_id = row.trim().strip_prefix('#').and_then(|n| n.parse::<usize>().ok());
+        // a row named exactly wins over one that only contains the words, also when it is hidden
+        // right now ("heal" is Heal, hidden at full health, not "Fast health regen")
+        let (at, hidden) = match by_id {
+            Some(id) => (m.rows.iter().position(|r| row_id(r) == id), all.iter().position(|&i| i == id)),
+            None => match (pick_exact(&shown, row), pick_exact(&every, row)) {
+                (Some(i), _) => (Some(i), None),
+                (None, Some(n)) => (None, Some(n)),
+                (None, None) => (pick_loose(&shown, row), pick_loose(&every, row)),
+            },
+        };
+        match (at, hidden) {
+            (Some(i), _) => *m.sel.last_mut().unwrap() = i,
+            (None, Some(n)) => return format!("{}: row {} is hidden right now ({})", SECTIONS[k].0, row_view(every[n].clone()).0, why_hidden(all[n])),
+            (None, None) => return format!("{}: no row {row}", SECTIONS[k].0),
         }
     }
     let sel = *m.sel.last().unwrap();
-    format!("{} > {}", SECTIONS[k].0, m.rows.get(sel).map_or(String::new(), |r| row_label(&m, r)))
+    format!("{} > {}", SECTIONS[k].0, m.rows.get(sel).map_or(String::new(), |r| row_label(m, r)))
+}
+
+/// A row's number as SECTIONS lists it (a section row is SUB + its section).
+fn row_id(r: &Row) -> usize {
+    match r {
+        Row::Section(k) => SUB + k,
+        r => row_key(r),
+    }
 }
 
 pub fn remote(what: &str) -> String {
@@ -3244,6 +3343,116 @@ mod tests {
         assert!([43, 105, 106, 143, 41, 55, 56, 46, 66, 83, 84, 52, 31, 12, 64].iter().all(|i| all.contains(i) || *i == 42));
         assert_eq!((step1(0, 4, true), step1(0, 4, false), step1(4, 4, true), step1(1, 4, false), step1(3, 4, false)), (1, 4, 1, 4, 2));
         assert!(slider(29).is_none() && slider(31) == Some((None, HOURS)));
+    }
+
+    #[test]
+    fn goto_finds_sections_with_several_words() {
+        let at = |w: &[&str]| goto_target(w).map(|(k, row)| (SECTIONS[k].0, row));
+        assert_eq!(at(&["vehicle", "tuning", "flip", "upright"]), Some(("Vehicle tuning", "flip upright".into())), "not Vehicles > tuning flip upright");
+        assert_eq!(at(&["Vehicles", "vehicle", "tuning"]), Some(("Vehicles", "vehicle tuning".into())));
+        assert_eq!(at(&["money", "&", "jason", "&", "lucia", "jason"]), Some(("Money & Jason & Lucia", "jason".into())));
+        assert_eq!(at(&["body", "sizes"]), Some(("Body sizes", String::new())), "the longest name wins");
+        assert_eq!(at(&["Body", "weight"]), Some(("Body", "weight".into())));
+        assert_eq!(at(&["tuning"]), Some(("Vehicle tuning", String::new())), "part of a name still works");
+        assert_eq!(at(&["tele", "sky"]), Some(("Teleport", "sky".into())));
+        assert_eq!(at(&["nowhere", "x"]), None);
+        for (k, s) in SECTIONS.iter().enumerate() {
+            let words: Vec<&str> = s.0.split_whitespace().collect();
+            assert_eq!(goto_target(&words).map(|t| t.0), Some(k), "{}", s.0);
+        }
+    }
+
+    #[test]
+    fn goto_picks_the_named_row() {
+        let l: Vec<String> = ["Sky: 300 m up with a parachute", "Sky in vehicle: 300 m up", "Vehicle tuning  \u{25b8}", "Vehicle looks  \u{25b8}", "Time scale: game", "Noclip: off", "Heal"].map(String::from).to_vec();
+        assert_eq!(pick_row(&l, "sky in vehicle"), Some(1), "the name before the value");
+        assert_eq!(pick_row(&l, "SKY"), Some(0));
+        assert_eq!(pick_row(&l, "vehicle looks"), Some(3));
+        assert_eq!(pick_row(&l, "time scale: game"), Some(4), "the whole label");
+        assert_eq!(pick_row(&l, "noclip"), Some(5));
+        assert_eq!(pick_row(&l, "parachute"), Some(0), "part of a label");
+        assert_eq!(pick_row(&l, "veh"), Some(2), "the first that starts with it");
+        assert_eq!(pick_row(&l, "boat"), None);
+    }
+
+    /// Every row of every section, by its English label and by its number: `menu goto` lands on
+    /// it when the section shows it, and says it is hidden when it does not.
+    #[test]
+    fn goto_reaches_every_row() {
+        let mut m = MENU.lock().unwrap();
+        let (mut shown, mut hidden) = (0, 0);
+        for (k, (name, _, rows)) in SECTIONS.iter().enumerate() {
+            assert!(goto_in(&mut m, k, "").starts_with(&format!("{name} > ")), "{name}");
+            assert_eq!(m.section, Some(k));
+            for &i in rows.iter() {
+                let label = crate::lang::english(|| row_label(&m, &item_row(i)));
+                let here = *HERE.lock().unwrap();
+                for query in [label.clone(), format!("#{i}")] {
+                    if query.trim().is_empty() {
+                        continue;
+                    }
+                    let out = goto_in(&mut m, k, &query);
+                    if applies(i, &here) {
+                        let at = m.rows.get(*m.sel.last().unwrap()).map(row_id);
+                        assert_eq!((m.section, at), (Some(k), Some(i)), "menu goto {name} {query} -> {out}");
+                        shown += 1;
+                    } else {
+                        assert!(out.contains("hidden right now"), "menu goto {name} {query} -> {out}");
+                        hidden += 1;
+                    }
+                }
+            }
+        }
+        assert!(shown > 600 && hidden > 20, "{shown} shown, {hidden} hidden");
+        // a row no section has
+        assert_eq!(goto_in(&mut m, 0, "no such row"), "Player: no row no such row");
+        assert_eq!(goto_in(&mut m, 0, "#99999"), "Player: no row #99999");
+        go_to(&mut m, None, Row::Search);
+    }
+
+    /// Every block of row numbers a module owns: none overlaps another, and every row a section
+    /// lists falls in exactly one (a row in two blocks would get the wrong module's label and action).
+    #[test]
+    fn row_number_blocks_do_not_overlap() {
+        use crate::*;
+        let mut blocks = vec![
+            ("root rows", 0, ROOT.len()),
+            ("toggles", TOGGLE, TOGGLE + toggles::NAMES.len()),
+            ("handling page", 150, 160),
+            ("body sizes", bodyscale::ACTIONS, bodyscale::RESET + 4),
+            ("skin", bodyscale::SKIN[0], bodyscale::SKIN[bodyscale::SKIN.len() - 1] + 1),
+            ("race", race::ID, race::ID + 1),
+            ("director", director::BASE, director::END),
+            ("partner", PARTNER_SET, PARTNER_CLEAR + 1),
+            ("sections", SUB, SUB + SECTIONS.len()),
+            ("actions", actions::BASE, actions::END),
+            ("moves", moves::BASE, moves::END),
+            ("height", height::BASE, height::END),
+            ("story", storyx::BASE, storyx::END),
+            ("robbery", robbery::BASE, robbery::END),
+            ("combat", combat::BASE, combat::END),
+            ("racers", racers::BASE, racers::END),
+            ("extras", worldx::EXT_BASE, worldx::EXT_END),
+            ("face", bodyscale::FACE_BASE, bodyscale::FACE_END),
+            ("dances", dances::BASE, dances::END),
+            ("events", events::BASE, events::END),
+            ("plugins", plugin::BASE, plugin::END),
+        ];
+        blocks.sort_by_key(|b| b.1);
+        for w in blocks.windows(2) {
+            assert!(w[0].1 < w[0].2 && w[0].2 <= w[1].1, "{:?} runs into {:?}", w[0], w[1]);
+        }
+        assert!(bodyscale::CLIP.iter().all(|&i| (bodyscale::ACTIONS..bodyscale::RESET + 4).contains(&i)));
+        for (name, _, rows) in SECTIONS.iter() {
+            for &i in rows.iter() {
+                let n = blocks.iter().filter(|b| (b.1..b.2).contains(&i)).count();
+                assert_eq!(n, 1, "{name}: row {i} is in {n} blocks");
+            }
+        }
+        // inside the extras block each module's own block is checked in worldx; the ids each module lists are its own
+        for (ids, lo, hi) in [(&trainerx::IDS[..], trainerx::BASE, trainerx::END), (&trainerfx::IDS[..], trainerfx::BASE, trainerfx::END), (&tpx::IDS[..], tpx::BASE, tpx::END), (&racers::IDS[..], racers::BASE, racers::END), (&storyx::IDS[..], storyx::BASE, storyx::END), (&dances::IDS[..], dances::BASE, dances::END)] {
+            assert!(ids.iter().all(|i| (lo..hi).contains(i)) && ids.len() == hi - lo, "{lo}..{hi}");
+        }
     }
 
     #[test]

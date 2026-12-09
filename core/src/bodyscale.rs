@@ -944,10 +944,16 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
         ["size", p, k] => match (p.parse::<usize>(), k.parse::<u8>()) {
             (Ok(p), Ok(k)) if p < N => {
                 let m = MODEL[0].load(Ordering::Relaxed);
+                // before the player is known the sizes went to model 0, which nobody has
+                if m == 0 {
+                    return "no player".into();
+                }
                 let mut st = STORE.lock().unwrap();
                 let e = st.get_or_insert_with(HashMap::default).entry(m).or_insert(DEF);
-                let (lo, hi, _) = range(p);
-                e[p] = k.clamp(lo as u8, hi as u8);
+                // the answer names the step that was stored, not the one typed (`size 0 200`
+                // stored the top step and answered with step 200 wrapped round the table)
+                let k = size_step(p, k);
+                e[p] = k;
                 drop(st);
                 publish();
                 ensure_hook(g);
@@ -1041,11 +1047,17 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
         ["weapon", rest @ ..] => crate::weaponmods::devcmd(rest),
         ["pedtest", rest @ ..] => crate::pedtest::devcmd(g, rest),
         ["stress", rest @ ..] => crate::stress::devcmd(g, rest),
-        ["menu", rest @ ..] => crate::menu::devcmd(rest),
+        ["menu", rest @ ..] => crate::menu::devcmd(g, rest),
         ["tpv" | "tpwpv" | "sky" | "skyv" | "tpnear" | "map", ..] => crate::tpx::run_line(g, &w),
         ["mark", ..] => String::new(),
         _ => "unknown".into(),
     }
+}
+
+/// The stored step `size <part> <k>` gives: `k` held inside the part's range.
+fn size_step(part: usize, k: u8) -> u8 {
+    let (lo, hi, _) = range(part);
+    k.clamp(lo as u8, hi as u8)
 }
 
 /// Track table and skeleton of each target's last update (heap objects that outlive the call).
@@ -1155,7 +1167,12 @@ pub fn skin_run(g: &Game, i: usize) -> String {
         && let Some(p) = crate::game::world_position(me)
     {
         let near = crate::people::peds_near(g, me, p, 10.0);
-        let n = near.iter().filter(|&&e| e != me).map(|&e| skin_on(g, e, &w)).count();
+        // a loop, not map().count(): counting an iterator is allowed to skip the closure
+        let mut n = 0;
+        for &e in near.iter().filter(|&&e| e != me) {
+            skin_on(g, e, &w);
+            n += 1;
+        }
         out = format!("{out} (+{n} nearby)");
     }
     out
@@ -2852,6 +2869,8 @@ mod tests {
         assert_eq!(parse_code("junk"), (DEF, FDEF));
         // two peds get two slots; the defaults free a slot
         let (a, b) = (0x7000_0000u64, 0x7000_1000u64);
+        let leads = || [0, 1].map(|w| (TARGET[w].load(Ordering::Relaxed), FACTOR[w][0].load(Ordering::Relaxed), FFACTOR[w][3].load(Ordering::Relaxed)));
+        let before = leads();
         assert!(set_ped_sizes(a, 0, Some(&code)) && set_ped_sizes(b, 0, Some(&code)));
         let slot = |ped: u64| (2..SLOTS).find(|&w| TARGET[w].load(Ordering::Relaxed) == ped + 0x40);
         let (sa, sb) = (slot(a).unwrap(), slot(b).unwrap());
@@ -2863,7 +2882,7 @@ mod tests {
         assert_eq!(slot(a), None, "freed");
         assert!(set_ped_sizes(b, 0, Some(&sizes_code(&DEF, &FDEF))));
         assert_eq!(slot(b), None, "the defaults free it too");
-        assert_eq!(TARGET[0].load(Ordering::Relaxed) & 0, 0, "you and the partner untouched");
+        assert_eq!(leads(), before, "you and the partner untouched");
     }
 
     #[test]
@@ -3104,6 +3123,20 @@ mod tests {
         assert!(STEPS.windows(2).all(|w| w[0] < w[1]));
         assert!(STEPS.len() <= 16);
         assert_eq!(RESET, ACTIONS + 2 * N);
+    }
+
+    #[test]
+    fn size_command_reports_the_step_it_stored() {
+        // `size 0 200`: the top step is stored, and the answer is its factor (10x), not the
+        // factor of step 200 wrapped round the table
+        let top = size_step(0, 200);
+        assert_eq!(usize::from(top), STEPS.len() - 1);
+        assert_eq!(value(0, usize::from(top)), 10.0);
+        assert_ne!(value(0, 200), 10.0, "what the answer used to show");
+        assert_eq!(size_step(0, 3), 3);
+        assert_eq!(usize::from(size_step(LIFT, 200)), LIFT_MAX);
+        let (lo, hi, _) = range(N - 1);
+        assert_eq!((usize::from(size_step(N - 1, 0)), usize::from(size_step(N - 1, 99))), (lo, hi));
     }
 
     #[test]

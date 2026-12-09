@@ -94,6 +94,15 @@ pub fn pass(g: &Game) -> String {
         return tr("already passing the mission").into();
     }
     let started = crate::background(|| {
+        // also when a skip panics (the job's panic is caught and logged): without this every
+        // later /passmission answered "already passing the mission" until the game was restarted
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                PASSING.store(false, Ordering::SeqCst);
+            }
+        }
+        let _done = Done;
         let mut n = 0;
         let why = loop {
             if crate::stopping() {
@@ -121,7 +130,6 @@ pub fn pass(g: &Game) -> String {
         // keep the guard up past the pass screen and the flow controller's save
         let _ = crate::nosave::guard(AFTER_PASS);
         log!("storyx: pass mission: {n} skips, stopped: {why}");
-        PASSING.store(false, Ordering::SeqCst);
     });
     if !started {
         PASSING.store(false, Ordering::SeqCst);

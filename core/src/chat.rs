@@ -49,9 +49,10 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 86] = [
+const COMMANDS: [&str; 93] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "callcar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "face", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
+    "passmission", "skipobj", "unlock", "maxskills", "nosave", "freeroam", "perf",
     // dev verbs (bodyscale::run_line, director, moves, ...)
     "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole",
 ];
@@ -64,7 +65,7 @@ const HELP: [&str; 10] = [
     "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
     "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
     "/flip auto, /loadout save|load <n>, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
-    "/sky, /skyv (300 m up; in vehicle), /tpv [x y z] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /map (Altify M.A.P)",
+    "/sky, /skyv (300 m up; in vehicle), /tpv [x y z [heading]] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /map (Altify M.A.P)",
     "/lua <code> (one line of Lua), /luarun <file> (scripts/<file>.lua), /luastop, /luaconsole (the Lua console window, F4)",
     "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
 ];
@@ -413,19 +414,41 @@ fn delete_vehicle(g: &Game) -> String {
     tr("vehicle deleted").into()
 }
 
-fn teleport(g: &Game, args: &[&str]) -> String {
-    let Some((ped, ..)) = me(g) else { return tr("no player").into() };
+/// Where `/tp <words>` goes.
+#[derive(Debug, PartialEq)]
+enum Tp {
+    Waypoint,
+    Objective,
+    Coords([f32; 3]),
+    /// Index into teleports::PLACES.
+    Place(usize),
+    Unknown,
+}
+
+/// Three numbers are a point however they were typed (`1 2 3`, `1,2,3`, `1, 2, 3`): only the
+/// three-word form used to count, so `/tp 1,2,3` looked for a landmark called "1,2,3".
+fn tp_target(args: &[&str]) -> Tp {
     match args {
-        [] | ["waypoint" | "wp" | "marker" | "map"] => crate::menu::teleport_waypoint(g, ped),
-        ["objective" | "mission"] => row(g, "To mission objective"),
-        [_, _, _] if crate::teleports::parse_coords(&args.join(" ")).is_some() => crate::teleports::to_coords(g, &args.join(" ")),
+        [] | ["waypoint" | "wp" | "marker" | "map"] => Tp::Waypoint,
+        ["objective" | "mission"] => Tp::Objective,
         _ => {
             let q = args.join(" ");
-            match best_match(&crate::teleports::PLACES, &q) {
-                Some(i) => crate::teleports::go(g, crate::teleports::IDS[i]),
-                None => format!("no landmark like {q}: {}", crate::teleports::PLACES.join(", ")),
+            match crate::teleports::parse_coords(&q) {
+                Some(p) => Tp::Coords(p),
+                None => best_match(&crate::teleports::PLACES, &q).map_or(Tp::Unknown, Tp::Place),
             }
         }
+    }
+}
+
+fn teleport(g: &Game, args: &[&str]) -> String {
+    let Some((ped, ..)) = me(g) else { return tr("no player").into() };
+    match tp_target(args) {
+        Tp::Waypoint => crate::menu::teleport_waypoint(g, ped),
+        Tp::Objective => row(g, "To mission objective"),
+        Tp::Coords(p) => crate::teleports::to_point(g, p, &format!("{:.1}, {:.1}, {:.1}", p[0], p[1], p[2])),
+        Tp::Place(i) => crate::teleports::go(g, crate::teleports::IDS[i]),
+        Tp::Unknown => format!("no landmark like {}: {}", args.join(" "), crate::teleports::PLACES.join(", ")),
     }
 }
 
@@ -490,7 +513,8 @@ fn pick_and_run(g: &Game, list_out: &str, args: &[&str], what: &str, run: impl F
 }
 
 fn set_key(arg: &str) -> String {
-    let k = match arg {
+    // typed with Shift or Caps Lock it is still the T key ("T" was read as a bad hex number)
+    let k = match arg.trim().to_ascii_lowercase().as_str() {
         "slash" | "/" => Some(SLASH),
         "t" => Some(T),
         h => u16::from_str_radix(h.trim_start_matches("0x"), 16).ok().filter(|v| (0x30..=0xfe).contains(v)),
@@ -651,9 +675,9 @@ fn run(g: &Game, line: &str) -> String {
         ("plate", _) => crate::vehlooks::plate_cmd(g, rest),
         ("gears", [] | ["list"]) => crate::bodyscale::run_line(g, "handling gears"),
         ("gears", _) => crate::bodyscale::run_line(g, &format!("handling gears {rest}")),
-        ("loadout", ["save", n]) => n.parse::<usize>().map_or("usage: /loadout save|load <n>".into(), |n| crate::trainerx::save_loadout(n.saturating_sub(1))),
-        ("loadout", ["load", n]) => n.parse::<usize>().map_or("usage: /loadout save|load <n>".into(), |n| crate::trainerx::load_loadout(g, n.saturating_sub(1))),
-        ("loadout", _) => "usage: /loadout save|load <n>".into(),
+        ("loadout", ["save", n]) if loadout_slot(n).is_some() => crate::trainerx::save_loadout(loadout_slot(n).unwrap_or(0)),
+        ("loadout", ["load", n]) if loadout_slot(n).is_some() => crate::trainerx::load_loadout(g, loadout_slot(n).unwrap_or(0)),
+        ("loadout", _) => format!("usage: /loadout save|load <1-{}>", crate::trainerx::LOADOUT_SLOTS),
         ("giveall", _) => crate::people::give_weapons(g),
         ("forcefield", _) => crate::trainerx::toggle_force_field(g),
         ("timescale", [x, ..]) => match x.trim_end_matches('x').parse::<f32>() {
@@ -683,6 +707,12 @@ fn run(g: &Game, line: &str) -> String {
             r => r,
         },
     }
+}
+
+/// `/loadout save|load <n>`: slot n of 1..=LOADOUT_SLOTS as an index. Slot 0, 4 and up used to
+/// wrap around (0 and 4 both wrote over slot 1).
+fn loadout_slot(n: &str) -> Option<usize> {
+    n.parse::<usize>().ok().filter(|n| (1..=crate::trainerx::LOADOUT_SLOTS).contains(n)).map(|n| n - 1)
 }
 
 /// trainerx time scale step nearest to x (0 = 1.0x, then 0.8 .. 0.1).
@@ -825,6 +855,30 @@ mod tests {
     }
 
     #[test]
+    fn loadout_slots_are_one_to_three() {
+        assert_eq!(loadout_slot("1"), Some(0));
+        assert_eq!(loadout_slot("3"), Some(2));
+        assert_eq!(loadout_slot("0"), None, "was slot 1");
+        assert_eq!(loadout_slot("4"), None, "was slot 1");
+        assert_eq!(loadout_slot("x"), None);
+        assert_eq!(loadout_slot("-1"), None);
+    }
+
+    #[test]
+    fn tp_reads_points_however_they_are_typed() {
+        assert_eq!(tp_target(&[]), Tp::Waypoint);
+        assert_eq!(tp_target(&["wp"]), Tp::Waypoint);
+        assert_eq!(tp_target(&["mission"]), Tp::Objective);
+        assert_eq!(tp_target(&["100", "-200.5", "30"]), Tp::Coords([100.0, -200.5, 30.0]));
+        assert_eq!(tp_target(&["100,-200.5,30"]), Tp::Coords([100.0, -200.5, 30.0]), "one word with commas");
+        assert_eq!(tp_target(&["100,", "-200.5,", "30"]), Tp::Coords([100.0, -200.5, 30.0]));
+        assert_eq!(tp_target(&["100,-200.5", "30"]), Tp::Coords([100.0, -200.5, 30.0]));
+        assert_eq!(tp_target(&["strip", "club"]), Tp::Place(crate::teleports::PLACES.iter().position(|p| *p == "Strip club").unwrap()));
+        assert_eq!(tp_target(&["1,2"]), Tp::Unknown);
+        assert_eq!(tp_target(&["zzzzzz"]), Tp::Unknown);
+    }
+
+    #[test]
     fn keys_type_characters() {
         assert_eq!(char_of(0x41, false), Some('a'));
         assert_eq!(char_of(0x41, true), Some('A'));
@@ -845,6 +899,28 @@ mod tests {
         assert_eq!(complete("/zzz").0, "/zzz");
         let (b, _) = complete("/giv");
         assert_eq!(b, "/give", "common prefix of givecar and giveweapon");
+    }
+
+    #[test]
+    fn every_command_in_help_completes() {
+        // the story commands were in /help but Tab did not know them
+        let mut n = 0;
+        for line in HELP {
+            for (i, _) in line.match_indices('/') {
+                if line[..i].chars().next_back().is_some_and(|c| !matches!(c, ' ' | '(')) {
+                    continue;
+                }
+                let name: String = line[i + 1..].chars().take_while(char::is_ascii_lowercase).collect();
+                if name.is_empty() {
+                    continue;
+                }
+                assert!(COMMANDS.contains(&name.as_str()), "/{name} is in /help but not in COMMANDS");
+                n += 1;
+            }
+        }
+        assert!(n > 70, "{n}");
+        assert_eq!(complete("/passm").0, "/passmission ");
+        assert_eq!(complete("/freer").0, "/freeroam ");
     }
 
     #[test]
@@ -873,6 +949,10 @@ mod tests {
         let _key = key_lock();
         assert_eq!(set_key("t"), "chat opens with T");
         assert_eq!(to_settings(), "chat_key=54\n");
+        assert_eq!(set_key("Slash"), "chat opens with /");
+        assert_eq!(set_key("T"), "chat opens with T", "typed with Shift");
+        assert_eq!(set_key("0X54"), "chat opens with T");
+        assert!(set_key("zz").starts_with("chat key: T"), "junk changes nothing");
         from_settings(Some("bf"));
         assert_eq!(KEY.load(Ordering::Relaxed), SLASH);
         from_settings(Some("5"));
