@@ -22,7 +22,7 @@ pub mod abi {
 
     /// Major changes break plugins; minor ones only add fields at the end of `Api`.
     pub const ABI_MAJOR: u32 = 1;
-    pub const ABI_MINOR: u32 = 4;
+    pub const ABI_MINOR: u32 = 5;
     pub const ABI_VERSION: u32 = ABI_MAJOR << 16 | ABI_MINOR;
     pub const INIT_SYMBOL: &str = "worldsmith_plugin_init";
 
@@ -222,6 +222,11 @@ pub mod abi {
         /// Any thread: seats a ped this plugin spawned in a vehicle it spawned (`seat` -1 the
         /// driver, 0.. passengers). Queued to the ped's own thread, like `ped_move`.
         pub ped_seat: unsafe extern "C" fn(h: *mut c_void, p0: u64, p1: u64, v0: u64, v1: u64, seat: i32) -> i32,
+
+        // ---- 1.5 ----
+        /// Not on the script thread: dresses a ped this plugin spawned in an outfit (the game's
+        /// outfit hash, as GET_EQUIPPED_OUTFIT_FOR_PED gives it).
+        pub ped_outfit: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, outfit: u32) -> i32,
     }
 
     pub const OVERLAY_HIDDEN: u32 = 0;
@@ -915,6 +920,18 @@ unsafe extern "C" fn api_ped_seat(h: *mut c_void, p0: u64, p1: u64, v0: u64, v1:
     OK
 }
 
+unsafe extern "C" fn api_ped_outfit(h: *mut c_void, e0: u64, e1: u64, outfit: u32) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    if outfit == 0 || owned_kind(plugin, [e0, e1]) != Some(false) {
+        return ERR_BAD_ARGS;
+    }
+    if crate::scriptthread::on_script_thread() {
+        return ERR_WRONG_THREAD;
+    }
+    let Some(g) = game() else { return ERR_NOT_READY };
+    i32::from(crate::outfit::wear_hash(&g, [e0, e1], outfit))
+}
+
 unsafe extern "C" fn api_delete_entity(h: *mut c_void, e0: u64, e1: u64) -> i32 {
     let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
     let Some(vehicle) = owned_kind(plugin, [e0, e1]) else { return ERR_BAD_ARGS };
@@ -1067,6 +1084,7 @@ fn new_api(handle: *mut c_void) -> Box<Api> {
         vehicle_paint: api_vehicle_paint,
         set_vehicle_paint: api_set_vehicle_paint,
         ped_seat: api_ped_seat,
+        ped_outfit: api_ped_outfit,
     })
 }
 
@@ -1692,7 +1710,7 @@ mod tests {
 
     #[test]
     fn abi_1_1_keeps_1_0_plugins() {
-        assert_eq!(ABI_VERSION, 1 << 16 | 4);
+        assert_eq!(ABI_VERSION, 1 << 16 | 5);
         assert!(compatible(1 << 16), "a 1.0 plugin still loads");
         assert!(compatible(1 << 16 | 1));
         // 1.1 fields come after every 1.0 field: a 1.0 plugin's smaller table is a prefix
@@ -1700,7 +1718,8 @@ mod tests {
         assert!(std::mem::offset_of!(Api, overlay_layer) > std::mem::offset_of!(Api, nearby), "1.2 after 1.1");
         assert!(std::mem::offset_of!(Api, ped_move) > std::mem::offset_of!(Api, overlay_layer), "1.3 after 1.2");
         assert!(std::mem::offset_of!(Api, vehicle_paint) > std::mem::offset_of!(Api, ped_move), "1.4 after 1.3");
-        assert_eq!(std::mem::offset_of!(Api, ped_seat) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
+        assert!(std::mem::offset_of!(Api, ped_outfit) > std::mem::offset_of!(Api, ped_seat), "1.5 after 1.4");
+        assert_eq!(std::mem::offset_of!(Api, ped_outfit) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
         assert_eq!(std::mem::size_of::<Nearby>(), 40);
     }
 
@@ -1754,6 +1773,8 @@ mod tests {
             assert_eq!((a.ped_seat)(a.handle, 5, 6, 8, 9, -1), OK);
             assert_eq!((a.set_vehicle_paint)(a.handle, 5, 6, 7), ERR_BAD_ARGS, "a ped has no paint");
             assert_eq!((a.set_vehicle_paint)(a.handle, 8, 9, 0), ERR_BAD_ARGS, "no paint given");
+            assert_eq!((a.ped_outfit)(a.handle, 8, 9, 7), ERR_BAD_ARGS, "a vehicle wears no outfit");
+            assert_eq!((a.ped_outfit)(a.handle, 5, 6, 0), ERR_BAD_ARGS, "no outfit given");
         }
         assert_eq!(lock(&PED_MOVES).iter().filter(|m| m.0 == [5, 6]).map(|m| m.2).collect::<Vec<_>>(), [2.0], "the latest order replaces the waiting one");
         unsafe {
