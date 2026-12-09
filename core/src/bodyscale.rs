@@ -29,8 +29,10 @@ const MARK: u32 = u32::MAX;
 pub const PARTS: [&str; 17] = ["Chest", "Stomach", "Buttocks", "Thighs", "Calves", "Upper arms", "Forearms", "Hands", "Feet", "Neck", "Head", "Chest lift", "Side fullness", "Underboob", "Butt lift", "Waist tuck", "Chest shape"];
 pub const WHO: [&str; 2] = ["you", "partner"];
 /// Size slots: 0 you, 1 the partner, then peds a plugin gave sizes of their own
-/// (set_ped_sizes: a multiplayer puppet carrying its player's sliders).
-pub const PLUGIN_SLOTS: usize = 6;
+/// (set_ped_sizes: a multiplayer puppet carrying its player's sliders). A full multiplayer party
+/// is 8 players, so 7 puppets: with 6 slots the seventh player with sliders showed at the game's
+/// sizes on everyone's screen (the log said every slot was in use).
+pub const PLUGIN_SLOTS: usize = 8;
 pub const SLOTS: usize = 2 + PLUGIN_SLOTS;
 
 fn who_name(who: usize) -> String {
@@ -3011,6 +3013,24 @@ mod tests {
         models[2] = 0x33;
         models[SLOTS - 1] = 0x44;
         assert_eq!(reset_models(&models), [0x11, 0x22], "a puppet's model is not reset");
+    }
+
+    #[test]
+    fn a_full_party_of_puppets_all_get_a_size_slot() {
+        // 7 other players in a party of 8, each with sliders of their own
+let _one = SLOT_TESTS.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(PLUGIN_SLOTS >= 7);
+        let mut body = DEF;
+        body[5] = 7;
+        let code = sizes_code(&body, &FDEF);
+        let peds: Vec<u64> = (0..7).map(|k| 0x7100_0000u64 + k * 0x1000).collect();
+        for &p in &peds {
+            assert!(set_ped_sizes(p, 0, Some(&code)), "{p:#x}");
+        }
+        for &p in &peds {
+            assert!(set_ped_sizes(p, 0, None));
+        }
+        assert!(peds.iter().all(|p| (2..SLOTS).all(|w| TARGET[w].load(Ordering::Relaxed) != p + 0x40)));
     }
 
     #[test]
