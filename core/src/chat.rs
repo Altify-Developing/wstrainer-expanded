@@ -327,6 +327,15 @@ fn emotes(g: &Game) -> Vec<(String, bool)> {
     acts.into_iter().map(|a| (a, false)).chain(groups.into_iter().map(|n| (n, true))).collect()
 }
 
+/// The action an `/e <query>` plays (fuzzy, as /e matches), for a plugin puppet; None for group
+/// activities and no match.
+pub(crate) fn resolve_emote(g: &Game, query: &str) -> Option<String> {
+    let all = emotes(g);
+    let names: Vec<&str> = all.iter().map(|e| e.0.as_str()).collect();
+    let i = best_match(&names, query)?;
+    (!all[i].1).then(|| all[i].0.clone())
+}
+
 fn emote(g: &Game, query: &str, only: Option<&str>) -> String {
     let all: Vec<(String, bool)> = emotes(g).into_iter().filter(|e| only.is_none_or(|o| e.0.contains(o))).collect();
     let names: Vec<&str> = all.iter().map(|e| e.0.as_str()).collect();

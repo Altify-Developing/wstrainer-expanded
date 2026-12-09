@@ -22,7 +22,7 @@ pub mod abi {
 
     /// Major changes break plugins; minor ones only add fields at the end of `Api`.
     pub const ABI_MAJOR: u32 = 1;
-    pub const ABI_MINOR: u32 = 6;
+    pub const ABI_MINOR: u32 = 7;
     pub const ABI_VERSION: u32 = ABI_MAJOR << 16 | ABI_MINOR;
     pub const INIT_SYMBOL: &str = "worldsmith_plugin_init";
 
@@ -237,6 +237,12 @@ pub mod abi {
         /// sets its own body and face sizes (other peds of the model keep theirs), `S=` empty takes
         /// them away; `K=` undresses it and puts those kits on. A part left out is left alone.
         pub ped_look: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, look: Str) -> i32,
+
+        // ---- 1.7 ----
+        /// Any thread: a ped this plugin spawned holds that weapon (the game's weapon hash, 0
+        /// unarmed). Queued to the ped's own thread; the first time it is given the guards' weapon
+        /// collections so most weapons are at hand.
+        pub ped_weapon: unsafe extern "C" fn(h: *mut c_void, e0: u64, e1: u64, weapon: u32) -> i32,
     }
 
     pub const OVERLAY_HIDDEN: u32 = 0;
@@ -329,6 +335,9 @@ const MAX_PLUGIN_PEDS: usize = 64;
 type PedMove = ([u64; 2], [f32; 3], f32, f32);
 static PED_MOVES: Mutex<Vec<PedMove>> = Mutex::new(Vec::new());
 static PED_MOVES_BUSY: AtomicBool = AtomicBool::new(false);
+/// Weapon orders: (ped, weapon hash); and the peds already given the collections.
+static PED_WEAPONS: Mutex<Vec<([u64; 2], u32)>> = Mutex::new(Vec::new());
+static ARMED: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
 /// Seat orders: (ped, vehicle, seat).
 static PED_SEATS: Mutex<Vec<([u64; 2], [u64; 2], i32)>> = Mutex::new(Vec::new());
 
@@ -875,11 +884,18 @@ fn queue_move(m: PedMove) {
 /// Worker tick: the waiting move orders, on the ped thread, from a thread of their own so a slow
 /// ped thread never holds the worker.
 fn run_ped_moves() {
-    if (lock(&PED_MOVES).is_empty() && lock(&PED_SEATS).is_empty()) || PED_MOVES_BUSY.swap(true, Ordering::SeqCst) {
+    if (lock(&PED_MOVES).is_empty() && lock(&PED_SEATS).is_empty() && lock(&PED_WEAPONS).is_empty()) || PED_MOVES_BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
     let moves = std::mem::take(&mut *lock(&PED_MOVES));
     let seats = std::mem::take(&mut *lock(&PED_SEATS));
+    let weapons = std::mem::take(&mut *lock(&PED_WEAPONS));
+    let first: Vec<[u64; 2]> = {
+        let mut a = lock(&ARMED);
+        let new: Vec<[u64; 2]> = weapons.iter().map(|w| w.0).filter(|p| !a.contains(p)).collect();
+        a.extend(&new);
+        new
+    };
     let spawned = std::thread::Builder::new().name("plugin ped moves".into()).spawn(move || {
         static BATCHES: AtomicUsize = AtomicUsize::new(0);
         let k = BATCHES.fetch_add(1, Ordering::Relaxed);
@@ -909,6 +925,21 @@ fn run_ped_moves() {
                 if n(DOES_ENTITY_EXIST, &ped).is_some_and(|r| r[0] & 0xff != 0) && n(DOES_ENTITY_EXIST, &veh).is_some_and(|r| r[0] & 0xff != 0) {
                     n(SET_PED_INTO_VEHICLE, &[ped[0], ped[1], veh[0], veh[1], seat as i64 as u64]);
                 }
+            }
+            const GIVE_WEAPON_COLLECTION: u64 = 0x338D_A2FB_7665_FB50;
+            const SET_CURRENT_PED_WEAPON: u64 = 0xAB68_83F3_5209_6D4D;
+            let j = |x: &str| u64::from(crate::garage::joaat(x));
+            for (ped, w) in weapons {
+                if !n(DOES_ENTITY_EXIST, &ped).is_some_and(|r| r[0] & 0xff != 0) {
+                    continue;
+                }
+                if first.contains(&ped) {
+                    for l in crate::people::GUARD_LOADOUTS {
+                        n(GIVE_WEAPON_COLLECTION, &[ped[0], ped[1], j(l), j("loadout")]);
+                    }
+                }
+                let w = if w == 0 { j("weapon_unarmed") } else { u64::from(w) };
+                n(SET_CURRENT_PED_WEAPON, &[ped[0], ped[1], w, 1, 0, 0, 0, 4]);
             }
             alive
         });
@@ -1022,6 +1053,17 @@ unsafe extern "C" fn api_ped_look(h: *mut c_void, e0: u64, e1: u64, look: Str) -
     OK
 }
 
+unsafe extern "C" fn api_ped_weapon(h: *mut c_void, e0: u64, e1: u64, weapon: u32) -> i32 {
+    let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
+    if owned_kind(plugin, [e0, e1]) != Some(false) {
+        return ERR_BAD_ARGS;
+    }
+    let mut q = lock(&PED_WEAPONS);
+    q.retain(|o| o.0 != [e0, e1]);
+    q.push(([e0, e1], weapon));
+    OK
+}
+
 unsafe extern "C" fn api_delete_entity(h: *mut c_void, e0: u64, e1: u64) -> i32 {
     let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
     let Some(vehicle) = owned_kind(plugin, [e0, e1]) else { return ERR_BAD_ARGS };
@@ -1082,7 +1124,7 @@ unsafe extern "C" fn api_place_entity(h: *mut c_void, e0: u64, e1: u64, pos: *co
 unsafe extern "C" fn api_ped_action(h: *mut c_void, e0: u64, e1: u64, name: Str, sink: Option<Sink>, ctx: *mut c_void) -> i32 {
     let Some(plugin) = index_of(h) else { return ERR_BAD_ARGS };
     let name = unsafe { s(name) }.trim().to_ascii_lowercase();
-    if owned_kind(plugin, [e0, e1]) != Some(false) || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    if owned_kind(plugin, [e0, e1]) != Some(false) || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':' || c == ' ') {
         return ERR_BAD_ARGS;
     }
     if crate::scriptthread::on_script_thread() {
@@ -1090,7 +1132,19 @@ unsafe extern "C" fn api_ped_action(h: *mut c_void, e0: u64, e1: u64, name: Str,
     }
     let Some(g) = game() else { return ERR_NOT_READY };
     let Some(ent) = crate::outfit::entity_of(&g, [e0, e1]) else { return 0 };
-    let r = if name.is_empty() { crate::actions::stop_on(&g, ent, true) } else { crate::actions::run_on(&g, &name, ent) };
+    // an act name, a variant (twerk:3), or what /e would pick for it
+    let r = if name.is_empty() {
+        crate::actions::stop_on(&g, ent, true)
+    } else if let Some((label, v)) = crate::dances::variant_of(&name) {
+        crate::actions::play_variant_on(&g, &label, v, ent)
+    } else if crate::actions::names().contains(&name.as_str()) {
+        crate::actions::run_on(&g, &name, ent)
+    } else {
+        match crate::chat::resolve_emote(&g, &name) {
+            Some(a) => crate::actions::run_on(&g, &a, ent),
+            None => format!("no action or emote like {name}"),
+        }
+    };
     if let Some(sink) = sink {
         give(sink, ctx, &r);
     }
@@ -1183,6 +1237,7 @@ fn new_api(handle: *mut c_void) -> Box<Api> {
         ped_outfit: api_ped_outfit,
         player_look: api_player_look,
         ped_look: api_ped_look,
+        ped_weapon: api_ped_weapon,
     })
 }
 
@@ -1356,6 +1411,7 @@ fn live(h: *mut c_void) -> Option<usize> {
 fn forget(index: usize) {
     let gone: Vec<[u64; 2]> = lock(&PEDS).iter().filter(|e| e.0 == index).map(|e| e.1).collect();
     lock(&PED_MOVES).retain(|m| !gone.contains(&m.0));
+    lock(&PED_WEAPONS).retain(|m| !gone.contains(&m.0));
     lock(&PED_SEATS).retain(|m| !gone.contains(&m.0) && !gone.contains(&m.1));
     lock(&PEDS).retain(|e| e.0 != index);
     lock(&TICKS).retain(|c| c.plugin != index);
@@ -1811,7 +1867,7 @@ mod tests {
 
     #[test]
     fn abi_1_1_keeps_1_0_plugins() {
-        assert_eq!(ABI_VERSION, 1 << 16 | 6);
+        assert_eq!(ABI_VERSION, 1 << 16 | 7);
         assert!(compatible(1 << 16), "a 1.0 plugin still loads");
         assert!(compatible(1 << 16 | 1));
         // 1.1 fields come after every 1.0 field: a 1.0 plugin's smaller table is a prefix
@@ -1821,7 +1877,8 @@ mod tests {
         assert!(std::mem::offset_of!(Api, vehicle_paint) > std::mem::offset_of!(Api, ped_move), "1.4 after 1.3");
         assert!(std::mem::offset_of!(Api, ped_outfit) > std::mem::offset_of!(Api, ped_seat), "1.5 after 1.4");
         assert!(std::mem::offset_of!(Api, player_look) > std::mem::offset_of!(Api, ped_outfit), "1.6 after 1.5");
-        assert_eq!(std::mem::offset_of!(Api, ped_look) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
+        assert!(std::mem::offset_of!(Api, ped_weapon) > std::mem::offset_of!(Api, ped_look), "1.7 after 1.6");
+        assert_eq!(std::mem::offset_of!(Api, ped_weapon) + std::mem::size_of::<usize>(), std::mem::size_of::<Api>());
         assert_eq!(std::mem::size_of::<Nearby>(), 40);
     }
 
@@ -1878,6 +1935,8 @@ mod tests {
             assert_eq!((a.ped_outfit)(a.handle, 8, 9, 7), ERR_BAD_ARGS, "a vehicle wears no outfit");
             assert_eq!((a.ped_outfit)(a.handle, 5, 6, 0), ERR_BAD_ARGS, "no outfit given");
             assert_eq!((a.ped_look)(a.handle, 8, 9, Str::new("S=")), ERR_BAD_ARGS, "a vehicle has no look");
+            assert_eq!((a.ped_weapon)(a.handle, 8, 9, 1), ERR_BAD_ARGS, "a vehicle holds no weapon");
+            assert_eq!((a.ped_weapon)(a.handle, 5, 6, 0x1234), OK);
             assert_eq!((a.ped_look)(a.handle, 5, 6, Str::new("X=1")), ERR_BAD_ARGS, "unknown part");
             assert_eq!((a.ped_look)(a.handle, 5, 6, Str::new("K=zz:1")), ERR_BAD_ARGS, "bad kit");
         }
