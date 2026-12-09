@@ -2869,6 +2869,8 @@ mod tests {
         assert_eq!(parse_code("junk"), (DEF, FDEF));
         // two peds get two slots; the defaults free a slot
         let (a, b) = (0x7000_0000u64, 0x7000_1000u64);
+        let leads = || [0, 1].map(|w| (TARGET[w].load(Ordering::Relaxed), FACTOR[w][0].load(Ordering::Relaxed), FFACTOR[w][3].load(Ordering::Relaxed)));
+        let before = leads();
         assert!(set_ped_sizes(a, 0, Some(&code)) && set_ped_sizes(b, 0, Some(&code)));
         let slot = |ped: u64| (2..SLOTS).find(|&w| TARGET[w].load(Ordering::Relaxed) == ped + 0x40);
         let (sa, sb) = (slot(a).unwrap(), slot(b).unwrap());
@@ -2880,7 +2882,7 @@ mod tests {
         assert_eq!(slot(a), None, "freed");
         assert!(set_ped_sizes(b, 0, Some(&sizes_code(&DEF, &FDEF))));
         assert_eq!(slot(b), None, "the defaults free it too");
-        assert_eq!(TARGET[0].load(Ordering::Relaxed) & 0, 0, "you and the partner untouched");
+        assert_eq!(leads(), before, "you and the partner untouched");
     }
 
     #[test]
