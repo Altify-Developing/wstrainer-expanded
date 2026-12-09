@@ -1506,11 +1506,7 @@ fn before(ctx: u64, args: [u64; 3]) {
     }
     if f.iter().all(|&x| x == 1.0) && ff.iter().all(|&x| x == 1.0) {
         // back to the game's sizes (Reset): undo shifts and turns too, which lift() skips at 1x
-        h.wrote.iter_mut().for_each(restore_all);
-        h.last.clear();
-        for d in &DIRTY {
-            d.store(false, Ordering::Relaxed);
-        }
+        back_to_game(h, who);
         return;
     }
     DIRTY[who].store(true, Ordering::Relaxed);
@@ -2547,6 +2543,19 @@ pub fn set_ped_sizes(ped: u64, model: u32, code: Option<&str>) -> bool {
     true
 }
 
+/// One ped is back at the game's sizes: its recorded lanes get their originals back and it is
+/// marked clean, so the hook skips it from now on. This used to undo every ped's writes, forget
+/// every ped's last-written lanes and mark every ped clean, from the update of the one ped that
+/// went to 1x: an unscaled partner or puppet reaching the hook for the first time (every slot
+/// starts dirty) put the scaled player's shift and turn lanes back from another ped's update,
+/// possibly while the player's own update ran on another thread, and wrote to pose pool
+/// addresses recorded for other peds on a frame that had nothing to do with them.
+fn back_to_game(h: &mut Hook, who: usize) {
+    restore_all(&mut h.wrote[who]);
+    h.last.retain(|k, _| k.0 != who);
+    DIRTY[who].store(false, Ordering::Relaxed);
+}
+
 fn forget_ped(h: &mut Hook, who: usize) {
     restore_all(&mut h.wrote[who]);
     h.cache.retain(|_, c| c.who != who);
@@ -2857,8 +2866,12 @@ fn bone_lookup(s: u64, hash: u32) -> Option<Option<(u32, u32, u32)>> {
 mod tests {
     use super::*;
 
+    /// Tests that take or mark size slots run one at a time (the slots are statics).
+    static SLOT_TESTS: Mutex<()> = Mutex::new(());
+
     #[test]
     fn size_codes_round_trip_and_slots_are_per_ped() {
+        let _one = SLOT_TESTS.lock().unwrap_or_else(|p| p.into_inner());
         let mut body = DEF;
         body[0] = 7;
         body[LIFT] = 24;
@@ -2956,6 +2969,26 @@ mod tests {
         assert!(h.cache.contains_key(&1) && !h.cache.contains_key(&2));
         assert!(h.last.contains_key(&(0, 7, 0)) && !h.last.contains_key(&(1, 7, 0)));
         assert!(h.springs.contains_key(&(0, 5)) && !h.springs.contains_key(&(1, 5)));
+    }
+
+    #[test]
+    fn a_ped_back_at_the_games_sizes_leaves_the_others_alone() {
+        // lane addresses that cannot be read: restore_all only forgets them
+        let _one = SLOT_TESTS.lock().unwrap_or_else(|p| p.into_inner());
+        let mut h = Hook::default();
+        let (me, puppet) = (2, 3);
+        for who in [me, puppet] {
+            h.wrote[who].insert(0x10, ([1; 3], [2; 3]));
+            h.last.insert((who, 7, 0), ([1; 3], [2; 3]));
+            DIRTY[who].store(true, Ordering::Relaxed);
+        }
+        back_to_game(&mut h, puppet);
+        assert!(h.wrote[puppet].is_empty() && !h.last.contains_key(&(puppet, 7, 0)));
+        assert!(!DIRTY[puppet].load(Ordering::Relaxed));
+        assert_eq!(h.wrote[me].len(), 1, "the other ped's recorded lanes stay");
+        assert!(h.last.contains_key(&(me, 7, 0)), "and what was last written for it");
+        assert!(DIRTY[me].load(Ordering::Relaxed), "and it still has writes to undo");
+        DIRTY[puppet].store(true, Ordering::Relaxed);
     }
 
     #[test]
