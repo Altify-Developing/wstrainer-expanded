@@ -362,6 +362,8 @@ static AIMS: Mutex<Vec<([u64; 2], [f32; 3], bool)>> = Mutex::new(Vec::new());
 static PED_AIM_Q: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
 /// Leave orders.
 static PED_LEAVES: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
+/// Peds whose last move order was a walk (not a stand): an aim change on its own must not stop them.
+static WALKING: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
 /// Shots waiting: (ped, point); and the peds whose bullets were already made harmless.
 static PED_SHOTS: Mutex<Vec<([u64; 2], [f32; 3])>> = Mutex::new(Vec::new());
 static HARMLESS: Mutex<Vec<[u64; 2]>> = Mutex::new(Vec::new());
@@ -1051,6 +1053,17 @@ fn run_ped_moves() {
         new
     };
     let moves = std::mem::take(&mut *lock(&PED_MOVES));
+    // who walks and who stands, as of these orders
+    let walking: Vec<[u64; 2]> = {
+        let mut w = lock(&WALKING);
+        for m in &moves {
+            w.retain(|p| *p != m.0);
+            if m.2 > 0.0 {
+                w.push(m.0);
+            }
+        }
+        w.clone()
+    };
     let seats = std::mem::take(&mut *lock(&PED_SEATS));
     let aim_q = std::mem::take(&mut *lock(&PED_AIM_Q));
     let leaves = std::mem::take(&mut *lock(&PED_LEAVES));
@@ -1087,9 +1100,11 @@ fn run_ped_moves() {
                     n(TASK_ACHIEVE_HEADING, &[e[0], e[1], f(heading), 2000]);
                 }
             }
-            // aim changes of peds that did not move this batch
+            // aim changes of peds that did not move this batch. A ped that is walking keeps
+            // walking: its next move order aims as it goes (a stand-and-aim here would stop it)
             for e in aim_q.into_iter().filter(|e| !moved.contains(e) && exists(e)) {
                 match (aim_of(e), pos(e)) {
+                    (Some(_), _) if walking.contains(&e) => {}
                     (Some((at, fire)), Some(here)) => aim_walk(e, here, 0.0, at, fire),
                     (None, _) => {
                         n(CLEAR_PED_TASKS, &[e[0], e[1], 1, 0]);
@@ -1684,6 +1699,7 @@ fn forget_entity(e: [u64; 2]) {
     lock(&PED_LEAVES).retain(|m| *m != e);
     lock(&PED_SHOTS).retain(|m| m.0 != e);
     lock(&HARMLESS).retain(|m| *m != e);
+    lock(&WALKING).retain(|m| *m != e);
 }
 
 fn forget(index: usize) {
@@ -1732,6 +1748,7 @@ pub fn unload_all() {
     lock(&PED_LEAVES).clear();
     lock(&PED_SHOTS).clear();
     lock(&HARMLESS).clear();
+    lock(&WALKING).clear();
     for (_, a) in std::mem::take(&mut *lock(&SIZED)) {
         crate::bodyscale::set_ped_sizes(a, 0, None);
     }
