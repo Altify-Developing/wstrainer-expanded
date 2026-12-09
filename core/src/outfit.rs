@@ -227,6 +227,16 @@ fn my_off() -> Vec<(u32, u32)> {
     t.lines().filter_map(|l| l.split_once(' ').and_then(|(a, b)| Some((u32::from_str_radix(a, 16).ok()?, u32::from_str_radix(b, 16).ok()?)))).collect()
 }
 
+/// The kits (kit, variant) the ped at `e` wears, body parts left out: its look, item by item.
+pub fn worn_kits(g: &Game, e: u64) -> Vec<(u32, u32)> {
+    worn(g, e, false).into_iter().map(|(k, v, _)| (k, v)).collect()
+}
+
+/// Puts kits on a ped, the last first (as put_back does). How many went on.
+pub fn wear_kits(g: &Game, ped: [u64; 2], kits: &[(u32, u32)]) -> usize {
+    kits.iter().rev().filter(|&&(kit, var)| put_on(g, ped, REQUEST_OUTFIT_FOR_PED_FROM_KIT, 1, move |t| vec![ped[0], ped[1], u64::from(kit), u64::from(var), 0, u64::from(t)])).count()
+}
+
 pub fn undress(g: &Game, e: u64, ped: [u64; 2]) -> usize {
     if !crate::people::adult(g, model_of(e)) {
         return 0;

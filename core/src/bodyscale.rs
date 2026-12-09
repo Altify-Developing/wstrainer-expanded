@@ -28,6 +28,14 @@ const MARK: u32 = u32::MAX;
 
 pub const PARTS: [&str; 17] = ["Chest", "Stomach", "Buttocks", "Thighs", "Calves", "Upper arms", "Forearms", "Hands", "Feet", "Neck", "Head", "Chest lift", "Side fullness", "Underboob", "Butt lift", "Waist tuck", "Chest shape"];
 pub const WHO: [&str; 2] = ["you", "partner"];
+/// Size slots: 0 you, 1 the partner, then peds a plugin gave sizes of their own
+/// (set_ped_sizes: a multiplayer puppet carrying its player's sliders).
+pub const PLUGIN_SLOTS: usize = 6;
+pub const SLOTS: usize = 2 + PLUGIN_SLOTS;
+
+fn who_name(who: usize) -> String {
+    WHO.get(who).map_or_else(|| format!("plugin ped {}", who - 2), |w| w.to_string())
+}
 /// Chest shape: 0 natural (teardrop, more sag, fuller lower pole) ..= 10 round implant (forward
 /// projection from lower sizes, full upper pole, little sag); 5 is the profile approved before.
 const CSHAPE: usize = 16;
@@ -355,7 +363,7 @@ const FACE_BONES: [FaceSpec; 50] = [
     fs(10, "fb_r_brow_out_000", NO_SCALE, [0.0, 0.0, 0.012]),
 ];
 
-static FFACTOR: [[AtomicU32; NF]; 2] = [const { [const { AtomicU32::new(0x3f80_0000) }; NF] }; 2];
+static FFACTOR: [[AtomicU32; NF]; SLOTS] = [const { [const { AtomicU32::new(0x3f80_0000) }; NF] }; SLOTS];
 static FSTORE: Mutex<Option<HashMap<u32, [u8; NF]>>> = Mutex::new(None);
 
 /// A resolved face bone: its lanes and, per face part, the exponents on its own axes and the
@@ -541,9 +549,9 @@ fn check_probe() {
         if ok { &KEPT[kind as usize] } else { &LOST[kind as usize] }.fetch_add(1, Ordering::Relaxed);
     }
 }
-static TARGET: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-static MODEL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-static FACTOR: [[AtomicU32; N]; 2] = [const { [const { AtomicU32::new(0x3f80_0000) }; N] }; 2];
+static TARGET: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
+static MODEL: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
+static FACTOR: [[AtomicU32; N]; SLOTS] = [const { [const { AtomicU32::new(0x3f80_0000) }; N] }; SLOTS];
 static SEEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static ARGS: Mutex<Option<HashMap<u64, [u64; 3]>>> = Mutex::new(None);
 static STORE: Mutex<Option<HashMap<u32, [u8; N]>>> = Mutex::new(None);
@@ -592,7 +600,7 @@ struct Hook {
     cache: HashMap<u64, Cache>,
     /// Recorded (original, written) lanes per ped (index into TARGET), so one ped's clothes
     /// change undoes only that ped's writes.
-    wrote: [HashMap<u64, ([u32; 3], [u32; 3])>; 2],
+    wrote: [HashMap<u64, ([u32; 3], [u32; 3])>; SLOTS],
     springs: HashMap<(usize, u64), Spring>,
     /// Last (original, written) scale and shift per (ped, bone hash, lane kind), whatever the pool
     /// address: a lane that holds exactly what was last written for that bone was copied from a
@@ -608,7 +616,7 @@ struct Spring {
 static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
 /// Per ped (index into TARGET): set once the hook may have written to its pose, cleared when the
 /// writes were undone at the game's sizes. Lets the hook skip unscaled peds without a lock.
-static DIRTY: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(true) }; 2];
+static DIRTY: [std::sync::atomic::AtomicBool; SLOTS] = [const { std::sync::atomic::AtomicBool::new(true) }; SLOTS];
 
 /// Cap on the extra physics motion from size: sqrt(5x) would be 2.2x, which makes large
 /// breasts sag into the thighs when the torso bends (crouching).
@@ -1028,8 +1036,8 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
 }
 
 /// Track table and skeleton of each target's last update (heap objects that outlive the call).
-static LAST_CTX: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-static LAST_SKEL: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static LAST_CTX: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
+static LAST_SKEL: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
 
 /// Dev: every data-0 bone of the player's skeleton (index, hash, parent, whether its scale lane
 /// is usable, default scale), or only the subtree under `which` (a bone name or hash), written to
@@ -1219,7 +1227,7 @@ fn alive(ped: u64) -> bool {
 
 /// The key sizes are saved under: the name hash at model info + 0x68, which a model swap does
 /// not change (the swap makes + 0x60 and GET_ENTITY_MODEL report the swapped-in character).
-fn model_of(g: &Game, ped: u64) -> Option<u32> {
+pub(crate) fn model_of(g: &Game, ped: u64) -> Option<u32> {
     if let Some(k) = read::<u64>(ped + 0x20).filter(|&mi| ptr_ok(mi)).and_then(|mi| read::<u32>(mi + 0x68)).filter(|&k| k != 0 && k != u32::MAX) {
         return Some(k);
     }
@@ -1462,7 +1470,7 @@ fn before(ctx: u64, args: [u64; 3]) {
         for n in &NATURAL[who] {
             n.store(f32::NAN.to_bits(), Ordering::Relaxed);
         }
-        later(format!("body sizes: {} clothes changed, bone cache and natural sizes reset", WHO[who]));
+        later(format!("body sizes: {} clothes changed, bone cache and natural sizes reset", who_name(who)));
     }
     if f.iter().all(|&x| x == 1.0) && ff.iter().all(|&x| x == 1.0) {
         // back to the game's sizes (Reset): undo shifts and turns too, which lift() skips at 1x
@@ -1491,16 +1499,16 @@ fn before(ctx: u64, args: [u64; 3]) {
             Some(c) => {
                 let found: Vec<usize> = c.parts.iter().map(Vec::len).collect();
                 if h.cache.get(&slot_key).is_none_or(|o| o.tracks != tracks) {
-                    later(format!("body sizes: {} bones per part {found:?} skeleton {:#x} tracks {:#x}", WHO[who], key[1], key[0]));
+                    later(format!("body sizes: {} bones per part {found:?} skeleton {:#x} tracks {:#x}", who_name(who), key[1], key[0]));
                     let fl: Vec<String> = c.face.iter().map(|b| format!("{} {:08x} {}{}", b.name, b.hash, if b.scale.is_some() { "scale" } else { "-" }, if b.pos.is_some() { "+pos" } else { "" })).collect();
                     let per: Vec<usize> = (0..NF).map(|p| c.face.iter().filter(|b| b.uses.iter().any(|u| u.0 == p)).count()).collect();
-                    later(format!("body sizes: {} face bones per part {per:?}: {}", WHO[who], if fl.is_empty() { "none".into() } else { fl.join(", ") }));
+                    later(format!("body sizes: {} face bones per part {per:?}: {}", who_name(who), if fl.is_empty() { "none".into() } else { fl.join(", ") }));
                 }
                 h.cache.insert(slot_key, Cache { tracks, who, ..c });
             }
             None => {
                 if h.cache.remove(&slot_key).is_some() || TARGET_HITS.load(Ordering::Relaxed) < 4 {
-                    later(format!("body sizes: {} skeleton {ctx:#x} rejected: {}", WHO[who], why_not(ctx).unwrap_or("bone map read failed")));
+                    later(format!("body sizes: {} skeleton {ctx:#x} rejected: {}", who_name(who), why_not(ctx).unwrap_or("bone map read failed")));
                 }
                 h.cache.remove(&slot_key);
                 return;
@@ -2070,7 +2078,7 @@ const ISO_BUTT: [(&str, [u32; 2]); 8] = [
 /// same value stays plausible (Vicky at 3x looked like 5x on Lucia). Measured per body: the
 /// game's own animated scale on the main breast / cheek bones (the pose carries each model's
 /// natural size there; Lucia about 1.0, Vicky about 1.17 as a volume mean): share = mean^-NATURAL_EXP.
-static NATURAL: [[AtomicU32; 3]; 2] = [const { [const { AtomicU32::new(0x3f80_0000) }; 3] }; 2];
+static NATURAL: [[AtomicU32; 3]; SLOTS] = [const { [const { AtomicU32::new(0x3f80_0000) }; 3] }; SLOTS];
 const NATURAL_EXP: f32 = 2.8;
 
 /// Outer hip helpers (78 / 84) measured for the butt, and the slim-body value they read as 1x
@@ -2434,6 +2442,79 @@ fn outfit_due(ped: u64) -> bool {
 }
 
 /// Undo one ped's writes and forget its bone maps, springs and last-written lanes.
+/// A plugin ped's slot is let go (the ped is gone or has no sizes any more): its caches are
+/// dropped without writing to its pose (the ped may no longer exist).
+fn drop_slot(h: &mut Hook, who: usize) {
+    h.wrote[who].clear();
+    h.cache.retain(|_, c| c.who != who);
+    h.springs.retain(|k, _| k.0 != who);
+    h.last.retain(|k, _| k.0 != who);
+}
+
+/// The body and face codes of a size set, as the settings write them: `body` as in
+/// body_sizes (11 digits, the lift in 2, the rest 1 each), `face` as in face_sizes (11 digits).
+pub fn sizes_code(body: &[u8; N], face: &[u8; NF]) -> String {
+    format!(
+        "{}{:02x}{}/{}",
+        body.iter().take(LIFT).map(|x| format!("{x:x}")).collect::<String>(),
+        body[LIFT],
+        body[LIFT + 1..].iter().map(|x| format!("{x:x}")).collect::<String>(),
+        face.iter().map(|x| format!("{x:x}")).collect::<String>()
+    )
+}
+
+/// A size code back (body/face); the defaults for a missing or bad half.
+pub fn parse_code(code: &str) -> ([u8; N], [u8; NF]) {
+    let (b, f) = code.split_once('/').unwrap_or((code, ""));
+    let body = parse(&format!("1:{b}")).remove(&1).unwrap_or(DEF);
+    let face = face_parse(&format!("1:{f}")).remove(&1).unwrap_or(FDEF);
+    (body, face)
+}
+
+/// The player's own size code (their current model's sliders).
+pub fn player_code() -> String {
+    let m = MODEL[0].load(Ordering::Relaxed);
+    let body = STORE.lock().unwrap().as_ref().and_then(|s| s.get(&m)).copied().unwrap_or(DEF);
+    let face = FSTORE.lock().unwrap().as_ref().and_then(|s| s.get(&m)).copied().unwrap_or(FDEF);
+    sizes_code(&body, &face)
+}
+
+/// Gives the ped at `ped` (its address) sizes of its own, from a size code, or (None, or the
+/// defaults) takes them away and frees its slot. False when every plugin slot is in use.
+pub fn set_ped_sizes(ped: u64, model: u32, code: Option<&str>) -> bool {
+    let mat = ped + 0x40;
+    let have = (2..SLOTS).find(|&w| TARGET[w].load(Ordering::Relaxed) == mat);
+    let sizes = code.map(parse_code).filter(|(b, f)| *b != DEF || *f != FDEF);
+    let Some((body, face)) = sizes else {
+        if let Some(w) = have {
+            TARGET[w].store(0, Ordering::SeqCst);
+            for f in FACTOR[w].iter().chain(&FFACTOR[w]) {
+                f.store(1.0f32.to_bits(), Ordering::SeqCst);
+            }
+            if let Ok(mut h) = HOOK.lock() {
+                drop_slot(h.get_or_insert_with(Hook::default), w);
+            }
+            DIRTY[w].store(true, Ordering::SeqCst);
+        }
+        return true;
+    };
+    let Some(w) = have.or_else(|| (2..SLOTS).find(|&w| TARGET[w].load(Ordering::Relaxed) == 0)) else { return false };
+    for (p, k) in body.iter().enumerate() {
+        FACTOR[w][p].store(value(p, usize::from(*k)).to_bits(), Ordering::SeqCst);
+    }
+    for (p, k) in face.iter().enumerate() {
+        FFACTOR[w][p].store(FACE_STEPS[usize::from(*k).clamp(FACE_LO[p], FACE_HI[p])].to_bits(), Ordering::SeqCst);
+    }
+    // the model's hash (model_of): the heavy-mesh and natural-size rules key on it
+    MODEL[w].store(model, Ordering::SeqCst);
+    for n in &NATURAL[w] {
+        n.store(f32::NAN.to_bits(), Ordering::Relaxed);
+    }
+    DIRTY[w].store(true, Ordering::SeqCst);
+    TARGET[w].store(mat, Ordering::SeqCst);
+    true
+}
+
 fn forget_ped(h: &mut Hook, who: usize) {
     restore_all(&mut h.wrote[who]);
     h.cache.retain(|_, c| c.who != who);
@@ -2743,6 +2824,32 @@ fn bone_lookup(s: u64, hash: u32) -> Option<Option<(u32, u32, u32)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn size_codes_round_trip_and_slots_are_per_ped() {
+        let mut body = DEF;
+        body[0] = 7;
+        body[LIFT] = 24;
+        let mut face = FDEF;
+        face[3] = 7;
+        let code = sizes_code(&body, &face);
+        assert_eq!(parse_code(&code), (body, face));
+        assert_eq!(parse_code("junk"), (DEF, FDEF));
+        // two peds get two slots; the defaults free a slot
+        let (a, b) = (0x7000_0000u64, 0x7000_1000u64);
+        assert!(set_ped_sizes(a, 0, Some(&code)) && set_ped_sizes(b, 0, Some(&code)));
+        let slot = |ped: u64| (2..SLOTS).find(|&w| TARGET[w].load(Ordering::Relaxed) == ped + 0x40);
+        let (sa, sb) = (slot(a).unwrap(), slot(b).unwrap());
+        assert_ne!(sa, sb);
+        assert_eq!(f32::from_bits(FACTOR[sa][0].load(Ordering::Relaxed)), value(0, 7));
+        assert!(set_ped_sizes(a, 0, Some(&code)), "same ped, same slot");
+        assert_eq!(slot(a), Some(sa));
+        assert!(set_ped_sizes(a, 0, None));
+        assert_eq!(slot(a), None, "freed");
+        assert!(set_ped_sizes(b, 0, Some(&sizes_code(&DEF, &FDEF))));
+        assert_eq!(slot(b), None, "the defaults free it too");
+        assert_eq!(TARGET[0].load(Ordering::Relaxed) & 0, 0, "you and the partner untouched");
+    }
 
     #[test]
     fn probe_matrix_match() {
