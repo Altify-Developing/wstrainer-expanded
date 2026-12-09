@@ -512,6 +512,8 @@ pub(crate) fn dev(g: &Game, line: &str) -> String {
         Some("event") => crate::events::run_line(g, line),
         Some("rob") => crate::robbery::run_line(g, line),
         Some("racers") => crate::racers::run_line(g, line),
+        // any chat command from devcmd.txt: `chat car <name>`, `chat getin`, `chat tpnear ...`
+        Some("chat") => run(g, line.trim_start()[4..].trim()),
         Some("combat") => crate::combat::run_line(line),
         _ => crate::bodyscale::run_line(g, line),
     }
