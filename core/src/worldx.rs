@@ -207,6 +207,7 @@ pub fn tick(g: &Game) {
     crate::hud::tick(g);
     crate::vehx::tick(g);
     crate::vehtune::tick();
+    crate::tpx::tick();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     if now < NEXT.load(Ordering::Relaxed) {
         return;
