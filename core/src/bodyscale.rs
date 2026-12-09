@@ -830,18 +830,23 @@ fn tick_now(g: &Game) {
         MODEL[0].store(m0, Ordering::Relaxed);
     }
     static PARTNER_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    {
+    // the lock only around the timestamp: the scan below waits for the script thread
+    let look = {
         let mut t = PARTNER_AT.lock().unwrap();
         // the partner matters for scaling only when sizes are stored; otherwise only the menu's
         // partner rows read it: look every 3 s then, every 15 s when nothing is stored and the menu is shut
         let every = std::time::Duration::from_secs(if has_store || crate::menu::is_open() { 3 } else { 15 });
-        if t.is_none_or(|t| t.elapsed() > every) || (peds[1].0 != 0 && !alive(peds[1].0)) {
+        let due = t.is_none_or(|t| t.elapsed() > every) || (peds[1].0 != 0 && !alive(peds[1].0));
+        if due {
             *t = Some(std::time::Instant::now());
-            let p = partner(g, me, MODEL[0].load(Ordering::Relaxed));
-            if p.map(|p| p.0) != Some(peds[1].0) {
-                peds[1] = (p.map_or(0, |p| p.0), 0);
-                MODEL[1].store(p.map_or(0, |p| p.1), Ordering::Relaxed);
-            }
+        }
+        due
+    };
+    if look {
+        let p = partner(g, me, MODEL[0].load(Ordering::Relaxed));
+        if p.map(|p| p.0) != Some(peds[1].0) {
+            peds[1] = (p.map_or(0, |p| p.0), 0);
+            MODEL[1].store(p.map_or(0, |p| p.1), Ordering::Relaxed);
         }
     }
     // the body type only shapes scaled bodies: no script-thread round trip while nothing is stored
@@ -2211,21 +2216,25 @@ fn sex_female(ent_model: u32, native_male: Option<bool>, name_male: bool) -> boo
 }
 
 fn refresh_sex(g: &Game, peds: &[(u64, u64); 2]) {
-    let mut keys = SEX_KEY.lock().unwrap();
     for who in 0..2 {
         let (ped, model) = (peds[who].0, MODEL[who].load(Ordering::Relaxed));
-        let k = &mut keys[who];
-        if ped == 0 {
-            *k = (0, 0, None);
-            SEX[who].store(0, Ordering::Relaxed);
-            continue;
+        // the key lock only around the bookkeeping: the read below waits up to POLL for the
+        // script thread, and used to do so (twice a tick) with the lock held
+        {
+            let mut keys = SEX_KEY.lock().unwrap();
+            let k = &mut keys[who];
+            if ped == 0 {
+                *k = (0, 0, None);
+                SEX[who].store(0, Ordering::Relaxed);
+                continue;
+            }
+            let changed = k.0 != ped || k.1 != model;
+            let retry = SEX[who].load(Ordering::Relaxed) == 0 && k.2.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3));
+            if !changed && !retry {
+                continue;
+            }
+            *k = (ped, model, Some(std::time::Instant::now()));
         }
-        let changed = k.0 != ped || k.1 != model;
-        let retry = SEX[who].load(Ordering::Relaxed) == 0 && k.2.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3));
-        if !changed && !retry {
-            continue;
-        }
-        *k = (ped, model, Some(std::time::Instant::now()));
         let base = g.base;
         let got = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
             let h = crate::scriptthread::handle_of(base, ped);
