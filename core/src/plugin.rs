@@ -1494,12 +1494,12 @@ unsafe extern "C" fn api_ped_action(h: *mut c_void, e0: u64, e1: u64, name: Str,
     let r = crate::scriptthread::routed(crate::people::has_ped_task, || if name.is_empty() {
         crate::actions::stop_on(&g, ent, true)
     } else if let Some((label, v)) = crate::dances::variant_of(&name) {
-        crate::actions::play_variant_on(&g, &label, v, ent)
+        crate::actions::play_variant_on_puppet(&g, &label, v, ent)
     } else if crate::actions::names().contains(&name.as_str()) {
-        crate::actions::run_on(&g, &name, ent)
+        crate::actions::run_on_puppet(&g, &name, ent)
     } else {
         match crate::chat::resolve_emote(&g, &name) {
-            Some(a) => crate::actions::run_on(&g, &a, ent),
+            Some(a) => crate::actions::run_on_puppet(&g, &a, ent),
             None => format!("no action or emote like {name}"),
         }
     });
