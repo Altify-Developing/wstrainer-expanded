@@ -25,12 +25,12 @@ const MODES: [(bool, bool); 4] = [(false, false), (true, true), (true, false), (
 
 struct Sample {
     at: Option<std::time::Instant>,
-    frames: u64,
+    frames: Option<u64>,
     fps: f32,
     pos: Option<[f32; 3]>,
 }
 
-static LAST: Mutex<Sample> = Mutex::new(Sample { at: None, frames: 0, fps: f32::NAN, pos: None });
+static LAST: Mutex<Sample> = Mutex::new(Sample { at: None, frames: None, fps: f32::NAN, pos: None });
 
 fn mode() -> usize {
     MODE.load(Ordering::Relaxed) % MODES.len()
@@ -65,7 +65,7 @@ pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
 pub fn activate(i: usize, fwd: bool) -> String {
     let n = MODES.len();
     MODE.store((mode() + if fwd { 1 } else { n - 1 }) % n, Ordering::Relaxed);
-    *LAST.lock().unwrap() = Sample { at: None, frames: 0, fps: f32::NAN, pos: None };
+    *LAST.lock().unwrap() = Sample { at: None, frames: None, fps: f32::NAN, pos: None };
     label(i)
 }
 
@@ -86,15 +86,21 @@ pub fn tick(g: &Game) {
     let pos = if want_pos { crate::game::player_ped(g).ok().and_then(crate::game::world_position) } else { None };
     let frames = if want_fps { crate::scriptthread::call_for(crate::scriptthread::POLL, || crate::scriptthread::native(GET_FRAME_COUNT, &[])).flatten().map(|r| r[0] & 0xffff_ffff) } else { None };
     let mut s = LAST.lock().unwrap();
-    if let (Some(n), Some(t)) = (frames, s.at) {
-        let dt = (now - t).as_secs_f32();
-        if dt > 0.0 && n >= s.frames {
-            s.fps = (n - s.frames) as f32 / dt;
-        }
-    }
-    s.frames = frames.unwrap_or(s.frames);
+    let dt = s.at.map_or(0.0, |t| (now - t).as_secs_f32());
+    s.fps = next_fps(s.frames, frames, dt, s.fps);
+    s.frames = frames;
     s.at = Some(now);
     s.pos = pos;
+}
+
+/// FPS from two frame counter samples `dt` seconds apart; `old` when either sample is missing.
+/// A sample the script thread did not answer is not a count of 0: the next good one starts over
+/// instead of dividing the whole counter since the game started by a quarter second.
+fn next_fps(before: Option<u64>, now: Option<u64>, dt: f32, old: f32) -> f32 {
+    match (before, now) {
+        (Some(a), Some(b)) if dt > 0.0 && b >= a => (b - a) as f32 / dt,
+        _ => old,
+    }
 }
 
 fn text() -> Vec<String> {
@@ -228,5 +234,16 @@ mod tests {
         assert_eq!(lines(1, p, 50.0), vec!["x 1.0  y -2.0  z 3.0".to_string(), "50 FPS  20.0 ms".to_string()]);
         assert_eq!(lines(2, None, 50.0), vec!["x -  y -  z -".to_string()]);
         assert_eq!(lines(3, p, f32::NAN), vec!["- FPS".to_string()]);
+    }
+
+    #[test]
+    fn a_missed_frame_count_is_not_zero() {
+        assert_eq!(next_fps(Some(1000), Some(1015), 0.25, f32::NAN), 60.0);
+        // turned on while the game is paused: the first sample has no count, the next one has the
+        // whole counter since start; that is no FPS yet, not millions
+        assert!(next_fps(None, Some(9_000_000), 0.25, f32::NAN).is_nan());
+        assert_eq!(next_fps(Some(1000), None, 0.25, 60.0), 60.0, "a miss keeps the last value");
+        assert_eq!(next_fps(Some(1000), Some(900), 0.25, 60.0), 60.0, "counter went back (reload)");
+        assert_eq!(next_fps(Some(1000), Some(1010), 0.0, 60.0), 60.0, "no time passed");
     }
 }
