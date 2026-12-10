@@ -62,6 +62,7 @@ pub fn doors() -> String {
             native(SET_VEHICLE_DOORS_SHUT, &[v[0], v[1], 0]);
             tr("doors shut")
         } else {
+            crate::toggles::door_opened();
             for d in 0..6 {
                 native(SET_VEHICLE_DOOR_OPEN, &[v[0], v[1], d, 0, 0]);
             }
