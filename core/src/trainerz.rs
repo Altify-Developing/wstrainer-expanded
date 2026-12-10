@@ -3,7 +3,7 @@
 //! Trainer extras, part 3 (ids 4400..4440, its own block; menu.rs dispatch): the open gaps of
 //! TRAINER-GAPS.md that build on commands worldsmith already calls elsewhere: seat switch, each
 //! door on its own, cruise control, wanted level hold,
-//! ammo refill for the weapon in hand.
+//! ammo refill for the weapon in hand, back into your last vehicle.
 //! Experimental: not tested in game.
 //!
 //! Each feature is also a plain `pub fn` so chat commands can call it.
@@ -32,6 +32,9 @@ const GET_ENTITY_FORWARD_VECTOR: u64 = 0xA44F_6468_DBED_263F;
 const SET_VEHICLE_FORWARD_SPEED: u64 = 0x60ED_0918_0606_D50B;
 const GET_CONTROL_NORMAL: u64 = 0xACD8_4A9C_13C3_6472;
 const IS_ENTITY_IN_AIR: u64 = 0xB68D_FF49_7791_C813;
+// scene.rs / people.rs
+const GET_LAST_VEHICLE_PED_WAS_USING: u64 = 0x1BAF_6545_A8D3_4CFD;
+const IS_VEHICLE_DRIVEABLE: u64 = crate::scriptthread::IS_VEHICLE_DRIVEABLE;
 // people.rs / trainerx.rs
 const GET_SELECTED_PED_WEAPON: u64 = 0xA8FE_D254_7BDA_3A0F;
 const GET_PED_AMMO_TYPE_FROM_WEAPON: u64 = 0xCD94_608B_8015_2C74;
@@ -58,8 +61,10 @@ pub const CRUISE: usize = BASE + 3;
 pub const WANTED_HOLD: usize = BASE + 4;
 /// Refill the ammo of the weapon in hand.
 pub const AMMO: usize = BASE + 5;
-pub const END: usize = BASE + 6;
-pub const IDS: [usize; 6] = [SEAT, DOOR, DOOR_GO, CRUISE, WANTED_HOLD, AMMO];
+/// Back into the vehicle you used last.
+pub const LAST_CAR: usize = BASE + 6;
+pub const END: usize = BASE + 7;
+pub const IDS: [usize; 7] = [SEAT, DOOR, DOOR_GO, CRUISE, WANTED_HOLD, AMMO, LAST_CAR];
 
 /// Door indices as the natives number them: front left, front right, rear left, rear right,
 /// hood, trunk.
@@ -467,6 +472,49 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+// ---------- back into the last vehicle ----------
+
+/// The seat to take in a vehicle with `n` passenger seats: the driver's when free, else the
+/// first free passenger seat.
+fn seat_to_take(n: i32, free: impl Fn(i32) -> bool) -> Option<i32> {
+    std::iter::once(DRIVER).chain(0..n.clamp(0, MAX_PASSENGERS)).find(|&s| free(s))
+}
+
+enum Last {
+    NoPlayer,
+    InOne,
+    None,
+    Wrecked,
+    Full,
+    In(i32),
+}
+
+/// Puts you back into the vehicle you used last, wherever it is (the driver's seat if free).
+pub fn into_last_vehicle() -> String {
+    let r = crate::scriptthread::call(|| {
+        let Some(me) = me() else { return Last::NoPlayer };
+        if my_vehicle(me).is_some() {
+            return Last::InOne;
+        }
+        let Some(v) = native(GET_LAST_VEHICLE_PED_WAS_USING, &me).map(|r| [r[0], r[1]]).filter(|&v| exists(v)) else { return Last::None };
+        if !yes(IS_VEHICLE_DRIVEABLE, &[v[0], v[1], 0, 0]) {
+            return Last::Wrecked;
+        }
+        let n = int(GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &v);
+        let Some(s) = seat_to_take(n, |s| yes(IS_VEHICLE_SEAT_FREE, &[v[0], v[1], seat_arg(s)])) else { return Last::Full };
+        native(SET_PED_INTO_VEHICLE, &[me[0], me[1], v[0], v[1], seat_arg(s)]);
+        Last::In(s)
+    });
+    match r {
+        None | Some(Last::NoPlayer) => tr("no player").into(),
+        Some(Last::InOne) => tr("you are in a vehicle already").into(),
+        Some(Last::None) => tr("no last vehicle (it is gone)").into(),
+        Some(Last::Wrecked) => tr("your last vehicle is wrecked").into(),
+        Some(Last::Full) => tr("your last vehicle has no free seat").into(),
+        Some(Last::In(s)) => format!("{}: {}", tr("Back in your last vehicle"), seat_name(s)),
+    }
+}
+
 // ---------- ammo for the weapon in hand ----------
 
 /// The ammo to set for a weapon: its maximum, when the game gives one and an ammo type.
@@ -518,6 +566,7 @@ pub fn label(i: usize) -> String {
         },
         WANTED_HOLD => format!("{}: {}", tr("Hold wanted level at"), hold_label_value(HOLD.load(Ordering::Relaxed))),
         AMMO => tr("Refill ammo of the weapon in hand").into(),
+        LAST_CAR => tr("Back into my last vehicle").into(),
         _ => String::new(),
     }
 }
@@ -530,6 +579,7 @@ pub fn help(i: usize) -> &'static str {
         CRUISE => tr("Holds the speed you drive at; accelerate to go faster, brake to let go (/cruise; experimental)"),
         WANTED_HOLD => tr("Left / Right: off or 1 to 5 stars; the wanted level is put back to it every second, saved (/wanted)"),
         AMMO => tr("Fills the ammo of the weapon you hold to the most it can carry (/ammo)"),
+        LAST_CAR => tr("Puts you back into the vehicle you used last, wherever it is, if it still exists (/lastcar)"),
         _ => "",
     }
 }
@@ -561,6 +611,7 @@ pub fn activate(_g: &Game, i: usize, fwd: bool) -> String {
         SEAT => switch_seat(None),
         DOOR_GO => toggle_door(DOOR_K.load(Ordering::Relaxed)),
         AMMO => refill_ammo(),
+        LAST_CAR => into_last_vehicle(),
         CRUISE => {
             let on = CRUISE_ON.lock().unwrap().is_none();
             set_cruise(on, None)
@@ -743,6 +794,16 @@ mod tests {
         assert_eq!(refill_amount(0xdead_0000_0000_1234, 0xffff_0000_0000_0009), Some(9), "only the low 32 bits count");
         // no script thread in tests
         assert_eq!(refill_ammo(), tr("no player"));
+    }
+
+    #[test]
+    fn last_vehicle_seat() {
+        assert_eq!(seat_to_take(3, |_| true), Some(DRIVER), "the wheel first");
+        assert_eq!(seat_to_take(3, |s| s >= 1), Some(1), "else the first free passenger seat");
+        assert_eq!(seat_to_take(0, |s| s == 0), None, "a bike has no passenger seat 0 to fall back on");
+        assert_eq!(seat_to_take(3, |_| false), None);
+        assert_eq!(seat_to_take(-1, |_| true), Some(DRIVER));
+        assert_eq!(into_last_vehicle(), tr("no player"), "no script thread in tests");
     }
 
     #[test]
