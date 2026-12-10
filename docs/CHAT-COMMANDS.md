@@ -68,6 +68,7 @@ Notes:
 | `/getin` | | `/getin` | Puts you in the nearest vehicle. |
 | `/windows` | | `/windows` | Rolls the car windows down or up. |
 | `/hop` | | `/hop` | Makes the car jump. |
+| `/cruise` | | `/cruise [on\|off\|<10-250>]` | Cruise control: holds the speed you drive at, or the speed in km/h you type. Accelerate to go faster, brake to let go. Nothing turns it on, or off when it is on. |
 | `/door` | | `/door [fl\|fr\|rl\|rr\|hood\|trunk\|all]` | Opens that door of your car, or shuts it when it is open. Nothing means the door picked in Vehicles > Controls; `all` opens or shuts every door. |
 | `/seat` | | `/seat [next\|driver\|<n>]` | Moves you to the next free seat of your vehicle, or to seat n: 1 is the driver's seat, 2 the front passenger seat, 3 and up the rear seats. |
 | `/plate` | | `/plate [text]` | Shows your car's plate, or sets it to 1 to 8 letters, digits or spaces. |

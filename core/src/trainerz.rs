@@ -2,14 +2,15 @@
 
 //! Trainer extras, part 3 (ids 4400..4440, its own block; menu.rs dispatch): the open gaps of
 //! TRAINER-GAPS.md that build on commands worldsmith already calls elsewhere: seat switch, each
-//! door on its own.
+//! door on its own, cruise control.
 //! Experimental: not tested in game.
 //!
 //! Each feature is also a plain `pub fn` so chat commands can call it.
 
 use crate::lang::tr;
 use crate::locate::Game;
-use crate::scriptthread::{PLAYER_PED_ID, native};
+use crate::scriptthread::{PLAYER_PED_ID, native, to_v3};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 // natives (natives-gta6-merged.json; entity = 2 cells), all already used in people.rs / vehx.rs
@@ -23,6 +24,16 @@ const SET_PED_INTO_VEHICLE: u64 = 0x61E3_F9C2_08A4_F29D;
 const SET_VEHICLE_DOOR_OPEN: u64 = 0x5B98_DBED_AAF3_1C6D;
 const SET_VEHICLE_DOORS_SHUT: u64 = 0xA4EE_0DA5_5B00_329B;
 const GET_VEHICLE_DOOR_ANGLE_RATIO: u64 = 0x098A_5D55_219F_EBD4;
+// vehx.rs / playerx.rs
+const GET_PED_IN_VEHICLE_SEAT: u64 = 0x8F49_AC99_44BF_22DD;
+const GET_ENTITY_VELOCITY: u64 = 0x2730_6B56_B7FA_2D4E;
+const GET_ENTITY_FORWARD_VECTOR: u64 = 0xA44F_6468_DBED_263F;
+const SET_VEHICLE_FORWARD_SPEED: u64 = 0x60ED_0918_0606_D50B;
+const GET_CONTROL_NORMAL: u64 = 0xACD8_4A9C_13C3_6472;
+const IS_ENTITY_IN_AIR: u64 = 0xB68D_FF49_7791_C813;
+/// Control ids are joaat of the input names, as vehx.rs.
+const INPUT_VEH_ACCELERATE: u64 = crate::actions::joaat("INPUT_VEH_ACCELERATE") as u64;
+const INPUT_VEH_BRAKE: u64 = crate::actions::joaat("INPUT_VEH_BRAKE") as u64;
 /// Seat -1 (the driver's) as the natives take it.
 const DRIVER: i32 = -1;
 /// No vehicle has more seats than this; a bad read is clamped to it.
@@ -33,8 +44,10 @@ pub const SEAT: usize = BASE;
 /// Door picker (slider) and the row that opens or shuts the picked door.
 pub const DOOR: usize = BASE + 1;
 pub const DOOR_GO: usize = BASE + 2;
-pub const END: usize = BASE + 3;
-pub const IDS: [usize; 3] = [SEAT, DOOR, DOOR_GO];
+/// Cruise control on / off (holds the speed you drive at when it goes on).
+pub const CRUISE: usize = BASE + 3;
+pub const END: usize = BASE + 4;
+pub const IDS: [usize; 4] = [SEAT, DOOR, DOOR_GO, CRUISE];
 
 /// Door indices as the natives number them: front left, front right, rear left, rear right,
 /// hood, trunk.
@@ -42,6 +55,17 @@ const DOORS: usize = 6;
 /// A door open wider than this counts as open (car.rs uses the same).
 const OPEN_RATIO: f32 = 0.1;
 static DOOR_K: AtomicUsize = AtomicUsize::new(0);
+
+/// Cruise control: the slowest and fastest speed it holds (m/s; 10 and 250 km/h), how far a
+/// pedal must be pressed to count, how much speed it adds per frame at most, and below which
+/// share of the held speed it lets go (a crash, a wall, a hard stop).
+const CRUISE_MIN: f32 = 10.0 / 3.6;
+const CRUISE_MAX: f32 = 250.0 / 3.6;
+const PEDAL: f32 = 0.2;
+const CRUISE_STEP: f32 = 0.5;
+const CRUISE_DROP: f32 = 0.5;
+/// The car cruise control holds and the speed (m/s), or None when off.
+static CRUISE_ON: Mutex<Option<([u64; 2], f32)>> = Mutex::new(None);
 
 fn yes(id: u64, a: &[u64]) -> bool {
     native(id, a).is_some_and(|r| r[0] & 0xff != 0)
@@ -220,6 +244,114 @@ pub fn door_cmd(arg: &str) -> String {
     }
 }
 
+// ---------- cruise control ----------
+
+#[derive(Debug, PartialEq)]
+enum Cruise {
+    /// leave the car alone this frame
+    Coast,
+    /// bring the car up to this speed
+    Push(f32),
+    /// you accelerate: hold this (higher) speed from now on
+    Follow(f32),
+    /// brake, crash or reversing: cruise control lets go
+    Off,
+}
+
+/// One frame of cruise control: `fwd` the speed along the car's nose, `target` the held speed,
+/// the pedals (0..1) and whether the car is off the ground.
+fn cruise_step(fwd: f32, target: f32, gas: f32, brake: f32, air: bool) -> Cruise {
+    if !fwd.is_finite() {
+        return Cruise::Coast;
+    }
+    if brake > PEDAL || fwd < target * CRUISE_DROP {
+        return Cruise::Off;
+    }
+    if gas > PEDAL {
+        return if fwd > target { Cruise::Follow(fwd.min(CRUISE_MAX)) } else { Cruise::Coast };
+    }
+    if air || fwd >= target - 0.2 {
+        return Cruise::Coast;
+    }
+    Cruise::Push((fwd + CRUISE_STEP).min(target))
+}
+
+/// Speed along the car's nose (negative when reversing), NaN if unreadable (as vehx.rs).
+fn forward_speed(v: [u64; 2]) -> f32 {
+    let Some(vel) = native(GET_ENTITY_VELOCITY, &[v[0], v[1], 0]).map(|r| to_v3(&r)) else { return f32::NAN };
+    let Some(fw) = native(GET_ENTITY_FORWARD_VECTOR, &v).map(|r| to_v3(&r)) else { return f32::NAN };
+    vel[0] * fw[0] + vel[1] * fw[1] + vel[2] * fw[2]
+}
+
+/// The car you drive (you in the driver's seat), if any.
+fn driving(me: [u64; 2]) -> Option<[u64; 2]> {
+    my_vehicle(me).filter(|v| native(GET_PED_IN_VEHICLE_SEAT, &[v[0], v[1], seat_arg(DRIVER), 0]).is_some_and(|r| [r[0], r[1]] == me))
+}
+
+fn kmh(ms: f32) -> String {
+    format!("{:.0} km/h", ms * 3.6)
+}
+
+/// Cruise control on at the speed you drive now (`at` None) or at `at` m/s, or off.
+pub fn set_cruise(on: bool, at: Option<f32>) -> String {
+    if !on {
+        return match CRUISE_ON.lock().unwrap().take() {
+            Some(_) => tr("Cruise control off").into(),
+            None => tr("cruise control is off").into(),
+        };
+    }
+    let r = crate::scriptthread::call(move || {
+        let v = driving(me()?)?;
+        Some((v, at.unwrap_or_else(|| forward_speed(v))))
+    })
+    .flatten();
+    let Some((v, speed)) = r else { return tr("drive a car first").into() };
+    if !speed.is_finite() || speed < CRUISE_MIN {
+        return tr("drive faster than 10 km/h first").into();
+    }
+    let speed = speed.min(CRUISE_MAX);
+    *CRUISE_ON.lock().unwrap() = Some((v, speed));
+    format!("{}: {}", tr("Cruise control"), kmh(speed))
+}
+
+/// `/cruise [off|<km/h>]`: nothing turns it on at your speed, or off when on.
+pub fn cruise_cmd(arg: &str) -> String {
+    let a = arg.trim().to_ascii_lowercase();
+    match a.trim_end_matches("kmh").trim_end_matches("km/h").trim() {
+        "" => set_cruise(CRUISE_ON.lock().unwrap().is_none(), None),
+        "off" | "0" => set_cruise(false, None),
+        "on" => set_cruise(true, None),
+        n => match n.parse::<f32>().ok().filter(|k| k.is_finite() && (10.0..=250.0).contains(k)) {
+            Some(k) => set_cruise(true, Some(k / 3.6)),
+            None => "usage: /cruise [on|off|<10-250 km/h>]".into(),
+        },
+    }
+}
+
+/// Script frame: hold the speed; let go on the brake, a crash, or when you leave the wheel.
+fn cruise_frame() {
+    let Some((v, target)) = *CRUISE_ON.lock().unwrap() else { return };
+    let Some(me) = me() else { return };
+    if driving(me) != Some(v) {
+        *CRUISE_ON.lock().unwrap() = None;
+        crate::chat::say(tr("Cruise control off"));
+        return;
+    }
+    let ctl = |c: u64| native(GET_CONTROL_NORMAL, &[0, c]).map_or(0.0, |r| f32::from_bits(r[0] as u32)).clamp(0.0, 1.0);
+    let step = cruise_step(forward_speed(v), target, ctl(INPUT_VEH_ACCELERATE), ctl(INPUT_VEH_BRAKE), yes(IS_ENTITY_IN_AIR, &v));
+    match step {
+        Cruise::Coast => {}
+        Cruise::Push(s) => {
+            native(SET_VEHICLE_FORWARD_SPEED, &[v[0], v[1], u64::from(s.to_bits()), 0]);
+        }
+        Cruise::Follow(s) => *CRUISE_ON.lock().unwrap() = Some((v, s)),
+        Cruise::Off => {
+            *CRUISE_ON.lock().unwrap() = None;
+            crate::chat::say(tr("Cruise control off"));
+        }
+    }
+}
+
 // ---------- menu glue ----------
 
 pub fn label(i: usize) -> String {
@@ -227,6 +359,10 @@ pub fn label(i: usize) -> String {
         SEAT => tr("Move to the next free seat").into(),
         DOOR => format!("{}: {}", tr("Door"), door_name(DOOR_K.load(Ordering::Relaxed))),
         DOOR_GO => tr("Open / shut that door").into(),
+        CRUISE => match *CRUISE_ON.lock().unwrap() {
+            Some((_, s)) => format!("{}: {}", tr("Cruise control"), kmh(s)),
+            None => format!("{}: {}", tr("Cruise control"), tr("off")),
+        },
         _ => String::new(),
     }
 }
@@ -236,6 +372,7 @@ pub fn help(i: usize) -> &'static str {
         SEAT => tr("Moves you to the next free seat of the vehicle you are in; a car you leave the wheel of rolls on (/seat)"),
         DOOR => tr("Left / Right: the door the next row opens or shuts: front left, front right, rear left, rear right, hood, trunk"),
         DOOR_GO => tr("Opens the picked door of the car you are in, or shuts it when open (/door)"),
+        CRUISE => tr("Holds the speed you drive at; accelerate to go faster, brake to let go (/cruise; experimental)"),
         _ => "",
     }
 }
@@ -261,6 +398,10 @@ pub fn activate(_g: &Game, i: usize, fwd: bool) -> String {
         _ if !fwd => String::new(),
         SEAT => switch_seat(None),
         DOOR_GO => toggle_door(DOOR_K.load(Ordering::Relaxed)),
+        CRUISE => {
+            let on = CRUISE_ON.lock().unwrap().is_none();
+            set_cruise(on, None)
+        }
         _ => String::new(),
     }
 }
@@ -268,6 +409,7 @@ pub fn activate(_g: &Game, i: usize, fwd: bool) -> String {
 /// Menu > Reset everything: the pickers back to their first value.
 pub fn reset() {
     DOOR_K.store(0, Ordering::Relaxed);
+    *CRUISE_ON.lock().unwrap() = None;
 }
 
 /// Unload.
@@ -279,7 +421,9 @@ pub fn shutdown() {
 pub fn tick(_g: &Game) {}
 
 /// Every script frame (worldx::frame).
-pub fn frame() {}
+pub fn frame() {
+    cruise_frame();
+}
 
 #[cfg(test)]
 mod tests {
@@ -343,6 +487,39 @@ mod tests {
         step(&DOOR_K, DOORS, true);
         reset();
         assert_eq!(DOOR_K.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn cruise_holds_follows_and_lets_go() {
+        let t = 20.0;
+        assert_eq!(cruise_step(20.0, t, 0.0, 0.0, false), Cruise::Coast, "at speed");
+        assert_eq!(cruise_step(19.0, t, 0.0, 0.0, false), Cruise::Push(19.5), "a little slow: a small push");
+        assert_eq!(cruise_step(19.9, t, 0.0, 0.0, false), Cruise::Coast, "close enough");
+        assert_eq!(cruise_step(19.0, t, 0.0, 0.0, true), Cruise::Coast, "no push in the air");
+        assert_eq!(cruise_step(19.7, t, 0.0, 0.0, false), Cruise::Push(20.0), "the last step stops at the held speed");
+        assert_eq!(cruise_step(15.0, t, 0.0, 0.0, false), Cruise::Push(15.5), "never more than one step a frame");
+        assert_eq!(cruise_step(25.0, t, 0.0, 0.0, false), Cruise::Coast, "downhill faster: the brake is yours");
+        assert_eq!(cruise_step(25.0, t, 1.0, 0.0, false), Cruise::Follow(25.0), "accelerating raises the held speed");
+        assert_eq!(cruise_step(18.0, t, 1.0, 0.0, false), Cruise::Coast);
+        assert_eq!(cruise_step(100.0, t, 1.0, 0.0, false), Cruise::Follow(CRUISE_MAX));
+        assert_eq!(cruise_step(20.0, t, 0.0, 0.5, false), Cruise::Off, "brake");
+        assert_eq!(cruise_step(5.0, t, 0.0, 0.0, false), Cruise::Off, "a crash");
+        assert_eq!(cruise_step(-3.0, t, 0.0, 0.0, false), Cruise::Off, "reversing");
+        assert_eq!(cruise_step(f32::NAN, t, 0.0, 1.0, false), Cruise::Coast, "unreadable speed: do nothing");
+    }
+
+    #[test]
+    fn cruise_command_words() {
+        // no script thread in tests: turning on answers that you are not driving
+        assert_eq!(cruise_cmd("on"), tr("drive a car first"));
+        assert_eq!(cruise_cmd("80"), tr("drive a car first"));
+        assert!(cruise_cmd("5").starts_with("usage"), "below 10 km/h");
+        assert!(cruise_cmd("fast").starts_with("usage"));
+        assert_eq!(cruise_cmd("off"), tr("cruise control is off"));
+        *CRUISE_ON.lock().unwrap() = Some(([1, 2], 25.0));
+        assert!(label(CRUISE).ends_with("90 km/h"), "{}", label(CRUISE));
+        reset();
+        assert!(CRUISE_ON.lock().unwrap().is_none(), "Reset everything turns it off");
     }
 
     #[test]
