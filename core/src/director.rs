@@ -1661,7 +1661,8 @@ fn parse_scene(text: &str) -> (Vec<Rec>, Vec<AttRec>, usize) {
     let (mut recs, mut atts, mut bad) = (Vec::new(), Vec::new(), 0);
     for l in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
         let w: Vec<&str> = l.split_whitespace().collect();
-        let num = |k: usize| w.get(k).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+        // NaN and inf parse as f32 but must never reach the game as a position or angle
+        let num = |k: usize| w.get(k).and_then(|s| s.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0);
         if w[0] == "walk" {
             // director6 lines, read by parse_walks
             continue;
@@ -3080,6 +3081,18 @@ Beach	00000000000000cc	p_cool	cooler
         let (r2, a2, bad) = parse_scene(&format_scene(&recs, &atts));
         assert_eq!((r2.len(), a2, bad), (5, atts.clone(), 0));
         assert!(atts.iter().all(|a| parse_bone(&a.bone).is_some()));
+    }
+
+    #[test]
+    fn scene_numbers_are_finite() {
+        let text = "prop 0000000000001000 0 NaN inf -inf 1e39 nan 5 0 1 - cup
+attach 1 me - NaN 1 2 inf 0 0
+";
+        let (recs, atts, bad) = parse_scene(text);
+        assert_eq!((recs.len(), atts.len(), bad), (1, 1, 0));
+        assert_eq!(recs[0].pos, [0.0; 3]);
+        assert_eq!(recs[0].rot, [0.0, 0.0, 5.0], "1e39 overflows f32 to inf: 0");
+        assert_eq!((atts[0].off, atts[0].rot), ([0.0, 1.0, 2.0], [0.0; 3]));
     }
 
     #[test]
