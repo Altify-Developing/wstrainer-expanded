@@ -64,7 +64,7 @@ const HELP: [&str; 10] = [
     "/heal, /armor, /god, /revive, /wanted <0-5> [hold], /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon, /ammo",
     "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
     "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
-    "/flip auto, /loadout save|load <n>, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /seat [n], /door <door>, /cruise [km/h], /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
+    "/flip auto, /loadout save|load|name <n>, /loadout list, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /seat [n], /door <door>, /cruise [km/h], /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
     "/sky, /skyv (300 m up; in vehicle), /tpv [x y z [heading]] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /map (Altify M.A.P)",
     "/lua <code> (one line of Lua), /luarun <file> (scripts/<file>.lua), /luastop, /luaconsole (the Lua console window, F4)",
     "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
@@ -749,7 +749,9 @@ fn run(g: &Game, line: &str) -> String {
         ("gears", _) => crate::bodyscale::run_line(g, &format!("handling gears {}", args.join(" "))),
         ("loadout", ["save", n]) if loadout_slot(n).is_some() => crate::trainerx::save_loadout(loadout_slot(n).unwrap_or(0)),
         ("loadout", ["load", n]) if loadout_slot(n).is_some() => crate::trainerx::load_loadout(g, loadout_slot(n).unwrap_or(0)),
-        ("loadout", _) => format!("usage: /loadout save|load <1-{}>", crate::trainerx::LOADOUT_SLOTS),
+        ("loadout", ["name", n, ..]) if loadout_slot(n).is_some() => crate::trainerx::name_loadout(loadout_slot(n).unwrap_or(0), loadout_name(rest)),
+        ("loadout", ["list"]) => crate::trainerx::list_loadouts(),
+        ("loadout", _) => format!("usage: /loadout save|load <1-{n}>, /loadout name <1-{n}> [text], /loadout list", n = crate::trainerx::LOADOUT_SLOTS),
         ("giveall", _) => crate::people::give_weapons(g),
         ("forcefield", _) => crate::trainerx::toggle_force_field(g),
         ("timescale", [x, ..]) => match time_scale_arg(x) {
@@ -789,6 +791,14 @@ fn run(g: &Game, line: &str) -> String {
 /// wrap around (0 and 4 both wrote over slot 1).
 fn loadout_slot(n: &str) -> Option<usize> {
     n.parse::<usize>().ok().filter(|n| (1..=crate::trainerx::LOADOUT_SLOTS).contains(n)).map(|n| n - 1)
+}
+
+/// `/loadout name <n> <text>`: the text after the slot number, as typed (case kept).
+fn loadout_name(rest: &str) -> &str {
+    fn skip(s: &str) -> &str {
+        s.trim_start().split_once(char::is_whitespace).map_or("", |(_, r)| r)
+    }
+    skip(skip(rest)).trim().trim_matches('"').trim()
 }
 
 /// `/timescale <x>`: a speed above 0 (`0.5`, `0.5x`). Negative, zero, NaN and inf used to pick
@@ -914,7 +924,7 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["objective"], "/objective ..."),
     (&["attach"], "/attach [list|<n|hash>]: a mod on the weapon in your hand"),
     (&["detach"], "/detach <n|hash>: takes a mod off the weapon in your hand"),
-    (&["loadout"], "/loadout save|load <1-3>"),
+    (&["loadout"], "/loadout save|load <1-3>, /loadout name <1-3> [text] (no text clears it), /loadout list"),
     (&["giveall"], "/giveall: weapons for the people around you"),
     (&["forcefield"], "/forcefield: pushes people and cars away, on or off"),
     (&["timescale"], "/timescale [1|0.8|0.6|0.4|0.2|0.1]: game speed (nothing = normal)"),
@@ -1186,6 +1196,13 @@ mod tests {
         // run() lowers the words first: `/snow Heavy` was refused
         let low: Vec<String> = split_args("Heavy").iter().map(|w| w.to_lowercase()).collect();
         assert_eq!(snow_level(&[low[0].as_str()]), Some(3));
+    }
+
+    #[test]
+    fn loadout_name_keeps_case_and_drops_quotes() {
+        assert_eq!(loadout_name("name 2 Night Run"), "Night Run");
+        assert_eq!(loadout_name("name  2   \"Boat day\" "), "Boat day");
+        assert_eq!(loadout_name("name 2"), "", "no text clears the name");
     }
 
     #[test]

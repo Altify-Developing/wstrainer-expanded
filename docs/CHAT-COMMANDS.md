@@ -106,7 +106,7 @@ Notes:
 | `/weapon` | | `/weapon` or `/weapon attach\|detach <n\|hash>` | Alone it gives you the weapons. With words it is the weapon dev command. |
 | `/ammo` | | `/ammo` | Fills the ammo of the weapon in your hand to the most it can carry. |
 | `/giveall` | | `/giveall` | Gives weapons to the people around you. |
-| `/loadout` | | `/loadout save\|load <1-3>` | Saves your weapons to a slot, or gives you the weapons in a slot. |
+| `/loadout` | | `/loadout save\|load <1-3>`, `/loadout name <1-3> [text]`, `/loadout list` | Saves your weapons to a slot, or gives you the weapons in a slot. `name` gives a slot a name (up to 24 characters; no text clears it), shown on the Weapons slot row; `list` shows every slot. |
 | `/attach` | | `/attach [list\|<n\|hash>]` | Lists or puts on a mod for the weapon in your hand. |
 | `/detach` | | `/detach <n\|hash>` | Takes a mod off the weapon in your hand. |
 | `/airstrike` | | `/airstrike` | Airstrike gun on or off. |

@@ -180,6 +180,7 @@ All untested in game. Built only from game commands the trainer already uses els
 - **Cruise control:** Vehicles > Vehicle tuning > Cruise control, or `/cruise [on|off|<10-250 km/h>]`. Holds the speed you drive at (at least 10 km/h); accelerating raises it, the brake, a crash or leaving the wheel lets go. It is per drive, so it is not saved.
 - **Wanted level set and hold:** Police > Hold wanted level at (off, 1 to 5 stars; saved), or `/wanted <0-5>` to set it once and `/wanted <1-5> hold` / `/wanted off`. The level is put back once a second. Never wanted turns the hold off.
 - **Ammo for the weapon in hand:** Weapons > Refill ammo of the weapon in hand, or `/ammo`. Fills it to the game's maximum for that weapon; melee weapons and bare hands answer that they take no ammo.
+- **Loadout names:** `/loadout name <1-3> <text>` names a weapon loadout slot (up to 24 characters; no text clears it), `/loadout list` shows every slot. The name shows on Weapons > Weapon loadout slot and is kept in `weapon-loadouts.txt`. Naming is chat only: the menu has no text input.
 
 ## Other additions
 
