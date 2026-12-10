@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static LOADED: AtomicBool = AtomicBool::new(false);
 static LAST: Mutex<String> = Mutex::new(String::new());
 
-fn current() -> String {
+pub(crate) fn current() -> String {
     let b = |f: &AtomicBool| u8::from(f.load(Ordering::Relaxed));
     format!(
         "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nfly_speed={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={:x}\nkey_act={:x}\nvignette={}\nlang={}\nlang_chosen=1\nkey_fp={:x}\npad_first_person={:x}\n",

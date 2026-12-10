@@ -55,6 +55,11 @@ pub fn help(i: usize) -> &'static str {
     }
 }
 
+/// No camera shake is on.
+pub fn no_shake() -> bool {
+    NO_SHAKE.load(Ordering::Relaxed)
+}
+
 pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
     (i == FOV).then(|| (Some(K.load(Ordering::Relaxed)), FOVS.len()))
 }

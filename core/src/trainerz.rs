@@ -613,6 +613,11 @@ fn dial_in(units: usize, kmh: f32, top_kmh: f32) -> (f32, f32, &'static str, Opt
     }
 }
 
+/// The speedometer units step now (0 both, 1 km/h, 2 mph).
+pub(crate) fn speedo_units() -> usize {
+    UNITS_K.load(Ordering::Relaxed) % UNITS
+}
+
 /// `/speedo [both|kmh|mph]`.
 pub fn units_cmd(arg: &str) -> String {
     let k = match arg.trim().to_ascii_lowercase().replace('/', "").as_str() {
@@ -691,6 +696,15 @@ pub fn bind_cmd(rest: &str) -> String {
         return list_binds();
     }
     let Some(vk) = key_by_name(key) else { return format!("usage: /bind <key> <command> (keys: {})", BIND_KEYS.iter().map(|k| k.1).collect::<Vec<_>>().join(" ")) };
+    bind_vk(vk, cmd)
+}
+
+/// Binds the key `vk` (one of BIND_KEYS) to a chat line, checked as when typed: /bind's own path,
+/// also used by settings profiles (trainerp.rs).
+pub(crate) fn bind_vk(vk: u16, cmd: &str) -> String {
+    if !BIND_KEYS.iter().any(|k| k.0 == vk) {
+        return format!("{vk:#x}: {}", tr("not a key that can be bound"));
+    }
     let line = bind_line(cmd);
     let mut b = lock(&BINDS);
     let replacing = b.iter().any(|x| x.0 == vk);
@@ -701,6 +715,11 @@ pub fn bind_cmd(rest: &str) -> String {
     b.push((vk, line.clone()));
     b.sort_by_key(|x| x.0);
     format!("{} {} {line}", key_label(vk), tr("now runs"))
+}
+
+/// The key bindings now (key, chat line), by key.
+pub(crate) fn bindings() -> Vec<(u16, String)> {
+    lock(&BINDS).clone()
 }
 
 /// `/unbind <key>|all`.
@@ -751,6 +770,11 @@ fn binds_tick() {
 }
 
 // ---------- vehicle spawn options ----------
+
+/// The spawn options as their saved bits (1 sit inside, 2 upgraded, 4 replace).
+pub(crate) fn spawn_opts() -> usize {
+    SPAWN_OPTS.load(Ordering::Relaxed) & 0b111
+}
 
 fn spawn_opt(row: usize) -> bool {
     (SPAWN_INSIDE..=SPAWN_REPLACE).contains(&row) && SPAWN_OPTS.load(Ordering::Relaxed) >> (row - SPAWN_INSIDE) & 1 == 1
