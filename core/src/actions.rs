@@ -879,6 +879,44 @@ pub fn run_on(g: &Game, name: &str, ped: u64) -> String {
     }
 }
 
+/// Plugin puppets: as `run_on`, but a scenario plays as its own base clip (the game does not start
+/// scenarios on plugin peds), so `/e` always shows something on a puppet.
+pub fn run_on_puppet(g: &Game, name: &str, ped: u64) -> String {
+    match LIST.iter().position(|e| e.0 == name) {
+        Some(i) if matches!(LIST[i].3, Scenario(_)) => {
+            let (_, label, _, kind) = LIST[i];
+            play_kind(g, label, puppet_kind(g, kind, ped), vec![ped], true, Owner::Ped(ped))
+        }
+        _ => run_on(g, name, ped),
+    }
+}
+
+/// Plugin puppets: a numbered variant, a scenario one played as its base clip.
+pub(crate) fn play_variant_on_puppet(g: &Game, name: &str, v: crate::dances::V, ped: u64) -> String {
+    match v {
+        crate::dances::V::S(n) => play_kind(g, name, puppet_kind(g, Scenario(joaat(n)), ped), vec![ped], true, Owner::Ped(ped)),
+        _ => play_variant_on(g, name, v, ped),
+    }
+}
+
+const IS_PED_MALE: u64 = 0x8B77_45B9_9260_A055;
+
+/// A scenario as the clip a puppet can play (puppetclips.rs); anything else as it is.
+fn puppet_kind(g: &Game, kind: Kind, ped: u64) -> Kind {
+    let Scenario(h) = kind else { return kind };
+    let base = g.base;
+    let male = st::call(move || {
+        let p = st::handle_of(base, ped);
+        native(IS_PED_MALE, &[p[0], p[1]]).map(|r| r[0] & 0xff != 0)
+    })
+    .flatten()
+    .unwrap_or(false);
+    match crate::puppetclips::clip_dict(h, male) {
+        Some(d) => Anim(joaat(d), joaat("base"), LOOP | if crate::puppetclips::on_ground(d) { GROUND } else { 0 }),
+        None => kind,
+    }
+}
+
 /// Director: the ped is being deleted (or is gone): release the dicts only it used, no task call.
 pub fn forget_ped(ped: u64) {
     hold(Owner::Ped(ped), &[]);

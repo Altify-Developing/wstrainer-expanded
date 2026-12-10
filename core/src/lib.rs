@@ -71,6 +71,7 @@ mod natives;
 mod outfit;
 mod padmenu;
 mod pedtest;
+mod puppetclips;
 mod people;
 mod perf;
 mod freeroam;
