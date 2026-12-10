@@ -2,7 +2,7 @@
 
 //! Trainer extras, part 4 (ids 4440..4480, its own block; menu.rs dispatch): run and swim speed
 //! sliders for the existing Fast run and Fast swim switches; the clock set to the minute, stepped
-//! by the hour and frozen from chat.
+//! by the hour and frozen from chat; named saved positions (`named-positions.txt`).
 //! Experimental: not tested in game.
 //!
 //! Each feature is also a plain `pub fn` so chat commands can call it.
@@ -10,6 +10,7 @@
 use crate::lang::tr;
 use crate::locate::Game;
 use crate::scriptthread::native;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const BASE: usize = 4440;
@@ -17,16 +18,42 @@ pub const BASE: usize = 4440;
 pub const RUN_SPEED: usize = BASE;
 /// Fast swim speed (slider; saved): how fast the Fast swim switch (playerx.rs) makes you swim.
 pub const SWIM_SPEED: usize = BASE + 1;
+/// The rows of the Named positions section.
+pub const POS_IDS: [usize; 1 + POS_ROWS] = {
+    let mut v = [POS_SAVE; 1 + POS_ROWS];
+    let mut i = 1;
+    while i < v.len() {
+        v[i] = POS0 + i - 1;
+        i += 1;
+    }
+    v
+};
 /// The clock one hour forward / back.
 pub const CLOCK_FWD: usize = BASE + 2;
 pub const CLOCK_BACK: usize = BASE + 3;
-pub const END: usize = BASE + 4;
-pub const IDS: [usize; 4] = [RUN_SPEED, SWIM_SPEED, CLOCK_FWD, CLOCK_BACK];
+/// Named positions (section Teleport > Named positions): save where you stand under a new name,
+/// then one row per saved name (the first POS_ROWS by name; hidden when empty).
+pub const POS_SAVE: usize = BASE + 4;
+pub const POS0: usize = BASE + 5;
+pub const POS_ROWS: usize = 12;
+pub const END: usize = POS0 + POS_ROWS;
+pub const IDS: [usize; 5 + POS_ROWS] = {
+    let mut v = [0; 5 + POS_ROWS];
+    let head = [RUN_SPEED, SWIM_SPEED, CLOCK_FWD, CLOCK_BACK, POS_SAVE];
+    let mut i = 0;
+    while i < v.len() {
+        v[i] = if i < head.len() { head[i] } else { POS0 + i - head.len() };
+        i += 1;
+    }
+    v
+};
 
 // natives (natives-gta6-merged.json), all already used in worldx.rs / player.rs
 const SET_CLOCK_TIME: u64 = 0x04D2_1127_C5AD_3A60;
 const GET_CLOCK_HOURS: u64 = 0x3D4E_6E66_37D3_0DF7;
 const GET_CLOCK_MINUTES: u64 = 0x47DC_2440_B1E9_DDCE;
+const GET_ENTITY_HEADING: u64 = 0x91D0_AAF8_3DCF_226A;
+const SET_ENTITY_HEADING: u64 = 0xBA3B_9AE4_30D4_63F9;
 /// A typed step is at most a day.
 const DAY_MIN: i32 = 24 * 60;
 
@@ -213,6 +240,287 @@ pub fn time_cmd(g: &Game, args: &[&str]) -> String {
     }
 }
 
+// ---------- named lists (positions, favourite vehicles, macros) ----------
+
+/// Names are 1..=NAME_MAX letters, digits, spaces, `_`, `-` or `.`, not only spaces.
+const NAME_MAX: usize = 24;
+
+fn valid_name(n: &str) -> bool {
+    let n = n.trim();
+    !n.is_empty() && n.chars().count() <= NAME_MAX && n.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.'))
+}
+
+/// The entry whose name is `q` (case, spaces and signs ignored, as the chat compares names).
+fn exact<T>(list: &[(String, T)], q: &str) -> Option<usize> {
+    let q = crate::chat::norm(q);
+    (!q.is_empty()).then(|| list.iter().position(|e| crate::chat::norm(&e.0) == q)).flatten()
+}
+
+/// The entry `q` names for a command that moves you or spawns: as /tp, the exact name, else the
+/// one name that starts with it, else the one that contains it; Err holds the closest names.
+fn pick<T>(list: &[(String, T)], q: &str) -> Result<usize, Vec<String>> {
+    let names: Vec<&str> = list.iter().map(|e| e.0.as_str()).collect();
+    crate::chat::strict_match(&names, q).map_err(|c| c.into_iter().map(|i| names[i].to_string()).collect())
+}
+
+/// A file beside the settings as text; a missing file is empty, bad bytes are replaced. Err when
+/// it is there but cannot be read (it is then never written over).
+fn read_file(name: &str) -> Result<String, ()> {
+    let Some(p) = crate::log::beside(name) else { return Ok(String::new()) };
+    match std::fs::read(&p) {
+        Ok(b) => Ok(String::from_utf8_lossy(&b).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(_) => Err(()),
+    }
+}
+
+fn write_file(name: &str, text: &str) -> bool {
+    let Some(p) = crate::log::beside(name) else { return false };
+    let ok = std::fs::write(&p, text).is_ok();
+    if !ok {
+        crate::log!("trainerq: could not write {}", p.display());
+    }
+    ok
+}
+
+/// The two names of `/pos rename <old> <new>`: words, a quoted part being one word.
+fn two_names(rest: &str) -> Option<(String, String)> {
+    match crate::chat::split_args(rest).as_slice() {
+        [a, b] => Some((a.trim().to_string(), b.trim().to_string())),
+        _ => None,
+    }
+}
+
+/// The text after the first word of `rest` (the verb), case kept, quotes around it dropped.
+fn after_verb(rest: &str) -> &str {
+    let t = rest.trim_start();
+    let t = t.split_once(char::is_whitespace).map_or("", |(_, r)| r).trim();
+    t.strip_prefix('"').and_then(|x| x.strip_suffix('"')).filter(|x| !x.contains('"')).unwrap_or(t)
+}
+
+fn closest_text(c: &[String]) -> String {
+    if c.is_empty() { tr("none saved").into() } else { c.join(", ") }
+}
+
+// ---------- named positions ----------
+
+const POS_FILE: &str = "named-positions.txt";
+const POS_MAX: usize = 50;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Spot {
+    p: [f32; 3],
+    /// the game's own heading, as GET_ENTITY_HEADING gives it (radians)
+    heading: f32,
+    car: bool,
+}
+
+/// The saved positions, sorted by name; read from the file once (None = read it next time).
+static POSITIONS: Mutex<Option<Vec<(String, Spot)>>> = Mutex::new(None);
+
+fn spot_line(name: &str, s: &Spot) -> String {
+    format!("{}\t{}\t{}\t{}\t{}\t{}", name.trim(), s.p[0], s.p[1], s.p[2], s.heading, u8::from(s.car))
+}
+
+fn spot_of(line: &str) -> Option<(String, Spot)> {
+    let w: Vec<&str> = line.split('\t').collect();
+    let [name, x, y, z, h, car] = w.as_slice() else { return None };
+    let n: Vec<f32> = [x, y, z, h].iter().map(|v| v.trim().parse::<f32>()).collect::<Result<_, _>>().ok()?;
+    (valid_name(name) && n.iter().all(|v| v.is_finite())).then(|| (name.trim().to_string(), Spot { p: [n[0], n[1], n[2]], heading: n[3], car: car.trim() == "1" }))
+}
+
+/// The file's lines, first of each name kept, sorted by name, at most POS_MAX.
+fn spots_of(text: &str) -> Vec<(String, Spot)> {
+    let mut v: Vec<(String, Spot)> = Vec::new();
+    for e in text.lines().filter_map(spot_of) {
+        if exact(&v, &e.0).is_none() && v.len() < POS_MAX {
+            v.push(e);
+        }
+    }
+    v.sort_by_key(|e| e.0.to_lowercase());
+    v
+}
+
+fn with_positions<R>(f: impl FnOnce(&mut Vec<(String, Spot)>) -> R) -> R {
+    let mut g = POSITIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let v = g.get_or_insert_with(|| spots_of(&read_file(POS_FILE).unwrap_or_default()));
+    f(v)
+}
+
+/// Writes the list; refused when the file is there but unreadable (it would lose the others).
+fn save_positions(v: &[(String, Spot)]) -> bool {
+    if read_file(POS_FILE).is_err() {
+        return false;
+    }
+    let text: String = v.iter().map(|(n, s)| spot_line(n, s) + "\n").collect();
+    write_file(POS_FILE, &text)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Put {
+    Added,
+    Replaced,
+    Full,
+}
+
+/// Adds or replaces (same name) a saved entry, keeping the list sorted.
+fn put<T>(v: &mut Vec<(String, T)>, name: &str, t: T, max: usize) -> Put {
+    if let Some(i) = exact(v, name) {
+        v[i] = (name.trim().to_string(), t);
+        return Put::Replaced;
+    }
+    if v.len() >= max {
+        return Put::Full;
+    }
+    v.push((name.trim().to_string(), t));
+    v.sort_by_key(|e| e.0.to_lowercase());
+    Put::Added
+}
+
+/// The first `Spot <n>` name not taken.
+fn free_spot_name<T>(v: &[(String, T)]) -> String {
+    (1..).map(|n| format!("Spot {n}")).find(|n| exact(v, n).is_none()).unwrap_or_default()
+}
+
+/// Where you are: the car you are in (its position and heading) or you.
+fn here(g: &Game) -> Option<Spot> {
+    let ped = crate::game::player_ped(g).ok()?;
+    let (e, car) = crate::menu::carried(g, ped);
+    let p = crate::game::world_position(e)?;
+    let heading = crate::scriptthread::entity_cmd(g.base, e, GET_ENTITY_HEADING, &[]).map_or(0.0, |r| f32::from_bits(r[0] as u32));
+    Some(Spot { p, heading: if heading.is_finite() { heading } else { 0.0 }, car })
+}
+
+/// `/pos save <name>` (and the menu's save row with a free `Spot <n>` name).
+pub fn pos_save(g: &Game, name: &str) -> String {
+    if !valid_name(name) {
+        return tr("a name is 1 to 24 letters, digits, spaces, _ - or .").into();
+    }
+    let Some(s) = here(g) else { return tr("no player").into() };
+    let r = with_positions(|v| {
+        let r = put(v, name, s, POS_MAX);
+        (r, r != Put::Full && save_positions(v))
+    });
+    match r {
+        (Put::Full, _) => tr("50 positions are saved: /pos del one first").into(),
+        (_, false) => tr("could not write the file").into(),
+        (r, true) => format!("{} {}: {:.0}, {:.0}, {:.0}{}", if r == Put::Replaced { tr("replaced") } else { tr("saved") }, name.trim(), s.p[0], s.p[1], s.p[2], if s.car { format!(" {}", tr("(car)")) } else { String::new() }),
+    }
+}
+
+/// Teleports to a saved spot: in a vehicle with it (held, set down on the floor there and on its
+/// wheels, as the landmarks and /tpv do), on foot to the point, facing the saved way.
+fn go_spot(g: &Game, name: &str, s: Spot) -> String {
+    let Ok(ped) = crate::game::player_ped(g) else { return tr("no player").into() };
+    let (e, car) = crate::menu::carried(g, ped);
+    let ok = if car {
+        crate::tpx::move_vehicle(g, e, s.p, Some(s.heading.to_degrees().rem_euclid(360.0)))
+    } else {
+        let ok = crate::spawn::teleport(g, e, s.p);
+        if ok {
+            crate::scriptthread::entity_cmd(g.base, e, SET_ENTITY_HEADING, &[u64::from(s.heading.to_bits())]);
+        }
+        ok
+    };
+    if !ok {
+        return tr("teleport failed").into();
+    }
+    crate::log!("trainerq: to named position {name} {:.0}, {:.0}, {:.0} (car {car})", s.p[0], s.p[1], s.p[2]);
+    format!("{} {name}{}", tr("at"), if car { tr(", with your car") } else { "" })
+}
+
+/// `/pos go <name>`: a typo goes nowhere and lists the closest names.
+pub fn pos_go(g: &Game, q: &str) -> String {
+    let r = with_positions(|v| pick(v, q).map(|i| v[i].clone()));
+    match r {
+        Ok((name, s)) => go_spot(g, &name, s),
+        Err(c) => format!("{} {q}; {}: {}", tr("no position named"), tr("closest"), closest_text(&c)),
+    }
+}
+
+pub fn pos_list() -> String {
+    with_positions(|v| {
+        if v.is_empty() {
+            return tr("no named positions (/pos save <name>)").into();
+        }
+        format!("{} {}: {}", v.len(), tr("named positions"), v.iter().map(|e| e.0.as_str()).collect::<Vec<_>>().join(", "))
+    })
+}
+
+/// `/pos del <name>`: the exact name only (a prefix could remove the wrong one).
+pub fn pos_del(q: &str) -> String {
+    let r = with_positions(|v| match exact(v, q) {
+        Some(i) => {
+            let n = v.remove(i).0;
+            Ok((n, save_positions(v)))
+        }
+        None => Err(pick(v, q).err().unwrap_or_default()),
+    });
+    match r {
+        Ok((n, true)) => format!("{}: {n}", tr("removed")),
+        Ok((_, false)) => tr("could not write the file").into(),
+        Err(c) => format!("{} {q}; {}: {}", tr("no position named"), tr("closest"), closest_text(&c)),
+    }
+}
+
+/// `/pos rename <old> <new>`: exact old name; the new one must be free.
+pub fn pos_rename(old: &str, new: &str) -> String {
+    if !valid_name(new) {
+        return tr("a name is 1 to 24 letters, digits, spaces, _ - or .").into();
+    }
+    let r = with_positions(|v| {
+        let Some(i) = exact(v, old) else { return Err(Some(pick(v, old).err().unwrap_or_default())) };
+        if exact(v, new).is_some_and(|j| j != i) {
+            return Err(None);
+        }
+        v[i].0 = new.trim().to_string();
+        v.sort_by_key(|e| e.0.to_lowercase());
+        Ok(save_positions(v))
+    });
+    match r {
+        Ok(true) => format!("{old} -> {}", new.trim()),
+        Ok(false) => tr("could not write the file").into(),
+        Err(None) => tr("that name is taken").into(),
+        Err(Some(c)) => format!("{} {old}; {}: {}", tr("no position named"), tr("closest"), closest_text(&c)),
+    }
+}
+
+const POS_USAGE: &str = "usage: /pos save|go|del <name>, /pos rename <old> <new> (quote names with spaces), /pos list";
+
+/// `/pos ...` with `rest` as typed (case kept).
+pub fn pos_cmd(g: &Game, rest: &str) -> String {
+    let verb = rest.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let name = after_verb(rest);
+    match verb.as_str() {
+        "" | "list" => pos_list(),
+        "save" | "add" | "set" if !name.is_empty() => pos_save(g, name),
+        "go" | "tp" | "to" if !name.is_empty() => pos_go(g, name),
+        "del" | "delete" | "remove" | "rm" if !name.is_empty() => pos_del(name),
+        "rename" | "mv" => match two_names(after_verb_raw(rest)) {
+            Some((a, b)) => pos_rename(&a, &b),
+            None => POS_USAGE.into(),
+        },
+        _ => POS_USAGE.into(),
+    }
+}
+
+/// The text after the verb, untouched (for commands that split it themselves).
+fn after_verb_raw(rest: &str) -> &str {
+    rest.trim_start().split_once(char::is_whitespace).map_or("", |(_, r)| r)
+}
+
+fn pos_row(i: usize) -> Option<(String, Spot)> {
+    (POS0..POS0 + POS_ROWS).contains(&i).then(|| with_positions(|v| v.get(i - POS0).cloned())).flatten()
+}
+
+/// The menu shows a position row only when a position is saved there.
+pub fn shown(i: usize) -> bool {
+    match i {
+        POS0.. if i < POS0 + POS_ROWS => pos_row(i).is_some(),
+        _ => true,
+    }
+}
+
 // ---------- settings ----------
 
 pub fn to_settings() -> String {
@@ -233,6 +541,8 @@ pub fn label(i: usize) -> String {
         SWIM_SPEED => format!("{}: {}", tr("Fast swim speed"), times(swim_rate())),
         CLOCK_FWD => tr("Clock: one hour forward").into(),
         CLOCK_BACK => tr("Clock: one hour back").into(),
+        POS_SAVE => format!("{} ({})", tr("Save where I stand as a named position"), with_positions(|v| v.len())),
+        t if (POS0..POS0 + POS_ROWS).contains(&t) => pos_row(t).map_or_else(String::new, |(n, s)| if s.car { format!("{n} {}", tr("(car)")) } else { n }),
         _ => String::new(),
     }
 }
@@ -243,6 +553,8 @@ pub fn help(i: usize) -> &'static str {
         SWIM_SPEED => tr("Left / Right: how fast Fast swim makes you swim, 1.2x to 2.4x; saved (/swimspeed)"),
         CLOCK_FWD => tr("Moves the time of day one hour on, to the minute (/time +1h; /time 7:30 sets it)"),
         CLOCK_BACK => tr("Moves the time of day one hour back, to the minute (/time -1h)"),
+        POS_SAVE => tr("Saves where you stand (or your car) as Spot 1, Spot 2...; /pos save <name>, /pos rename, /pos del, /pos list"),
+        t if (POS0..POS0 + POS_ROWS).contains(&t) => tr("Enter: go there, with your car when you are in one (/pos go <name>)"),
         _ => "",
     }
 }
@@ -274,6 +586,14 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
         _ if !fwd => String::new(),
         CLOCK_FWD => set_clock(g, Err(60)),
         CLOCK_BACK => set_clock(g, Err(-60)),
+        POS_SAVE => {
+            let name = with_positions(|v| free_spot_name(v));
+            pos_save(g, &name)
+        }
+        t if (POS0..POS0 + POS_ROWS).contains(&t) => match pos_row(t) {
+            Some((n, s)) => go_spot(g, &n, s),
+            None => tr("no named position there").into(),
+        },
         _ => String::new(),
     }
 }
@@ -392,8 +712,57 @@ mod tests {
     }
 
     #[test]
+    fn names_are_checked() {
+        for ok in ["home", "Beach house", "spot_2", "a.b-c", "Ünal", "x"] {
+            assert!(valid_name(ok), "{ok}");
+        }
+        for bad in ["", "   ", "tab\there", "semi;colon", "quote\"", "1234567890123456789012345"] {
+            assert!(!valid_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn spot_lines_round_trip_and_bad_ones_are_dropped() {
+        let s = Spot { p: [1.5, -200.25, 30.0], heading: 1.25, car: true };
+        assert_eq!(spot_of(&spot_line("Beach house", &s)), Some(("Beach house".into(), s)));
+        let text = format!("{}\nbad line\n{}\nzz\t1\t2\tnan\t0\t0\n{}\n", spot_line("b", &s), spot_line("A", &s), spot_line("B", &s));
+        let v = spots_of(&text);
+        assert_eq!(v.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["A", "b"], "sorted, a second B dropped, NaN dropped");
+    }
+
+    #[test]
+    fn named_list_put_pick_and_names() {
+        let mut v: Vec<(String, u8)> = Vec::new();
+        assert_eq!(put(&mut v, "Home", 1, 3), Put::Added);
+        assert_eq!(put(&mut v, "beach", 2, 3), Put::Added);
+        assert_eq!(put(&mut v, "HOME", 3, 3), Put::Replaced);
+        assert_eq!(v, [("beach".to_string(), 2), ("HOME".to_string(), 3)]);
+        assert_eq!(put(&mut v, "Garage", 4, 3), Put::Added);
+        assert_eq!(put(&mut v, "Pier", 5, 3), Put::Full);
+        assert_eq!(exact(&v, "home"), Some(2));
+        assert_eq!(exact(&v, "hom"), None, "exact means the whole name");
+        assert_eq!(pick(&v, "gar"), Ok(1), "one name starts with it");
+        assert_eq!(pick(&v, "beahc").map_err(|c| c.contains(&"beach".to_string())), Err(true), "a typo goes nowhere and lists the closest");
+        assert_eq!(free_spot_name(&v), "Spot 1");
+        v.push(("Spot 1".into(), 0));
+        assert_eq!(free_spot_name(&v), "Spot 2");
+    }
+
+    #[test]
+    fn pos_words() {
+        assert_eq!(after_verb("save Beach House"), "Beach House", "case kept");
+        assert_eq!(after_verb("go \"Beach House\""), "Beach House");
+        assert_eq!(after_verb("list"), "");
+        assert_eq!(two_names("\"old name\" new"), Some(("old name".into(), "new".into())));
+        assert_eq!(two_names("one"), None);
+        assert_eq!(two_names("a b c"), None);
+        assert_eq!(after_verb_raw("rename \"a b\" c"), "\"a b\" c");
+    }
+
+    #[test]
     fn rows_have_labels_and_help() {
-        assert!(IDS.iter().all(|&i| !label(i).is_empty() && !help(i).is_empty()));
+        assert!(IDS.iter().filter(|&&i| !(POS0..POS0 + POS_ROWS).contains(&i)).all(|&i| !label(i).is_empty() && !help(i).is_empty()));
+        assert!((POS0..POS0 + POS_ROWS).all(|i| !help(i).is_empty()));
         assert!(IDS.iter().all(|&i| (BASE..END).contains(&i)) && IDS.len() == END - BASE);
     }
 }

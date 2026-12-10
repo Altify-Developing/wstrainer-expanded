@@ -264,7 +264,7 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 53] = [
+const SECTIONS: [(&str, &str, &[usize]); 54] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee, low gravity", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, crate::trainerq::RUN_SPEED, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::trainerq::SWIM_SPEED, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, crate::playerx::MOON, crate::trainerx::FORCE_FIELD, crate::trainerx::KILL_ME, crate::trainerfx::RAGDOLL, SUB + 46, SUB + 47]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, crate::trainerz::AMMO, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, crate::weaponmods::PART, crate::weaponmods::PART_TOGGLE, crate::trainerx::LOADOUT_SLOT, crate::trainerx::LOADOUT_SAVE, crate::trainerx::LOADOUT_LOAD, crate::trainerx::AIRSTRIKE, SUB + ATTACHMENTS]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, crate::trainerz::SPAWN_INSIDE, crate::trainerz::SPAWN_UPGRADED, crate::trainerz::SPAWN_REPLACE, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD, crate::vehx::CALLBACK]),
@@ -272,7 +272,7 @@ const SECTIONS: [(&str, &str, &[usize]); 53] = [
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards (formation, weapons), nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, crate::guardx::IDS[0], crate::guardx::IDS[1], crate::guardx::IDS[2], crate::guardx::IDS[3], crate::guardx::IDS[4], crate::guardx::IDS[5], 48, 61, 54]),
     ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props, wind, blackout, calm water", &[55, 56, 41, TOGGLE + 22, 31, crate::trainerq::CLOCK_FWD, crate::trainerq::CLOCK_BACK, TOGGLE + 15, crate::worldx::TIME_LOCK, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT, crate::worldx::WAVES, crate::trainerx::TIME_SCALE, crate::trainerx::SNOW, crate::trainerx::LIGHTNING, crate::trainerfx::TIMECYCLE, crate::trainerfx::POSTFX, crate::trainerfx::WAVE, crate::racers::IDS[0], crate::racers::IDS[1], crate::racers::IDS[2], crate::racers::IDS[3], crate::racers::IDS[4]]),
     ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, crate::trainerz::WANTED_HOLD, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
-    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, crate::teleports::TYPE, crate::trainerx::INTO_NEAREST, crate::trainerz::LAST_CAR, crate::tpx::SKY, crate::tpx::SKY_CAR, crate::tpx::WAYPOINT_CAR, crate::tpx::NEAREST, crate::tpx::MAP, crate::tpx::MAP_KEY, crate::tpx::LUA, crate::tpx::LUA_KEY]),
+    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, SUB + 53, crate::teleports::TYPE, crate::trainerx::INTO_NEAREST, crate::trainerz::LAST_CAR, crate::tpx::SKY, crate::tpx::SKY_CAR, crate::tpx::WAYPOINT_CAR, crate::tpx::NEAREST, crate::tpx::MAP, crate::tpx::MAP_KEY, crate::tpx::LUA, crate::tpx::LUA_KEY]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip checkpoint, pass mission, auto-skip on fail, skip cutscenes, reveal map, max skills, block saves", &[62, crate::storyx::PASS, TOGGLE + 28, TOGGLE + 27, crate::storyx::MAP, crate::storyx::SKILLS, crate::storyx::BLOCK_SAVES, crate::storyx::FREEROAM, SUB + 42]),
     ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + crate::toggles::HIDE_PROMPTS, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE]),
@@ -328,6 +328,8 @@ const SECTIONS: [(&str, &str, &[usize]); 53] = [
     ("Face", "Lips, cheekbones, jaw, chin, nose, eyes and brows for you and your partner, saved per character", &FACE_ROWS),
     // plugin.rs: section 52, listed in Menu
     ("Plugins", "Plugin DLLs loaded from the plugins folder and their versions", &crate::plugin::IDS),
+    // trainerq.rs: section 53, listed in Teleport
+    ("Named positions", "Places you saved by name: go there (with your car), save where you stand; /pos save, go, rename, del, list", &crate::trainerq::POS_IDS),
 ];
 
 /// Body sizes > Face (bodyscale.rs): FACE_BASE.. for you, then the partner, then reset.
@@ -1481,6 +1483,7 @@ fn applies(i: usize, h: &Here) -> bool {
         48 => crate::people::has_guards(),
         t @ crate::weaponmods::SLOT0..crate::weaponmods::END => crate::weaponmods::shown(t),
         t @ crate::plugin::BASE..crate::plugin::END => crate::plugin::shown(t),
+        t @ crate::trainerq::BASE..crate::trainerq::END => crate::trainerq::shown(t),
         _ => true,
     }
 }
@@ -3050,6 +3053,7 @@ fn why_hidden(i: usize) -> &'static str {
         48 => "you have no bodyguards",
         t if (crate::weaponmods::SLOT0..crate::weaponmods::END).contains(&t) => "the weapon in your hand has no such attachment",
         t if (crate::plugin::BASE..crate::plugin::END).contains(&t) => "no plugin row there",
+        t if (crate::trainerq::BASE..crate::trainerq::END).contains(&t) => "nothing saved there",
         _ => "not shown here",
     }
 }
