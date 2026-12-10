@@ -69,6 +69,11 @@ static SLOT_K: AtomicUsize = AtomicUsize::new(0);
 static SCALE_K: AtomicUsize = AtomicUsize::new(0);
 static SNOW_K: AtomicUsize = AtomicUsize::new(0);
 static GAME: Mutex<Option<Game>> = Mutex::new(None);
+/// Loadout slot names as last read from the file, for the slot row's label (drawn every menu
+/// frame): read once, then again only after a save, a rename or a slot change.
+static NAMES: Mutex<Option<Vec<(usize, String)>>> = Mutex::new(None);
+/// The longest loadout name kept.
+const NAME_MAX: usize = 24;
 
 pub const LOADOUT_SLOTS: usize = 3;
 const LOADOUT_FILE: &str = "weapon-loadouts.txt";
@@ -286,6 +291,94 @@ fn with_loadout(text: &str, k: usize, line: &str) -> String {
     lines.join("\n") + "\n"
 }
 
+/// A loadout name as typed: control characters dropped, spaces collapsed, at most NAME_MAX
+/// characters; None when nothing is left (which clears the name).
+fn clean_name(s: &str) -> Option<String> {
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let s: String = s.chars().take(NAME_MAX).collect();
+    let s = s.trim_end().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+/// Names live in the same file as `name <slot> <text>` lines, which the weapon lines skip.
+fn names_in(text: &str) -> Vec<(usize, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let mut w = l.trim_start().splitn(3, ' ');
+            if w.next()? != "name" {
+                return None;
+            }
+            let k = w.next()?.trim().parse::<usize>().ok().filter(|k| (1..=LOADOUT_SLOTS).contains(k))?;
+            Some((k - 1, clean_name(w.next()?)?))
+        })
+        .collect()
+}
+
+fn with_name(text: &str, k: usize, name: Option<&str>) -> String {
+    let mine = |l: &&str| {
+        let mut w = l.split_whitespace();
+        w.next() == Some("name") && w.next() == Some(&(k + 1).to_string())
+    };
+    let mut lines: Vec<String> = text.lines().filter(|l| !l.trim().is_empty() && !mine(l)).map(str::to_string).collect();
+    if let Some(n) = name {
+        lines.push(format!("name {} {n}", k + 1));
+    }
+    lines.sort();
+    if lines.is_empty() { String::new() } else { lines.join("\n") + "\n" }
+}
+
+fn read_loadouts() -> Result<String, ()> {
+    let Some(path) = crate::log::beside(LOADOUT_FILE) else { return Err(()) };
+    match std::fs::read(&path) {
+        Ok(b) => Ok(String::from_utf8_lossy(&b).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(_) => Err(()),
+    }
+}
+
+fn slot_name(k: usize) -> Option<String> {
+    let mut c = NAMES.lock().unwrap();
+    let all = c.get_or_insert_with(|| read_loadouts().map(|t| names_in(&t)).unwrap_or_default());
+    all.iter().find(|x| x.0 == k).map(|x| x.1.clone())
+}
+
+fn forget_names() {
+    *NAMES.lock().unwrap() = None;
+}
+
+/// Gives loadout slot k a name (None or an empty name clears it).
+pub fn name_loadout(k: usize, name: &str) -> String {
+    let k = k % LOADOUT_SLOTS;
+    let name = clean_name(name);
+    let Ok(text) = read_loadouts() else { return tr("could not write the file").into() };
+    let Some(path) = crate::log::beside(LOADOUT_FILE) else { return tr("could not write the file").into() };
+    if std::fs::write(&path, with_name(&text, k, name.as_deref())).is_err() {
+        return tr("could not write the file").into();
+    }
+    forget_names();
+    match name {
+        Some(n) => format!("{} {}: {n}", tr("Slot"), k + 1),
+        None => format!("{} {}: {}", tr("Slot"), k + 1, tr("name cleared")),
+    }
+}
+
+/// Every slot: its name and how many weapons it holds.
+pub fn list_loadouts() -> String {
+    let Ok(text) = read_loadouts() else { return tr("could not read the file").into() };
+    let names = names_in(&text);
+    (0..LOADOUT_SLOTS)
+        .map(|k| {
+            let name = names.iter().find(|x| x.0 == k).map_or(String::new(), |x| format!(" ({})", x.1));
+            match parse_loadout(&text, k) {
+                Some((owned, _)) => format!("{} {}{name}: {} {}", tr("Slot"), k + 1, owned.len(), tr("weapons")),
+                None => format!("{} {}{name}: {}", tr("Slot"), k + 1, tr("empty")),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn known_weapons() -> Vec<u32> {
     let mut v: Vec<u32> = crate::people::WEAPONS.to_vec();
     v.extend(crate::people::LONG.iter().filter(|w| !crate::people::WEAPONS.contains(w)));
@@ -305,15 +398,12 @@ pub fn save_loadout(k: usize) -> String {
     })
     .flatten() else { return tr("no player").into() };
     let Some(path) = crate::log::beside(LOADOUT_FILE) else { return tr("could not write the file").into() };
-    let text = match std::fs::read(&path) {
-        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(_) => return tr("could not write the file").into(),
-    };
+    let Ok(text) = read_loadouts() else { return tr("could not write the file").into() };
     let line = loadout_line(k, &owned, cur);
     if std::fs::write(&path, with_loadout(&text, k, &line)).is_err() {
         return tr("could not write the file").into();
     }
+    forget_names();
     crate::log!("trainerx: loadout {line}");
     format!("{} {}: {} {}", tr("Saved to slot"), k + 1, owned.len(), tr("weapons"))
 }
@@ -369,7 +459,13 @@ pub fn label(i: usize) -> String {
     let sw = |name: &str| format!("{}: {}", name, crate::worldx::on_off(on(i)));
     match i {
         AUTO_FLIP => sw(tr("Auto-flip")),
-        LOADOUT_SLOT => format!("{}: {}", tr("Weapon loadout slot"), SLOT_K.load(Ordering::Relaxed) + 1),
+        LOADOUT_SLOT => {
+            let k = SLOT_K.load(Ordering::Relaxed);
+            match slot_name(k) {
+                Some(n) => format!("{}: {} ({n})", tr("Weapon loadout slot"), k + 1),
+                None => format!("{}: {}", tr("Weapon loadout slot"), k + 1),
+            }
+        }
         LOADOUT_SAVE => tr("Save my weapons to the loadout slot").into(),
         LOADOUT_LOAD => tr("Give me the loadout in the slot").into(),
         FORCE_FIELD => sw(tr("Force field")),
@@ -395,7 +491,7 @@ pub fn label(i: usize) -> String {
 pub fn help(i: usize) -> &'static str {
     match i {
         AUTO_FLIP => tr("A car you drive that lands on its roof or side is put back on its wheels after 1.5 s (experimental)"),
-        LOADOUT_SLOT => tr("Left / Right: loadout slot 1 to 3 (weapon-loadouts.txt beside the mod)"),
+        LOADOUT_SLOT => tr("Left / Right: loadout slot 1 to 3 (weapon-loadouts.txt beside the mod); /loadout name <n> <text> names one"),
         LOADOUT_SAVE => tr("Saves the weapons you carry and the one in hand to the slot"),
         LOADOUT_LOAD => tr("Gives back the weapons saved in the slot and takes the saved one in hand (experimental)"),
         FORCE_FIELD => tr("People and cars within 8 m are pushed away; not mission characters (experimental)"),
@@ -431,6 +527,7 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
     match i {
         LOADOUT_SLOT => {
             step(&SLOT_K, LOADOUT_SLOTS, fwd);
+            forget_names();
             label(i)
         }
         TIME_SCALE => set_time_scale(step(&SCALE_K, SCALES.len(), fwd)),
@@ -674,6 +771,36 @@ mod tests {
         assert_eq!(with_loadout("", 2, &loadout_line(2, &[], None)), "3\n");
         // the slot row and saving wrap to the 3 slots
         assert_eq!(loadout_line(0, &[1], None), "1 00000001");
+    }
+
+    #[test]
+    fn loadout_names_live_beside_the_weapons() {
+        let text = with_loadout("", 0, "1 aa bb");
+        let text = with_name(&text, 0, Some("Night run"));
+        assert_eq!(text, "1 aa bb\nname 1 Night run\n");
+        assert_eq!(parse_loadout(&text, 0), Some((vec![0xaa, 0xbb], None)), "the weapons still read");
+        assert_eq!(names_in(&text), [(0, "Night run".to_string())]);
+        // saving weapons over the slot keeps its name; renaming keeps the weapons
+        let text = with_loadout(&text, 0, "1 cc");
+        assert_eq!(names_in(&text), [(0, "Night run".to_string())]);
+        let text = with_name(&text, 0, Some("Day"));
+        assert_eq!(text, "1 cc\nname 1 Day\n");
+        let text = with_name(&text, 2, Some("Boat"));
+        assert_eq!(names_in(&text), [(0, "Day".to_string()), (2, "Boat".to_string())]);
+        assert_eq!(with_name(&text, 0, None), "1 cc\nname 3 Boat\n", "clearing one name");
+        assert_eq!(with_name("", 1, None), "");
+        // hand edits: a bad slot number or an empty name is skipped
+        assert!(names_in("name 4 x\nname 0 y\nname 1   \nname x z\n").is_empty());
+        assert_eq!(names_in("name 2 a\tb\r\n"), [(1, "a b".to_string())]);
+    }
+
+    #[test]
+    fn loadout_names_are_cleaned() {
+        assert_eq!(clean_name("  Night   run "), Some("Night run".into()));
+        assert_eq!(clean_name("a\nb"), Some("a b".into()));
+        assert_eq!(clean_name("   "), None);
+        assert_eq!(clean_name(&"x".repeat(40)).map(|s| s.chars().count()), Some(NAME_MAX));
+        assert_eq!(clean_name("Ночь"), Some("Ночь".into()), "any language");
     }
 
     #[test]

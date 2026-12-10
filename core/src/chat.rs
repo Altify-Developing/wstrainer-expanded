@@ -49,23 +49,23 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 93] = [
+const COMMANDS: [&str; 104] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "callcar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "face", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
     "passmission", "skipobj", "unlock", "maxskills", "nosave", "freeroam", "perf",
     // dev verbs (bodyscale::run_line, director, moves, ...)
-    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole",
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds", "spawnopt",
 ];
 
 const HELP: [&str; 10] = [
     "/passmission confirm, /skipobj confirm, /unlock map|skills, /maxskills, /nosave on|off|status (block game saves), /freeroam on|off, /perf [reset]",
     "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
-    "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /callcar [list|n], /dv, /fix, /clean, /flip",
-    "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
+    "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /spawnopt, /callcar [list|n], /dv, /fix, /clean, /flip",
+    "/heal, /armor, /god, /revive, /wanted <0-5> [hold], /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon, /ammo",
     "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
-    "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
-    "/flip auto, /loadout save|load <n>, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
-    "/sky, /skyv (300 m up; in vehicle), /tpv [x y z [heading]] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /map (Altify M.A.P)",
+    "/bind <key> <command>, /unbind <key>, /binds, /me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
+    "/flip auto, /loadout save|load|name <n>, /loadout list, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /seat [n], /door <door>, /cruise [km/h], /speedo both|kmh|mph, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
+    "/sky, /skyv (300 m up; in vehicle), /tpv [x y z [heading]] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /lastcar, /map (Altify M.A.P)",
     "/lua <code> (one line of Lua), /luarun <file> (scripts/<file>.lua), /luastop, /luaconsole (the Lua console window, F4)",
     "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
 ];
@@ -249,6 +249,14 @@ fn shown() -> Vec<String> {
         v.push(format!("> {}_", c.buf));
     }
     v
+}
+
+/// A line to run as if typed (a key binding, trainerz.rs).
+pub fn queue(line: &str) {
+    let mut c = chat();
+    if c.pending.len() < 8 {
+        c.pending.push_back(line.to_string());
+    }
 }
 
 /// Worker tick: runs one typed line.
@@ -444,7 +452,7 @@ fn spawn_car(g: &Game, query: &str, seat: bool) -> String {
     }
     let Some((name, hash, size)) = crate::menu::find_vehicle(query) else { return tr("no vehicle like {query}").replacen("{query}", query, 1) };
     let before = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
-    let r = crate::menu::spawn_entry(g, crate::menu::Kind::Vehicle, &name, hash, size);
+    let r = crate::menu::spawn_vehicle_picked(g, &name, hash, size);
     if !seat {
         return r;
     }
@@ -749,7 +757,9 @@ fn run(g: &Game, line: &str) -> String {
         ("gears", _) => crate::bodyscale::run_line(g, &format!("handling gears {}", args.join(" "))),
         ("loadout", ["save", n]) if loadout_slot(n).is_some() => crate::trainerx::save_loadout(loadout_slot(n).unwrap_or(0)),
         ("loadout", ["load", n]) if loadout_slot(n).is_some() => crate::trainerx::load_loadout(g, loadout_slot(n).unwrap_or(0)),
-        ("loadout", _) => format!("usage: /loadout save|load <1-{}>", crate::trainerx::LOADOUT_SLOTS),
+        ("loadout", ["name", n, ..]) if loadout_slot(n).is_some() => crate::trainerx::name_loadout(loadout_slot(n).unwrap_or(0), loadout_name(rest)),
+        ("loadout", ["list"]) => crate::trainerx::list_loadouts(),
+        ("loadout", _) => format!("usage: /loadout save|load <1-{n}>, /loadout name <1-{n}> [text], /loadout list", n = crate::trainerx::LOADOUT_SLOTS),
         ("giveall", _) => crate::people::give_weapons(g),
         ("forcefield", _) => crate::trainerx::toggle_force_field(g),
         ("timescale", [x, ..]) => match time_scale_arg(x) {
@@ -768,6 +778,17 @@ fn run(g: &Game, line: &str) -> String {
         ("racers" | "streetrace", _) => crate::racers::run_line(g, &format!("racers {}", args.join(" "))),
         ("windows", _) => crate::trainerx::toggle_windows(),
         ("hop", _) => crate::trainerx::car_hop(),
+        ("seat", _) => crate::trainerz::seat_cmd(rest),
+        ("door", _) => crate::trainerz::door_cmd(rest),
+        ("cruise", _) => crate::trainerz::cruise_cmd(rest),
+        ("spawnopt", _) => crate::trainerz::spawn_opt_cmd(&args),
+        ("bind", _) => crate::trainerz::bind_cmd(rest),
+        ("unbind", _) => crate::trainerz::unbind_cmd(rest),
+        ("binds", _) => crate::trainerz::list_binds(),
+        ("speedo", _) => crate::trainerz::units_cmd(rest),
+        ("lastcar", _) => crate::trainerz::into_last_vehicle(),
+        ("ammo", _) => crate::trainerz::refill_ammo(),
+        ("wanted", _) => crate::trainerz::wanted_cmd(g, &args),
         ("attach", [] | ["list"]) => crate::weaponmods::devcmd(&["attach", "list"]),
         ("attach", [n, ..]) => crate::weaponmods::devcmd(&["attach", n]),
         ("detach", [n, ..]) => crate::weaponmods::devcmd(&["detach", n]),
@@ -784,6 +805,14 @@ fn run(g: &Game, line: &str) -> String {
 /// wrap around (0 and 4 both wrote over slot 1).
 fn loadout_slot(n: &str) -> Option<usize> {
     n.parse::<usize>().ok().filter(|n| (1..=crate::trainerx::LOADOUT_SLOTS).contains(n)).map(|n| n - 1)
+}
+
+/// `/loadout name <n> <text>`: the text after the slot number, as typed (case kept).
+fn loadout_name(rest: &str) -> &str {
+    fn skip(s: &str) -> &str {
+        s.trim_start().split_once(char::is_whitespace).map_or("", |(_, r)| r)
+    }
+    skip(skip(rest)).trim().trim_matches('"').trim()
 }
 
 /// `/timescale <x>`: a speed above 0 (`0.5`, `0.5x`). Negative, zero, NaN and inf used to pick
@@ -909,7 +938,7 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["objective"], "/objective ..."),
     (&["attach"], "/attach [list|<n|hash>]: a mod on the weapon in your hand"),
     (&["detach"], "/detach <n|hash>: takes a mod off the weapon in your hand"),
-    (&["loadout"], "/loadout save|load <1-3>"),
+    (&["loadout"], "/loadout save|load <1-3>, /loadout name <1-3> [text] (no text clears it), /loadout list"),
     (&["giveall"], "/giveall: weapons for the people around you"),
     (&["forcefield"], "/forcefield: pushes people and cars away, on or off"),
     (&["timescale"], "/timescale [1|0.8|0.6|0.4|0.2|0.1]: game speed (nothing = normal)"),
@@ -920,6 +949,17 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["lightning"], "/lightning: a flash of lightning"),
     (&["windows"], "/windows: the car windows down or up"),
     (&["hop"], "/hop: the car jumps"),
+    (&["spawnopt"], "/spawnopt [inside|upgraded|replace [on|off]]: vehicle spawn options (saved); nothing shows them"),
+    (&["bind"], "/bind <key> <command>: the key (F1-F12, Num0-Num9, Insert, Delete, Pause...) runs the chat command; not the trainer's own keys"),
+    (&["unbind"], "/unbind <key>|all: removes a key binding"),
+    (&["binds"], "/binds: lists the key bindings"),
+    (&["speedo"], "/speedo [both|kmh|mph]: what the speedometer shows (saved)"),
+    (&["lastcar"], "/lastcar: back into the vehicle you used last, wherever it is"),
+    (&["ammo"], "/ammo: fills the ammo of the weapon in your hand"),
+    (&["wanted"], "/wanted [<0-5> [hold]|off]: shows or sets the wanted level; hold keeps it there until /wanted off"),
+    (&["cruise"], "/cruise [on|off|<10-250 km/h>]: holds the speed you drive at (or that speed); brake to let go"),
+    (&["door"], "/door [fl|fr|rl|rr|hood|trunk|all]: opens that door of your car, or shuts it when open (nothing: the door picked in the menu)"),
+    (&["seat"], "/seat [next|driver|<n>]: the next free seat, or seat n (1 driver, 2 front passenger, 3 and up the rear)"),
     (&["gears"], "/gears [list|set <i> <r>|preset close|long|stock]"),
     (&["plate"], "/plate [text]: shows or sets your car's plate"),
     (&["racers", "streetrace"], "/racers <1-4> [cruise|race|chase] [100-800] | clear"),
@@ -1176,6 +1216,13 @@ mod tests {
         // run() lowers the words first: `/snow Heavy` was refused
         let low: Vec<String> = split_args("Heavy").iter().map(|w| w.to_lowercase()).collect();
         assert_eq!(snow_level(&[low[0].as_str()]), Some(3));
+    }
+
+    #[test]
+    fn loadout_name_keeps_case_and_drops_quotes() {
+        assert_eq!(loadout_name("name 2 Night Run"), "Night Run");
+        assert_eq!(loadout_name("name  2   \"Boat day\" "), "Boat day");
+        assert_eq!(loadout_name("name 2"), "", "no text clears the name");
     }
 
     #[test]

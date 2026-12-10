@@ -171,6 +171,21 @@ All untested in game unless noted.
 - **Vehicle controls:** Windows down or up (`/windows`), Car radio on or off, Radio next track.
 - **Teleport:** Get into the nearest vehicle (`/getin`). Seen working in the log.
 
+## Trainer parity (part 3)
+
+All untested in game. Built only from game commands the trainer already uses elsewhere.
+
+- **Seat switch:** Vehicles > Controls > Move to the next free seat, or `/seat [next|driver|<n>]` (1 is the driver's seat, 2 the front passenger seat, 3 and up the rear seats). Taken seats are skipped; a car you leave the wheel of rolls on.
+- **Each door on its own:** Vehicles > Controls > Door (Left / Right picks front left, front right, rear left, rear right, hood or trunk) and Open / shut that door, or `/door fl|fr|rl|rr|hood|trunk|all`. The game only shuts all doors at once, so shutting one shuts all and opens the others again at once.
+- **Cruise control:** Vehicles > Vehicle tuning > Cruise control, or `/cruise [on|off|<10-250 km/h>]`. Holds the speed you drive at (at least 10 km/h); accelerating raises it, the brake, a crash or leaving the wheel lets go. It is per drive, so it is not saved.
+- **Wanted level set and hold:** Police > Hold wanted level at (off, 1 to 5 stars; saved), or `/wanted <0-5>` to set it once and `/wanted <1-5> hold` / `/wanted off`. The level is put back once a second. Never wanted turns the hold off.
+- **Ammo for the weapon in hand:** Weapons > Refill ammo of the weapon in hand, or `/ammo`. Fills it to the game's maximum for that weapon; melee weapons and bare hands answer that they take no ammo.
+- **Loadout names:** `/loadout name <1-3> <text>` names a weapon loadout slot (up to 24 characters; no text clears it), `/loadout list` shows every slot. The name shows on Weapons > Weapon loadout slot and is kept in `weapon-loadouts.txt`. Naming is chat only: the menu has no text input.
+- **Back into my last vehicle:** Teleport > Back into my last vehicle, or `/lastcar`. Puts you into the vehicle you used last, wherever it is, if the game still has it and it is not wrecked: the driver's seat if free, else a free passenger seat.
+- **Speedometer units:** Vehicles > Controls > Speedometer units (km/h and mph, km/h only, mph only; saved), or `/speedo both|kmh|mph`. In mph the dial is drawn in mph too.
+- **Key binder:** `/bind <key> <command>` (for example `/bind F9 /heal`, `/bind Num1 /car "Grotti Cheetah"`), `/unbind <key>|all`, `/binds`; Menu > Key bindings lists them. Keys: F1 to F12, Num0 to Num9, Num*, Num/, Insert, Delete, Pause. The trainer's own keys (menu, prompt, chat, first person, the map and Lua plugin keys, the menu's navigation keys) are refused, and a key the trainer takes later stops firing its binding. A bound key runs its command while the menu and the chat are closed. Up to 12, saved; Reset everything keeps them.
+- **Vehicle spawn options:** Vehicles > Spawn: sit in the new vehicle, Spawn: every upgrade fitted, Spawn: remove the car spawned before (switches, saved), or `/spawnopt inside|upgraded|replace [on|off]`. They apply to `/car`, `/givecar` and the menu's vehicle list when the real (drivable) spawn works; variant and upgrade respawns, unique looks, saved vehicle slots and the cheat spawns keep their own look and are left alone. Replace never removes a car you sit in.
+
 ## Other additions
 
 These are described as additions in the notes. Status from the same notes:

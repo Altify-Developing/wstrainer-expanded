@@ -266,23 +266,23 @@ const TOP: usize = 13;
 
 const SECTIONS: [(&str, &str, &[usize]); 53] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee, low gravity", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, crate::playerx::MOON, crate::trainerx::FORCE_FIELD, crate::trainerx::KILL_ME, crate::trainerfx::RAGDOLL, SUB + 46, SUB + 47]),
-    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, crate::weaponmods::PART, crate::weaponmods::PART_TOGGLE, crate::trainerx::LOADOUT_SLOT, crate::trainerx::LOADOUT_SAVE, crate::trainerx::LOADOUT_LOAD, crate::trainerx::AIRSTRIKE, SUB + ATTACHMENTS]),
-    ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD, crate::vehx::CALLBACK]),
+    ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, crate::trainerz::AMMO, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, crate::weaponmods::PART, crate::weaponmods::PART_TOGGLE, crate::trainerx::LOADOUT_SLOT, crate::trainerx::LOADOUT_SAVE, crate::trainerx::LOADOUT_LOAD, crate::trainerx::AIRSTRIKE, SUB + ATTACHMENTS]),
+    ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, crate::trainerz::SPAWN_INSIDE, crate::trainerz::SPAWN_UPGRADED, crate::trainerz::SPAWN_REPLACE, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD, crate::vehx::CALLBACK]),
     ("Character & body", "Switch character, play as someone else, phone off, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, crate::phone::PHONE_OFF, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards (formation, weapons), nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, crate::guardx::IDS[0], crate::guardx::IDS[1], crate::guardx::IDS[2], crate::guardx::IDS[3], crate::guardx::IDS[4], crate::guardx::IDS[5], 48, 61, 54]),
     ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props, wind, blackout, calm water", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, crate::worldx::TIME_LOCK, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT, crate::worldx::WAVES, crate::trainerx::TIME_SCALE, crate::trainerx::SNOW, crate::trainerx::LIGHTNING, crate::trainerfx::TIMECYCLE, crate::trainerfx::POSTFX, crate::trainerfx::WAVE, crate::racers::IDS[0], crate::racers::IDS[1], crate::racers::IDS[2], crate::racers::IDS[3], crate::racers::IDS[4]]),
-    ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
-    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, crate::teleports::TYPE, crate::trainerx::INTO_NEAREST, crate::tpx::SKY, crate::tpx::SKY_CAR, crate::tpx::WAYPOINT_CAR, crate::tpx::NEAREST, crate::tpx::MAP, crate::tpx::MAP_KEY, crate::tpx::LUA, crate::tpx::LUA_KEY]),
+    ("Police", "Wanted level, heat, suspect stars", &[23, 24, 87, crate::trainerz::WANTED_HOLD, 25, TOGGLE + 9, TOGGLE + 17, 52, TOGGLE + 26]),
+    ("Teleport", "Waypoint, mission objective, nuke, forward, up, 10 saved positions, landmarks, typed coordinates", &[9, 53, 74, 5, 6, 7, SUB + 45, crate::teleports::TYPE, crate::trainerx::INTO_NEAREST, crate::trainerz::LAST_CAR, crate::tpx::SKY, crate::tpx::SKY_CAR, crate::tpx::WAYPOINT_CAR, crate::tpx::NEAREST, crate::tpx::MAP, crate::tpx::MAP_KEY, crate::tpx::LUA, crate::tpx::LUA_KEY]),
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip checkpoint, pass mission, auto-skip on fail, skip cutscenes, reveal map, max skills, block saves", &[62, crate::storyx::PASS, TOGGLE + 28, TOGGLE + 27, crate::storyx::MAP, crate::storyx::SKILLS, crate::storyx::BLOCK_SAVES, crate::storyx::FREEROAM, SUB + 42]),
     ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + crate::toggles::HIDE_PROMPTS, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE]),
-    ("Menu", "Menu position, language, keys, plugins, reset everything, unload worldsmith", &[42, 98, SUB + 24, SUB + 52, 80, 91]),
+    ("Menu", "Menu position, language, keys, plugins, reset everything, unload worldsmith", &[42, 98, SUB + 24, crate::trainerz::BINDS_ROW, SUB + 52, 80, 91]),
     ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
     ("Bullets", "Fire bullets, explosive bullets", &[TOGGLE + 37, TOGGLE + 10]),
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot", &[71, crate::vehx::CALLBACK, 22, 34, 20, 21, 32, 72]),
-    ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous, drift, seat belt, drive on water, horn boost", &[30, 36, 33, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7, crate::vehx::DRIFT, crate::vehx::BELT, crate::vehx::WATER, crate::vehx::HORN, crate::trainerx::AUTO_FLIP, crate::trainerx::STOP_CAR, crate::trainerx::CAR_HOP, crate::trainerfx::VEH_GUNS, crate::trainerfx::VEH_GUN_WEAPON]),
+    ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous, drift, seat belt, drive on water, horn boost", &[30, 36, 33, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7, crate::vehx::DRIFT, crate::vehx::BELT, crate::vehx::WATER, crate::vehx::HORN, crate::trainerx::AUTO_FLIP, crate::trainerz::CRUISE, crate::trainerx::STOP_CAR, crate::trainerx::CAR_HOP, crate::trainerfx::VEH_GUNS, crate::trainerfx::VEH_GUN_WEAPON]),
     ("Vehicle looks", "Clean or filthy, random looks, paint, rainbow paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, 19, 14, crate::vehx::RAINBOW, 15, 18, 16, 17, 12, crate::vehlooks::IDS[0], crate::vehlooks::IDS[1], crate::vehlooks::IDS[2], crate::vehlooks::IDS[3], crate::vehlooks::IDS[4]]),
-    ("Controls", "Engine, lights, doors, hazard lights, speedometer", &[67, 68, 69, 70, crate::trainerx::WINDOWS, crate::trainerfx::RADIO, crate::trainerfx::RADIO_SKIP, TOGGLE + 31]),
+    ("Controls", "Engine, lights, doors, hazard lights, speedometer", &[67, 68, 69, 70, crate::trainerz::SEAT, crate::trainerz::DOOR, crate::trainerz::DOOR_GO, crate::trainerx::WINDOWS, crate::trainerfx::RADIO, crate::trainerfx::RADIO_SKIP, TOGGLE + 31, crate::trainerz::SPEED_UNITS]),
     ("Playable characters", "Play as Vicki, Mandy, or back to yourself; phone off", &[81, 82, 78, crate::phone::PHONE_OFF]),
     ("Clothes", "Take off / put back; outfit next, remove piece, put piece back", &[60, 90, 57, 58, 59, 144]),
     ("Body", "Chest and butt jiggle, muscle, weight, body type, apply", &[83, 84, 95, 94, 96, 97]),
@@ -422,7 +422,7 @@ fn chain(k: usize) -> Vec<usize> {
 
 fn item_row(i: usize) -> Row {
     // Only SUB..SUB + SECTIONS.len() are sections; the module ids above (actions 2000, moves 2700,
-    // height 2900, robbery 3200, combat 3600, extras 4000..4400 incl. playerx 4240, vehx 4260, guardx 4280, phone 4290, dances 5000, events 6000) are actions.
+    // height 2900, robbery 3200, combat 3600, extras 4000..4400 incl. playerx 4240, vehx 4260, guardx 4280, phone 4290, trainerz 4400, dances 5000, events 6000) are actions.
     if (SUB..SUB + SECTIONS.len()).contains(&i) { Row::Section(i - SUB) } else { Row::Action(i) }
 }
 
@@ -764,6 +764,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             t @ crate::storyx::BASE..crate::storyx::END => crate::storyx::label(t),
             t @ crate::combat::BASE..crate::combat::END => crate::combat::label(t),
             t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_label(t),
+            t @ crate::trainerz::BASE..crate::trainerz::END => crate::trainerz::label(t),
             t @ crate::events::BASE..crate::events::END => crate::events::label(t),
             t @ crate::plugin::BASE..crate::plugin::END => crate::plugin::label(t),
             t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::label(t),
@@ -861,6 +862,20 @@ pub(crate) fn spawn_unique(g: &Game, name: &str, hash: u64, size: f32, set: &str
     if ok { format!("{r}, {set}") } else { format!("{r} ({set} {})", tr("not installed")) }
 }
 
+/// A vehicle picked from the list or typed with /car: spawn_entry with the spawn options of
+/// trainerz.rs (remove the car spawned before, sit in, every upgrade). Variant and upgrade
+/// respawns, unique looks, saved presets and cheats keep plain spawn_entry: they choose the look.
+pub(crate) fn spawn_vehicle_picked(g: &Game, name: &str, hash: u64, size: f32) -> String {
+    crate::trainerz::before_vehicle_spawn(g);
+    let before = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
+    let r = spawn_entry(g, Kind::Vehicle, name, hash, size);
+    let v = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
+    match me(g) {
+        Some((ped, ..)) if v != 0 && v != before && crate::spawn::is_live_vehicle(g, v) => r + &crate::trainerz::after_vehicle_spawn(g, ped, v),
+        _ => r,
+    }
+}
+
 pub(crate) fn spawn_entry(g: &Game, kind: Kind, name: &str, hash: u64, size: f32) -> String {
     let Some((_, p, f)) = me(g) else { return tr("no player").into() };
     let Some(model) = crate::spawn::model_by_hash(g, hash) else { return tr("{name}: not in this build").replacen("{name}", name, 1) };
@@ -933,6 +948,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         t @ crate::storyx::BASE..crate::storyx::END => crate::storyx::activate(g, t),
         t @ crate::combat::BASE..crate::combat::END => crate::combat::activate(g, t),
         t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_activate(g, t),
+        t @ crate::trainerz::BASE..crate::trainerz::END => crate::trainerz::activate(g, t, true),
         t @ crate::events::BASE..crate::events::END => crate::events::activate(g, t),
         t @ crate::plugin::BASE..crate::plugin::END => crate::plugin::activate(t),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, true),
@@ -1274,6 +1290,7 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         t @ crate::height::BASE..crate::height::END => crate::height::slider(t),
         t @ crate::combat::BASE..crate::combat::END => crate::combat::slider(t),
         t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_slider(t),
+        t @ crate::trainerz::BASE..crate::trainerz::END => crate::trainerz::slider(t),
         t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::slider(t),
         t @ crate::racers::BASE..crate::racers::END => crate::racers::slider(t),
         t @ crate::events::BASE..crate::events::END => crate::events::slider(t),
@@ -1309,6 +1326,7 @@ fn slide_back(g: &Game, i: usize) -> String {
         t @ crate::height::BASE..crate::height::END => crate::height::step(g, t, false),
         t @ crate::combat::BASE..crate::combat::END => crate::combat::step(t, false),
         t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_slide_back(g, t),
+        t @ crate::trainerz::BASE..crate::trainerz::END => crate::trainerz::activate(g, t, false),
         t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::step(t, false),
         t @ crate::racers::BASE..crate::racers::END => crate::racers::step(t, false),
         t @ crate::events::BASE..crate::events::END => crate::events::step(t, false),
@@ -1786,7 +1804,7 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
             let variants = if kind == Kind::Vehicle { crate::spawn::unique_variants(g, hash) } else { vec![] };
             if variants.is_empty() {
                 let g = *g;
-                job = Some(Box::new(move || spawn_entry(&g, kind, &name, hash, size)));
+                job = Some(Box::new(move || if kind == Kind::Vehicle { spawn_vehicle_picked(&g, &name, hash, size) } else { spawn_entry(&g, kind, &name, hash, size) }));
             } else {
                 m.var = Some((i, variants));
                 m.sel.push(0);
@@ -1805,7 +1823,7 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
                 let item = k.checked_sub(1).and_then(|j| l.get(j).cloned());
                 let g = *g;
                 job = Some(Box::new(move || match item {
-                    None => spawn_entry(&g, Kind::Vehicle, &name, hash, size),
+                    None => spawn_vehicle_picked(&g, &name, hash, size),
                     Some((set, item, preset)) => spawn_unique(&g, &name, hash, size, &set, item, preset),
                 }));
             }
@@ -1921,6 +1939,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             t @ crate::storyx::BASE..crate::storyx::END => crate::storyx::help(t),
             t @ crate::combat::BASE..crate::combat::END => crate::combat::help(t),
             t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_help(t),
+            t @ crate::trainerz::BASE..crate::trainerz::END => crate::trainerz::help(t),
             t @ crate::events::BASE..crate::events::END => crate::events::help(t),
             t @ crate::plugin::BASE..crate::plugin::END => crate::plugin::help(t),
             crate::bodyscale::ACTIONS..crate::bodyscale::RESET => "Left / Right: size of this part, saved for this character",
@@ -2697,7 +2716,9 @@ fn dial(w: i32) -> std::sync::Arc<Dial> {
     d
 }
 
-fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u32>)> {
+fn render_gauge(client_h: i32, kmh: f32, top_kmh: f32) -> Option<(i32, i32, Vec<u32>)> {
+    // Controls > Speedometer units (trainerz.rs): the number and dial in km/h or mph
+    let (speed, top, unit, second) = crate::trainerz::dial(kmh, top_kmh);
     static NEEDLE: Mutex<f32> = Mutex::new(0.0);
     let shown = {
         let mut n = NEEDLE.lock().unwrap();
@@ -2747,8 +2768,10 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
             v += step * if top >= 320.0 { 2.0 } else { 1.0 };
         }
         put(&format!("{speed:.0}"), cx, cy + r0 * 0.30, big);
-        put("km/h", cx, cy + r0 * 0.56, small);
-        put(&format!("{:.0} mph", speed / 1.609), cx, cy + r0 * 0.74, small);
+        put(unit, cx, cy + r0 * 0.56, small);
+        if let Some(t) = &second {
+            put(t, cx, cy + r0 * 0.74, small);
+        }
         GdiFlush();
         let n = cover.len();
         cover.copy_from_slice(std::slice::from_raw_parts(bits as *const u32, n));
@@ -3439,6 +3462,7 @@ mod tests {
             ("combat", combat::BASE, combat::END),
             ("racers", racers::BASE, racers::END),
             ("extras", worldx::EXT_BASE, worldx::EXT_END),
+            ("trainer extras 3", trainerz::BASE, trainerz::END),
             ("face", bodyscale::FACE_BASE, bodyscale::FACE_END),
             ("dances", dances::BASE, dances::END),
             ("events", events::BASE, events::END),
@@ -3456,7 +3480,7 @@ mod tests {
             }
         }
         // inside the extras block each module's own block is checked in worldx; the ids each module lists are its own
-        for (ids, lo, hi) in [(&trainerx::IDS[..], trainerx::BASE, trainerx::END), (&trainerfx::IDS[..], trainerfx::BASE, trainerfx::END), (&tpx::IDS[..], tpx::BASE, tpx::END), (&racers::IDS[..], racers::BASE, racers::END), (&storyx::IDS[..], storyx::BASE, storyx::END), (&dances::IDS[..], dances::BASE, dances::END)] {
+        for (ids, lo, hi) in [(&trainerx::IDS[..], trainerx::BASE, trainerx::END), (&trainerfx::IDS[..], trainerfx::BASE, trainerfx::END), (&tpx::IDS[..], tpx::BASE, tpx::END), (&racers::IDS[..], racers::BASE, racers::END), (&storyx::IDS[..], storyx::BASE, storyx::END), (&dances::IDS[..], dances::BASE, dances::END), (&trainerz::IDS[..], trainerz::BASE, trainerz::END)] {
             assert!(ids.iter().all(|i| (lo..hi).contains(i)) && ids.len() == hi - lo, "{lo}..{hi}");
         }
     }

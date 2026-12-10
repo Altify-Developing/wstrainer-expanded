@@ -19,6 +19,9 @@ Notes:
 | `/help` | `/?`, `/commands` | `/help [command]` | Lists every command, or shows how to use one. |
 | `/clear` | | `/clear` | Empties the chat log. |
 | `/chatkey` | | `/chatkey slash\|t\|<vk hex>` | Sets the key that opens the chat. |
+| `/bind` | | `/bind <key> <command>` | Binds a chat command to a key: F1 to F12, Num0 to Num9, Num*, Num/, Insert, Delete, Pause. The key runs the command while the menu and the chat are closed. The trainer's own keys (menu, prompt, chat, first person, map and Lua keys, and the menu's navigation keys Num8, Num2, Num4, Num6, Num5, Num0, Home, End, Page Up, Page Down) are refused. Up to 12, saved. |
+| `/unbind` | | `/unbind <key>\|all` | Removes a key binding, or all of them. |
+| `/binds` | | `/binds` | Lists the key bindings. |
 | `/me` | | `/me <text>` | Shows an action line. |
 | `/ooc` | | `/ooc <text>` | Shows an out of character line. |
 | `/report` | | `/report <text>` | Writes the text to the worldsmith log. Nobody else reads it in single player. |
@@ -48,6 +51,7 @@ Notes:
 | `/skyv` | | `/skyv` | Puts your vehicle 300 m up, moving forward. |
 | `/tpv` | | `/tpv [x y z [heading]]` | Teleports you with your vehicle. No numbers means the waypoint. |
 | `/tpnear` | | `/tpnear <category>` | Teleports you to the nearest place of a map category. |
+| `/lastcar` | | `/lastcar` | Puts you back into the vehicle you used last, wherever it is: the driver's seat if free, else a free passenger seat. |
 | `/map` | | `/map` | Opens the map overlay (Altify M.A.P plugin). |
 | `/goto` | | `/goto` | Takes you to the selected person, or the nearest within 30 m. |
 | `/bring` | | `/bring` | Brings the selected person, or the nearest within 30 m, to you. |
@@ -59,6 +63,7 @@ Notes:
 |---|---|---|---|
 | `/car` | `/spawn`, `/veh` | `/car <model>` | Spawns a car in front of you. |
 | `/givecar` | | `/givecar <model>` | Spawns a car and seats you in it. |
+| `/spawnopt` | | `/spawnopt [inside\|upgraded\|replace [on\|off]]` | Vehicle spawn options for `/car` and the menu's vehicle list: `inside` seats you in the new car, `upgraded` fits every upgrade, `replace` removes the car you spawned before (not one you sit in). A word alone switches it; nothing shows all three. Saved. |
 | `/callcar` | | `/callcar [list\|n]` | Your newest (or nth) spawned car drives to you. |
 | `/dv` | `/delveh` | `/dv [force]` | Deletes the car you are in, or the nearest within 6 m. Meant to refuse during a mission unless you add `force`; the mission check does not detect missions yet. |
 | `/fix` | `/repair` | `/fix` | Repairs your vehicle. |
@@ -68,6 +73,10 @@ Notes:
 | `/getin` | | `/getin` | Puts you in the nearest vehicle. |
 | `/windows` | | `/windows` | Rolls the car windows down or up. |
 | `/hop` | | `/hop` | Makes the car jump. |
+| `/cruise` | | `/cruise [on\|off\|<10-250>]` | Cruise control: holds the speed you drive at, or the speed in km/h you type. Accelerate to go faster, brake to let go. Nothing turns it on, or off when it is on. |
+| `/door` | | `/door [fl\|fr\|rl\|rr\|hood\|trunk\|all]` | Opens that door of your car, or shuts it when it is open. Nothing means the door picked in Vehicles > Controls; `all` opens or shuts every door. |
+| `/seat` | | `/seat [next\|driver\|<n>]` | Moves you to the next free seat of your vehicle, or to seat n: 1 is the driver's seat, 2 the front passenger seat, 3 and up the rear seats. |
+| `/speedo` | | `/speedo [both\|kmh\|mph]` | Sets what the speedometer shows: km/h with mph below (both), km/h only or mph only. Saved. Nothing shows the setting. |
 | `/plate` | | `/plate [text]` | Shows your car's plate, or sets it to 1 to 8 letters, digits or spaces. |
 | `/gears` | | `/gears [list\|set <i> <r>\|preset close\|long\|stock]` | Shows the gearbox of your car. `set` and `preset` change only the car you sit in (checked in game on two cars of one model); `preset stock` puts the model's ratios back. |
 | `/handling` | | `/handling ...` | Dev commands for vehicle handling. |
@@ -82,6 +91,7 @@ Notes:
 | `/armor` | `/armour` | `/armor` | Full armor. |
 | `/revive` | | `/revive` | Back to full health. |
 | `/god` | | `/god` | God mode on or off. |
+| `/wanted` | | `/wanted [<0-5> [hold]\|off]` | Shows your wanted level, or sets it (0 clears it). `hold` puts it back to that level every second until `/wanted off`; the hold is saved. Never wanted wins over a hold. |
 | `/noclip` | `/fly` | `/noclip` | Noclip on or off. |
 | `/kill` | | `/kill` | You die and respawn. |
 | `/forcefield` | | `/forcefield` | Pushes people and cars away from you, on or off. |
@@ -100,8 +110,9 @@ Notes:
 |---|---|---|---|
 | `/giveweapon` | `/weapons` | `/giveweapon` | Gives you the weapons. |
 | `/weapon` | | `/weapon` or `/weapon attach\|detach <n\|hash>` | Alone it gives you the weapons. With words it is the weapon dev command. |
+| `/ammo` | | `/ammo` | Fills the ammo of the weapon in your hand to the most it can carry. |
 | `/giveall` | | `/giveall` | Gives weapons to the people around you. |
-| `/loadout` | | `/loadout save\|load <1-3>` | Saves your weapons to a slot, or gives you the weapons in a slot. |
+| `/loadout` | | `/loadout save\|load <1-3>`, `/loadout name <1-3> [text]`, `/loadout list` | Saves your weapons to a slot, or gives you the weapons in a slot. `name` gives a slot a name (up to 24 characters; no text clears it), shown on the Weapons slot row; `list` shows every slot. |
 | `/attach` | | `/attach [list\|<n\|hash>]` | Lists or puts on a mod for the weapon in your hand. |
 | `/detach` | | `/detach <n\|hash>` | Takes a mod off the weapon in your hand. |
 | `/airstrike` | | `/airstrike` | Airstrike gun on or off. |
