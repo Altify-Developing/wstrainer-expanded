@@ -617,7 +617,18 @@ struct Spring {
     v: [f32; 3],
     at: std::time::Instant,
 }
-static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+/// One per ped (index into TARGET), each behind its own lock. There was one for all: the pose
+/// hook takes it with try_lock (a skeleton update must never wait), so when two scaled peds were
+/// updated at the same moment on two of the game's threads, one of them found it taken and went
+/// through that frame at the game's sizes. Now only two pose blocks of the same ped can meet.
+/// No path holds two of these at once (`hook_of` hands out one, and `remove` and `set_ped_sizes`
+/// take one at a time), so they cannot deadlock.
+static HOOKS: [Mutex<Option<Hook>>; SLOTS] = [const { Mutex::new(None) }; SLOTS];
+
+/// The pose hook's state for ped `who`, if nobody else is at it right now.
+fn hook_of(who: usize) -> Option<std::sync::MutexGuard<'static, Option<Hook>>> {
+    HOOKS[who].try_lock().ok()
+}
 /// Per ped (index into TARGET): set once the hook may have written to its pose, cleared when the
 /// writes were undone at the game's sizes. Lets the hook skip unscaled peds without a lock.
 static DIRTY: [std::sync::atomic::AtomicBool; SLOTS] = [const { std::sync::atomic::AtomicBool::new(true) }; SLOTS];
@@ -1434,8 +1445,11 @@ pub fn remove() {
     // Scale lanes are refilled every frame, but shift and turn lanes persist: write every
     // recorded original back so a reload or unload does not leave (and later compound) offsets.
     // (a lock poisoned by a panic in the hook must not abort the game on unload)
-    if let Some(mut h) = HOOK.lock().unwrap_or_else(|p| p.into_inner()).take() {
-        h.wrote.iter_mut().for_each(restore_all);
+    for slot in &HOOKS {
+        let taken = slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(mut h) = taken {
+            h.wrote.iter_mut().for_each(restore_all);
+        }
     }
 }
 
@@ -1495,7 +1509,7 @@ fn before(ctx: u64, args: [u64; 3]) {
     let Some(who) = TARGET.iter().position(|t| t.load(Ordering::Relaxed) == mat) else { return };
     // Early out: this ped has no size set and nothing of ours is left in its pose (the target is
     // kept at the game's sizes so a Reset can undo earlier writes; once undone there is nothing
-    // to do, and the HOOK lock, the factor maths and the restore walk are skipped).
+    // to do, and the hook lock, the factor maths and the restore walk are skipped).
     let unscaled = FACTOR[who].iter().chain(&FFACTOR[who]).all(|f| f.load(Ordering::Relaxed) == 1.0f32.to_bits());
     if unscaled && !DIRTY[who].load(Ordering::Relaxed) {
         return;
@@ -1511,7 +1525,7 @@ fn before(ctx: u64, args: [u64; 3]) {
         if p >= LIFT { v } else { natural_cap(who, p, knee(1.0 + (v - 1.0) * natural_share(who, p), BONES[p].cap)) }
     });
     let ff: [f32; NF] = std::array::from_fn(|p| f32::from_bits(FFACTOR[who][p].load(Ordering::Relaxed)));
-    let Ok(mut h) = HOOK.try_lock() else { return };
+    let Some(mut h) = hook_of(who) else { return };
     let h = h.get_or_insert_with(Hook::default);
     if outfit_due(mat.wrapping_sub(0x40)) {
         // this ped's clothes changed: the kit set (and with it the pose pool and the natural sizes
@@ -2542,7 +2556,7 @@ pub fn set_ped_sizes(ped: u64, model: u32, code: Option<&str>) -> bool {
             for f in FACTOR[w].iter().chain(&FFACTOR[w]) {
                 f.store(1.0f32.to_bits(), Ordering::SeqCst);
             }
-            if let Ok(mut h) = HOOK.lock() {
+            if let Ok(mut h) = HOOKS[w].lock() {
                 drop_slot(h.get_or_insert_with(Hook::default), w);
             }
             DIRTY[w].store(true, Ordering::SeqCst);
@@ -3040,6 +3054,31 @@ let _one = SLOT_TESTS.lock().unwrap_or_else(|p| p.into_inner());
             assert!(set_ped_sizes(p, 0, None));
         }
         assert!(peds.iter().all(|p| (2..SLOTS).all(|w| TARGET[w].load(Ordering::Relaxed) != p + 0x40)));
+    }
+
+    #[test]
+    fn two_peds_updated_at_once_do_not_wait_for_each_other() {
+        let _one = SLOT_TESTS.lock().unwrap_or_else(|p| p.into_inner());
+        let (a, b) = (SLOTS - 2, SLOTS - 1);
+        // ped a's skeleton update is in the hook, on another thread, and stays there
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let t = std::thread::spawn(move || {
+            let held = hook_of(a);
+            tx.send(held.is_some()).unwrap();
+            let _ = wait.recv();
+        });
+        assert!(rx.recv().unwrap());
+        // ped b's update gets its own state at once; a second pose block of ped a is skipped
+        assert!(hook_of(b).is_some(), "another ped is not held up");
+        assert!(hook_of(a).is_none(), "the same ped's state is taken");
+        // giving a slot back (set_ped_sizes) takes only that slot's lock: b's, while a's is held
+        TARGET[b].store(0x7200_0040, Ordering::SeqCst);
+        assert!(set_ped_sizes(0x7200_0000, 0, None));
+        assert_eq!(TARGET[b].load(Ordering::SeqCst), 0);
+        go.send(()).unwrap();
+        t.join().unwrap();
+        assert!(hook_of(a).is_some());
     }
 
     #[test]
