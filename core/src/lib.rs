@@ -65,6 +65,7 @@ mod resume;
 mod robbery;
 mod events;
 mod eventlaunch;
+mod eventmap;
 mod scene;
 mod scenespot;
 mod shot;

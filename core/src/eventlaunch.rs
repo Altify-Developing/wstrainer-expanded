@@ -69,6 +69,14 @@ const TRACK_HEAD: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57];
 /// Free slots the tracked pool must keep after ours (the game stops on a full pool).
 const TRACK_MARGIN: u32 = 64;
 const INST_REASON: u64 = 0x48;
+/// `mov byte [rcx+0x18], 0` then `mov [rcx+0x19], al` in the trigger, where it fills the request it
+/// hands to the creator (rcx = request, rdi = definition). Byte +0x18 is the "place it anyway"
+/// flag: the creator passes it to the spawn gate 0x02B2D320, which passes it to each spawn request
+/// (0x01A19CB0). Without it a request is refused (status 3) when what stands around the point does
+/// not match the request's own list, which is how most forced world points ended: "conditions
+/// forced but no instance". Definitions with flag bit 18 get the same pass from the game.
+const H4: u64 = 0x02B2_CF1A;
+const H4_EXPECT: [u8; 8] = [0xc6, 0x41, 0x18, 0x00, 0x88, 0x41, 0x19, 0x89];
 
 const DEF_NAME: usize = 0x10;
 const DEF_KIND: usize = 0x1c;
@@ -76,6 +84,12 @@ const DEF_MODE: usize = 0x20;
 const DEF_FLAGS: usize = 0x24;
 const DEF_POS: usize = 0x30;
 const DEF_GROUP: usize = 0x60;
+/// What the definition launches: the hash of an event name. For many that is the program's own
+/// name, for others a variant of it ("<program><gang>", "ie<program>") or one of the program's
+/// entry names. eventmap.rs holds the ones that are not the program's name.
+const DEF_SCRIPT: usize = 0x64;
+/// Which of the event's places this is (0, 1, 2, ..), for the definitions that share one event.
+const DEF_SLOT: usize = 0x69;
 const DEF_IDS_N: usize = 0x74;
 const DEF_IDS: usize = 0x78;
 const DEF_PARTS: usize = 0x80;
@@ -105,6 +119,62 @@ struct Held {
     key: u64,
     inst: u64,
     pos: Option<[f32; 3]>,
+}
+
+/// Cooldowns a forced start lifted: (image base, [(id, expiry before, expiry written)]). Put back
+/// by `release` wherever the game has not written a newer one since.
+static LIFTED: std::sync::Mutex<(u64, Vec<(u32, u32, u32)>)> = std::sync::Mutex::new((0, Vec::new()));
+
+/// Which of `ids` are cooling down now, as (slot address, id, expiry) (pure: the caller writes).
+pub(crate) fn cooling(m: &impl Mem, base: u64, ids: &[u32]) -> Result<Vec<(u64, u32, u32)>, &'static str> {
+    let now = m.u32(base + CLOCK).ok_or("clock unreadable")?;
+    Ok(table_slots(m, base + COOL, 8)?.into_iter().map(|(at, s)| (at, le32(&s, 0), le32(&s, 4))).filter(|c| ids.contains(&c.1) && (c.2 == u32::MAX || c.2.wrapping_sub(now) as i32 > 0)).collect())
+}
+
+fn poke32(at: u64, v: u32) {
+    if ptr_ok(at) && at & 3 == 0 && crate::mem::read::<u32>(at).is_some() {
+        unsafe { (at as *mut u32).write_volatile(v) };
+    }
+}
+
+/// Forced start: ends the cooldowns of the definition's ids (expiry = now) on the game's thread,
+/// and notes what stood there so `release` can put it back.
+fn lift_cooldowns(g: &Game, d: &Def) -> usize {
+    let (base, ids) = (g.base, d.ids.iter().map(|i| i.0).collect::<Vec<_>>());
+    let done = crate::gamethread::call(move || {
+        let (Ok(v), Some(now)) = (cooling(&Live, base, &ids), Live.u32(base + CLOCK)) else { return Vec::new() };
+        v.into_iter().map(|(at, id, end)| { poke32(at + 4, now); (id, end, now) }).collect::<Vec<_>>()
+    }).unwrap_or_default();
+    let n = done.len();
+    if n != 0 {
+        log!("events: forced start: {n} cooldown(s) lifted: {}", done.iter().map(|c| format!("{:#x}", c.0)).collect::<Vec<_>>().join(", "));
+        let mut l = LIFTED.lock().unwrap_or_else(|p| p.into_inner());
+        l.0 = base;
+        l.1.extend(done);
+    }
+    n
+}
+
+/// Puts the lifted cooldowns back, each only where the game still has what we wrote.
+fn restore_cooldowns() {
+    let (base, list) = std::mem::take(&mut *LIFTED.lock().unwrap_or_else(|p| p.into_inner()));
+    if list.is_empty() {
+        return;
+    }
+    let job = move || {
+        let Ok(slots) = table_slots(&Live, base + COOL, 8) else { return 0 };
+        let mut n = 0;
+        for (id, before, written) in &list {
+            if let Some((at, _)) = slots.iter().find(|s| le32(&s.1, 0) == *id && le32(&s.1, 4) == *written) {
+                poke32(at + 4, *before);
+                n += 1;
+            }
+        }
+        n
+    };
+    // unloading: the game thread may not take jobs any more, then the same from here
+    let n = crate::gamethread::call(job.clone()).unwrap_or_else(job);
+    log!("events: {n} lifted cooldown(s) put back");
 }
 
 pub(crate) trait Mem {
@@ -144,6 +214,11 @@ const MAX_GROUPS: u32 = 0x4000;
 /// slots of `slot` bytes that start with the key (8 bytes, or 4 when `slot` is 8). Every control
 /// byte is checked against its key, so anything that is not such a table is refused.
 pub(crate) fn table(m: &impl Mem, head: u64, slot: usize) -> Result<Vec<Vec<u8>>, &'static str> {
+    Ok(table_slots(m, head, slot)?.into_iter().map(|s| s.1).collect())
+}
+
+/// `table` with the address of each used slot.
+pub(crate) fn table_slots(m: &impl Mem, head: u64, slot: usize) -> Result<Vec<(u64, Vec<u8>)>, &'static str> {
     let h = m.bytes(head, 16).ok_or("table head unreadable")?;
     let (groups, used, data) = (le32(&h, 0), le32(&h, 4), le64(&h, 8));
     if groups == 0 {
@@ -164,7 +239,7 @@ pub(crate) fn table(m: &impl Mem, head: u64, slot: usize) -> Result<Vec<Vec<u8>>
             if s[0] & 0x7f != b[i] {
                 return Err("table layout not recognised");
             }
-            out.push(s.to_vec());
+            out.push((data + k * stride as u64 + (16 + i * slot) as u64, s.to_vec()));
         }
     }
     Ok(out)
@@ -194,6 +269,9 @@ pub(crate) struct Def {
     pub flags: u32,
     pub pos: [f32; 3],
     pub group: u32,
+    /// The event the definition launches (hash of its name, 0 = none) and its place number.
+    pub script: u32,
+    pub slot: u8,
     /// Cooldown ids the definition is tied to: (id, use byte, strength byte).
     pub ids: Vec<(u32, u8, u8)>,
     /// First words of each component (key at +0x10, value at +0x14 for the simple kinds).
@@ -226,12 +304,13 @@ pub(crate) fn def(m: &impl Mem, key: u64, at: u64) -> Option<Def> {
         0 => Vec::new(),
         _ => m.bytes(parts, pn as usize * 8)?.chunks_exact(8).filter_map(|c| m.bytes(le64(c, 0), PART_READ)).collect(),
     };
-    Some(Def { at, key, id, name: le32(&b, DEF_NAME), kind: le32(&b, DEF_KIND), mode: b[DEF_MODE], flags: le32(&b, DEF_FLAGS), pos, group: le32(&b, DEF_GROUP), ids, parts })
+    Some(Def { at, key, id, name: le32(&b, DEF_NAME), kind: le32(&b, DEF_KIND), mode: b[DEF_MODE], flags: le32(&b, DEF_FLAGS), pos, group: le32(&b, DEF_GROUP), script: le32(&b, DEF_SCRIPT), slot: b[DEF_SLOT], ids, parts })
 }
 
 /// How a definition was tied to a program hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum How {
+    Script,
     Name,
     Cooldown,
     Part,
@@ -241,6 +320,7 @@ pub(crate) enum How {
 impl How {
     fn word(self) -> &'static str {
         match self {
+            How::Script => "event name",
             How::Name => "name",
             How::Cooldown => "cooldown id",
             How::Part => "component value",
@@ -249,12 +329,16 @@ impl How {
     }
 }
 
-/// The link from a program to its definitions is data we cannot see offline, so three readings are
-/// tried, strongest first: the definition's name hash, one of its cooldown ids (the game's own
-/// cooldown table is keyed by the program hashes), a 4 byte value in a component's first words.
+/// How a definition is tied to a program, strongest first: the event it launches (its own field,
+/// equal to the program hash or one of the program's event names in eventmap.rs), then the
+/// guesses of before the field was known: the definition's name hash, one of its cooldown ids
+/// (several programs can share one), a 4 byte value in a component's first words. `matches` drops
+/// the guesses as soon as one definition is tied by its event.
 pub(crate) fn how(d: &Def, hash: u32) -> Option<How> {
     if hash == 0 {
         None
+    } else if d.script == hash || crate::eventmap::ids(hash).contains(&d.script) {
+        Some(How::Script)
     } else if d.name == hash {
         Some(How::Name)
     } else if d.ids.iter().any(|i| i.0 == hash) {
@@ -281,6 +365,12 @@ pub(crate) fn deep(m: &impl Mem, d: &Def, hash: u32) -> bool {
         // the first 8 bytes are the component's vtable, not data
         has(&b[8..]) || b[8..].chunks_exact(8).map(|c| le64(c, 0)).filter(|&q| ptr_ok(q) && q & 7 == 0).take(DEEP_REFS).any(|q| m.bytes(q, DEEP_REF).or_else(|| m.bytes(q, 0x20)).is_some_and(|r| has(&r)))
     })
+}
+
+/// The definitions of a program out of `all`: those tied by their event, else the guesses.
+pub(crate) fn matches(all: &[Def], hash: u32) -> Vec<(&Def, How)> {
+    let v: Vec<(&Def, How)> = all.iter().filter_map(|d| how(d, hash).map(|w| (d, w))).collect();
+    if v.iter().any(|m| m.1 == How::Script) { v.into_iter().filter(|m| m.1 == How::Script).collect() } else { v }
 }
 
 pub(crate) fn registry(m: &impl Mem, base: u64) -> Result<Vec<Def>, &'static str> {
@@ -319,6 +409,7 @@ pub(crate) fn check_build(m: &impl Mem, base: u64) -> Result<(), String> {
         ("loop site", H1, H1_EXPECT),
         ("trigger site", H2, H2_EXPECT),
         ("update site", H3, H3_EXPECT),
+        ("request site", H4, H4_EXPECT),
         ("loop", LOOP, HEAD),
         ("trigger", TRIGGER, HEAD),
         ("create", CREATE, HEAD),
@@ -329,6 +420,8 @@ pub(crate) fn check_build(m: &impl Mem, base: u64) -> Result<(), String> {
             Some(b) if b == want => {}
             // our own jump is in: the rest of the site still has to match
             Some(b) if (at == H1 || at == H2 || at == H3) && HOOKED.load(Ordering::SeqCst) && b[0] == 0xe9 && b[5..] == want[5..] => {}
+            // this one covers two more bytes
+            Some(b) if at == H4 && HOOKED.load(Ordering::SeqCst) && b[0] == 0xe9 && b[5..7] == [0x90, 0x90] && b[7] == want[7] => {}
             got => return Err(format!("{what} at {at:#x} reads {got:02x?}, not this build")),
         }
     }
@@ -406,6 +499,18 @@ pub(crate) fn hold_stub(eval: u64, hold: u64, back: u64) -> Vec<u8> {
     c
 }
 
+/// H4: the two flag bytes of the creator's request, the first one set for the held definition
+/// only (the game writes 0). r11 is free here (the site follows a call) and `sete` leaves al alone.
+pub(crate) fn place_stub(hold: u64, back: u64) -> Vec<u8> {
+    let mut c = vec![0x49, 0xbb];
+    c.extend(hold.to_le_bytes()); // mov r11, &HOLD
+    c.extend([0x49, 0x3b, 0x3b]); // cmp rdi, [r11]
+    c.extend([0x0f, 0x94, 0x41, 0x18]); // sete byte [rcx+0x18]
+    c.extend([0x88, 0x41, 0x19]); // mov [rcx+0x19], al
+    jmp_abs(&mut c, back);
+    c
+}
+
 /// Whether the tracked pool {.., u32 slots at +0xC, u32 used at +0x10, .., u32 free head at +0x20}
 /// has room for one more entry with the margin kept.
 pub(crate) fn pool_has_room(slots: u32, used: u32, free_head: u32) -> bool {
@@ -446,23 +551,37 @@ fn install(g: &Game) -> Result<(), String> {
     let (t, f) = (&TARGET as *const AtomicU64 as u64, &FIRED as *const AtomicU32 as u64);
     let eval = g.base + EVAL;
     let hold = &HOLD as *const AtomicU64 as u64;
-    // the update hook first of all: it acts only while HOLD names a definition
+    // the request hook first of all (it covers 7 bytes: two whole instructions), then the update
+    // hook: both act only while HOLD names a definition
+    // written from the game's own thread, which cannot be between the two instructions then
+    let base = g.base;
+    if crate::gamethread::call(move || crate::vmhook::patch_with(base + H4, u64::from_le_bytes(H4_EXPECT), |_, back| place_stub(hold, back), 2)) != Some(true) {
+        return Err("could not hook the request".into());
+    }
     if !crate::vmhook::patch_with(g.base + H3, u64::from_le_bytes(H3_EXPECT), |_, back| hold_stub(eval, hold, back), 0) {
+        unsafe { crate::vmhook::store_code(g.base + H4, u64::from_le_bytes(H4_EXPECT)) };
+        crate::vmhook::retire(g.base + H4);
         return Err("could not hook the update".into());
     }
     // the evaluator hook first: with only it in, nothing changes until a target is set
     if !crate::vmhook::patch_with(g.base + H2, u64::from_le_bytes(H2_EXPECT), |_, back| eval_stub(eval, t, f, back), 0) {
-        unsafe { crate::vmhook::store_code(g.base + H3, u64::from_le_bytes(H3_EXPECT)) };
+        unsafe {
+            crate::vmhook::store_code(g.base + H3, u64::from_le_bytes(H3_EXPECT));
+            crate::vmhook::store_code(g.base + H4, u64::from_le_bytes(H4_EXPECT));
+        }
         crate::vmhook::retire(g.base + H3);
+        crate::vmhook::retire(g.base + H4);
         return Err("could not hook the trigger".into());
     }
     if !crate::vmhook::patch_with(g.base + H1, u64::from_le_bytes(H1_EXPECT), |_, back| loop_stub(t, back), 0) {
         unsafe {
             crate::vmhook::store_code(g.base + H2, u64::from_le_bytes(H2_EXPECT));
             crate::vmhook::store_code(g.base + H3, u64::from_le_bytes(H3_EXPECT));
+            crate::vmhook::store_code(g.base + H4, u64::from_le_bytes(H4_EXPECT));
         }
         crate::vmhook::retire(g.base + H2);
         crate::vmhook::retire(g.base + H3);
+        crate::vmhook::retire(g.base + H4);
         return Err("could not hook the loop".into());
     }
     SITES.store(g.base, Ordering::SeqCst);
@@ -504,11 +623,14 @@ pub fn remove() {
         crate::vmhook::store_code(base + H2, u64::from_le_bytes(H2_EXPECT));
         crate::vmhook::store_code(base + H3, u64::from_le_bytes(H3_EXPECT));
     }
+    let h4 = move || unsafe { crate::vmhook::store_code(base + H4, u64::from_le_bytes(H4_EXPECT)) };
+    crate::gamethread::call(h4).unwrap_or_else(h4);
     // a thread inside a stub (the evaluator call is the long part) leaves within a frame
     std::thread::sleep(Duration::from_millis(200));
     crate::vmhook::retire(base + H1);
     crate::vmhook::retire(base + H2);
     crate::vmhook::retire(base + H3);
+    crate::vmhook::retire(base + H4);
     log!("events: launch hooks out");
 }
 
@@ -516,6 +638,7 @@ pub fn remove() {
 /// like any instance of its own. Returns whether one was held.
 pub(crate) fn release(why: &str) -> bool {
     HOLD.store(0, Ordering::SeqCst);
+    restore_cooldowns();
     let h = HELD.lock().unwrap_or_else(|p| p.into_inner()).take();
     if let Some(h) = &h {
         log!("events: hold on instance {:#x} released after {:.1} s: {why}", h.inst, h.since.elapsed().as_secs_f32());
@@ -581,8 +704,8 @@ fn line(g: &Game, d: &Def, why: Option<How>, here: Option<[f32; 3]>, tr: &[(u64,
         _ => format!("{:#x}", i.0),
     }).collect();
     format!(
-        "name {:#x} kind {:#x} mode {} flags {:#x} group {:#x} at {:.0},{:.0},{:.0}{} id {}{} ids [{}] parts {} {} {}",
-        d.name, d.kind, d.mode, d.flags, d.group, d.pos[0], d.pos[1], d.pos[2],
+        "name {:#x} kind {:#x} mode {} flags {:#x} group {:#x} event {:#x} place {} at {:.0},{:.0},{:.0}{} id {}{} ids [{}] parts {} {} {}",
+        d.name, d.kind, d.mode, d.flags, d.group, d.script, d.slot, d.pos[0], d.pos[1], d.pos[2],
         here.filter(|_| placed(d)).map(|p| format!(" ({:.0} m)", dist(p, d.pos))).unwrap_or_default(),
         id_text(&d.id),
         why.map(|w| format!(" by {}", w.word())).unwrap_or_default(),
@@ -648,7 +771,7 @@ pub(crate) fn report(g: &Game, pick: &Pick, hash: Option<u32>) -> String {
         }
         _ => {
             let Some(h) = hash else { return format!("{head}; no such event") };
-            let v: Vec<_> = all.iter().filter_map(|d| how(d, h).map(|w| (far(d), d, Some(w)))).collect();
+            let v: Vec<_> = matches(&all, h).into_iter().map(|(d, w)| (far(d), d, Some(w))).collect();
             if v.is_empty() { all.iter().filter(|d| deep(&Live, d, h)).map(|d| (far(d), d, Some(How::Deep))).collect() } else { v }
         }
     };
@@ -708,7 +831,7 @@ pub(crate) fn kinds(all: &[Def]) -> String {
 fn find(g: &Game, hash: u32) -> Result<Vec<(Def, How)>, String> {
     let here = me(g);
     let all = registry(&Live, g.base).map_err(|e| format!("registry: {e}"))?;
-    let mut v: Vec<(Def, How)> = all.iter().filter_map(|d| how(d, hash).map(|w| (d.clone(), w))).collect();
+    let mut v: Vec<(Def, How)> = matches(&all, hash).into_iter().map(|(d, w)| (d.clone(), w)).collect();
     if v.is_empty() {
         v = all.into_iter().filter(|d| deep(&Live, d, hash)).map(|d| (d, How::Deep)).collect();
     }
@@ -725,8 +848,35 @@ const ARMED: Duration = Duration::from_secs(12);
 
 /// `event start`: one definition of the program (the nearest, or the `nth` of the list
 /// `event defs <name>` prints), launched by the game's own loop. `name` is only for the reply.
-pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize) -> Result<String, String> {
+/// Read only: how many loaded definitions launch each event (by the hash of the event's name).
+pub(crate) fn scripts(g: &Game) -> Option<std::collections::HashMap<u32, u32>> {
+    check_build(&Live, g.base).ok()?;
+    let mut out = std::collections::HashMap::new();
+    for s in table(&Live, g.base + REG, 16).ok()? {
+        let at = le64(&s, 8);
+        if let Some(e) = Some(at).filter(|&a| ptr_ok(a) && a & 15 == 0).and_then(|a| Live.u32(a + DEF_SCRIPT as u64)).filter(|&e| e != 0) {
+            *out.entry(e).or_insert(0) += 1;
+        }
+    }
+    Some(out)
+}
+
+/// Read only: the events with a definition within `r` metres of the player.
+pub(crate) fn scripts_near(g: &Game, r: f32) -> Vec<u32> {
+    let (Some(p), Ok(all)) = (me(g), registry(&Live, g.base)) else { return Vec::new() };
+    let mut v: Vec<u32> = all.iter().filter(|d| d.script != 0 && placed(d) && dist(p, d.pos) <= r).map(|d| d.script).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// `travel`: whether the player may be moved to a definition that is further than NEAR; without
+/// it only a definition within `reach` metres is started.
+pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, travel: Option<f32>) -> Result<String, String> {
     check_build(&Live, g.base)?;
+    if !force && crate::mission::running() {
+        return Err(format!("{name}: a mission is running, not started (`event start {name} force` starts it anyway)"));
+    }
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("another event start is still waiting".into());
     }
@@ -754,7 +904,11 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize) -> Result<Strin
         return Err(format!("{name}: already active (instance {i:#x})"));
     }
     let mut moved = String::new();
-    if placed(&d) && me(g).is_none_or(|p| dist(p, d.pos) > NEAR) {
+    if let Some(reach) = travel {
+        if placed(&d) && me(g).is_none_or(|p| dist(p, d.pos) > reach) {
+            return Err(format!("{name}: no start point within {reach:.0} m"));
+        }
+    } else if placed(&d) && me(g).is_none_or(|p| dist(p, d.pos) > NEAR) {
         moved = format!("{}; ", crate::teleports::to_point(g, d.pos, name));
         if !crate::nap(Duration::from_secs(3)) {
             return Err("unloading".into());
@@ -772,6 +926,9 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize) -> Result<Strin
     }
     install(g)?;
     release("a new start");
+    if force {
+        lift_cooldowns(g, &now);
+    }
     FIRED.store(0, Ordering::SeqCst);
     // held from before the instance exists: its first update already tests the conditions again
     HOLD.store(now.at, Ordering::SeqCst);
@@ -779,9 +936,10 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize) -> Result<Strin
     let t0 = Instant::now();
     while FIRED.load(Ordering::SeqCst) == 0 && t0.elapsed() < ARMED && crate::nap(Duration::from_millis(50)) {}
     TARGET.store(0, Ordering::SeqCst);
-    let tag = format!("{moved}{name} (name {:#x}, mode {}, by {})", now.name, now.mode, why.word());
+    let tag = format!("{moved}{name} (name {:#x}, event {:#x} place {}, mode {}, by {})", now.name, now.script, now.slot, now.mode, why.word());
     if FIRED.load(Ordering::SeqCst) == 0 {
         HOLD.store(0, Ordering::SeqCst);
+        restore_cooldowns();
         return Err(format!("{tag}: the trigger loop did not reach it in {} s (nothing was changed)", ARMED.as_secs()));
     }
     let t1 = Instant::now();
@@ -799,7 +957,10 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize) -> Result<Strin
             LAST[0].store(i, Ordering::SeqCst);
             *HELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(Held { since: Instant::now(), key: now.key, inst: i, pos: placed(&now).then_some(now.pos) });
         }
-        None => HOLD.store(0, Ordering::SeqCst),
+        None => {
+            HOLD.store(0, Ordering::SeqCst);
+            restore_cooldowns();
+        }
     }
     Ok(match inst {
         Some(i) => format!("{tag}: the game made instance {i:#x} after {:.1} s", t0.elapsed().as_secs_f32()),
@@ -1018,6 +1179,7 @@ mod tests {
         m.put(BASE + H1, &H1_EXPECT);
         m.put(BASE + H2, &H2_EXPECT);
         m.put(BASE + H3, &H3_EXPECT);
+        m.put(BASE + H4, &H4_EXPECT);
         for (ins, len, disp_at, want) in [(0x00D5_FCDAu64, 7u64, 3u64, TRACKED), (0x00D5_FD96, 7, 3, REG), (0x00D5_FDB2, 7, 3, REG + 8), (0x00D5_FE63, 7, 2, CB_ACTIVITY), (0x01B9_BA1C, 7, 2, CB_STATE), (0x01B9_BA57, 6, 2, ACTIVE)] {
             let mut b = vec![0u8; len as usize];
             b[disp_at as usize..disp_at as usize + 4].copy_from_slice(&((want as i64 - (ins + len) as i64) as i32).to_le_bytes());
