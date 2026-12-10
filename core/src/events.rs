@@ -1579,6 +1579,17 @@ mod tests {
     }
 
     #[test]
+    fn typed_lines_that_name_nothing_only_answer() {
+        // no game here: each of these must answer before anything reads or moves the game
+        let g = crate::locate::Game { base: 0, build: &crate::build::BUILDS[0] };
+        assert!(super::run_line(&g, "event tp").starts_with("usage"));
+        assert!(super::run_line(&g, "event go x y").starts_with("usage"));
+        assert!(super::run_line(&g, "event yardsael").contains("yardsale"));
+        assert!(super::run_line(&g, "event start \"yard saal\"").contains("yardsale"), "quoted names are one word");
+        assert!(super::run_line(&g, "EVENT TP").starts_with("usage"), "any case");
+    }
+
+    #[test]
     fn command_words_never_start_an_event() {
         use super::{Act, plan};
         let ys = super::index("yardsale").unwrap();
