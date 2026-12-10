@@ -212,17 +212,23 @@ fn f(x: f32) -> u64 {
 /// is not taken for the item. Only placed items are listed (pruned on every add).
 static IDENT: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 
-fn archetype(e: u64) -> Option<u64> {
+pub(crate) fn archetype(e: u64) -> Option<u64> {
     read::<u64>(e + 0x20).filter(|&m| crate::mem::ptr_ok(m))
 }
 
 /// Same entity as placed: nothing recorded (not a placed item), or the same model info now.
-fn same_entity(placed: Option<u64>, now: Option<u64>) -> bool {
+pub(crate) fn same_entity(placed: Option<u64>, now: Option<u64>) -> bool {
     placed.is_none_or(|a| now == Some(a))
 }
 
+/// The entity is in a taken pool slot, has a position and is still the one whose model info
+/// `recorded` was taken from (None: nothing recorded, any entity there counts).
+pub(crate) fn still_there(e: u64, recorded: Option<u64>) -> bool {
+    e != 0 && crate::mem::ptr_ok(e) && st::slot_live(e) && world_position(e).is_some() && same_entity(recorded, archetype(e))
+}
+
 /// Record `ent` as placed with model info `arch`, keeping only entries of the `live` items.
-fn note_ident(v: &mut Vec<(u64, u64)>, live: &[u64], ent: u64, arch: Option<u64>) {
+pub(crate) fn note_ident(v: &mut Vec<(u64, u64)>, live: &[u64], ent: u64, arch: Option<u64>) {
     v.retain(|e| e.0 != ent && live.contains(&e.0));
     if let Some(a) = arch {
         v.push((ent, a));
@@ -232,11 +238,8 @@ fn note_ident(v: &mut Vec<(u64, u64)>, live: &[u64], ent: u64, arch: Option<u64>
 /// The entity is in a taken pool slot, has a position and, for a placed item, is still the one
 /// that was placed (same model info), not another entity that took its freed slot.
 fn ent_ok(e: u64) -> bool {
-    if e == 0 || !crate::mem::ptr_ok(e) || !st::slot_live(e) || world_position(e).is_none() {
-        return false;
-    }
     let placed = IDENT.lock().unwrap().iter().find(|x| x.0 == e).map(|x| x.1);
-    same_entity(placed, archetype(e))
+    still_there(e, placed)
 }
 
 fn yaw_of(e: u64) -> f32 {

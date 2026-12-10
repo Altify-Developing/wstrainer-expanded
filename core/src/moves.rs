@@ -609,6 +609,14 @@ struct Run {
     stopping: bool,
     /// lane address -> (original, written)
     wrote: HashMap<u64, ([u32; 4], [u32; 4])>,
+    /// Model info of the ped when the run started, to tell it from a ped that took its pool slot.
+    model: Option<u64>,
+}
+
+/// Whether the run of `p` survives the clean up when `ped` starts one: it is `ped` itself, or
+/// `there` says that ped is still in the game and still the one recorded with `model`.
+fn keep_run(p: u64, ped: u64, model: Option<u64>, there: impl Fn(u64, Option<u64>) -> bool) -> bool {
+    p == ped || there(p, model)
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -697,16 +705,16 @@ fn start(g: &Game, ped: u64, what: What, k: f32, speed: f32, sway: bool) -> Resu
     }
     // entries of peds that are gone (deleted or despawned while posing) are never seen by the
     // hook again, so stopping never drops them: they would keep ACTIVE on and pose whatever ped
-    // the game later puts at the same address
+    // the game later puts at the same address (same pool slot check and model as the Director)
     if let Some(m) = RUNS.lock().unwrap().as_mut() {
-        m.retain(|&p, _| p == ped || crate::game::world_position(p).is_some());
+        m.retain(|&p, run| keep_run(p, ped, run.model, crate::director::still_there));
     }
     // a running entry for this ped gets its lanes restored first
     if RUNS.lock().unwrap().as_ref().is_some_and(|m| m.contains_key(&ped)) {
         pose_stop(g, ped);
     }
     freeze(g, ped, speed);
-    let run = Run { what, k: safe_k(k), speed: speed.clamp(0.25, 3.0), sway, phase: 0.0, at: Instant::now(), stopping: false, wrote: HashMap::default() };
+    let run = Run { what, k: safe_k(k), speed: speed.clamp(0.25, 3.0), sway, phase: 0.0, at: Instant::now(), stopping: false, wrote: HashMap::default(), model: crate::director::archetype(ped) };
     RUNS.lock().unwrap().get_or_insert_with(HashMap::default).insert(ped, run);
     ACTIVE.store(true, Ordering::SeqCst);
     Ok(())
@@ -1533,6 +1541,22 @@ fn euler(r: [f32; 3]) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_drops_runs_of_peds_whose_slot_was_reused() {
+        // 0x10 still the same ped, 0x20 slot now holds another model, 0x30 gone
+        let now = |p: u64| match p {
+            0x10 => Some(0xA),
+            0x20 => Some(0xC),
+            _ => None,
+        };
+        let there = |p: u64, rec: Option<u64>| now(p).is_some() && crate::director::same_entity(rec, now(p));
+        assert!(keep_run(0x10, 0x99, Some(0xA), there), "same ped, same model");
+        assert!(!keep_run(0x20, 0x99, Some(0xB), there), "a reused slot is not the old ped");
+        assert!(!keep_run(0x30, 0x99, Some(0xD), there), "gone");
+        assert!(keep_run(0x20, 0x20, Some(0xB), there), "the ped being started keeps its entry");
+        assert!(keep_run(0x20, 0x99, None, there), "no model recorded: any ped there counts");
+    }
 
     #[test]
     fn reset_puts_back_live_peds_once() {

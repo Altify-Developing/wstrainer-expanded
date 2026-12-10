@@ -516,6 +516,29 @@ mod tests {
     }
 
     #[test]
+    fn a_reused_slot_is_not_the_held_ped() {
+        let (mut h, mut ids) = (Vec::new(), Vec::new());
+        hold_in(&mut h, Owner::Ped(7), &[2]);
+        note_holder(&mut ids, &h, Owner::Ped(7), Some(0xA));
+        hold_in(&mut h, Owner::Ped(8), &[3]);
+        note_holder(&mut ids, &h, Owner::Ped(8), Some(0xB));
+        assert_eq!(ids, vec![(7, 0xA), (8, 0xB)]);
+        // 7's slot now holds another model, 8 is the same ped: a position alone would keep both
+        let now = |p: u64| match p {
+            7 => Some(0xC),
+            8 => Some(0xB),
+            _ => None,
+        };
+        let there = |p: u64, rec: Option<u64>| now(p).is_some() && crate::director::same_entity(rec, now(p));
+        assert_eq!(drop_gone(&mut h, |p| ped_alive_in(&ids, p, there)), vec![2]);
+        assert_eq!(h, vec![(3, Owner::Ped(8))]);
+        // a stopped ped's record goes with its hold
+        hold_in(&mut h, Owner::Ped(8), &[]);
+        note_holder(&mut ids, &h, Owner::Ped(8), Some(0xB));
+        assert!(ids.is_empty());
+    }
+
+    #[test]
     fn names_are_unique() {
         for (i, x) in LIST.iter().enumerate() {
             assert!(LIST[i + 1..].iter().all(|y| y.0 != x.0), "duplicate action {}", x.0);
@@ -659,8 +682,29 @@ fn replaces_last(owner: Owner) -> bool {
     owner == Owner::Last
 }
 
+/// Model info of each director ped in HELD when it took its hold, to tell it from a ped that
+/// later took its freed pool slot (the Director's own check). Kept to the peds in HELD.
+static PED_IDENT: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+/// The ped is still in the game and still the one recorded in `idents`, as `there` judges it.
+fn ped_alive_in(idents: &[(u64, u64)], p: u64, there: impl Fn(u64, Option<u64>) -> bool) -> bool {
+    there(p, idents.iter().find(|x| x.0 == p).map(|x| x.1))
+}
+
 fn ped_alive(p: u64) -> bool {
-    p != 0 && crate::mem::ptr_ok(p) && crate::game::world_position(p).is_some()
+    ped_alive_in(&PED_IDENT.lock().unwrap(), p, crate::director::still_there)
+}
+
+/// Keeps `idents` to the peds holding dicts in `held`, recording `owner`'s model `arch` if it holds.
+fn note_holder(idents: &mut Vec<(u64, u64)>, held: &[(u32, Owner)], owner: Owner, arch: Option<u64>) {
+    let peds: Vec<u64> = held.iter().filter_map(|h| match h.1 {
+        Owner::Ped(p) => Some(p),
+        Owner::Last => None,
+    }).collect();
+    match owner {
+        Owner::Ped(p) if peds.contains(&p) => crate::director::note_ident(idents, &peds, p, arch),
+        _ => idents.retain(|e| peds.contains(&e.0)),
+    }
 }
 
 fn hold(owner: Owner, dicts: &[u32]) {
@@ -668,6 +712,11 @@ fn hold(owner: Owner, dicts: &[u32]) {
         let mut held = HELD.lock().unwrap();
         let mut free = drop_gone(&mut held, |p| Owner::Ped(p) == owner || ped_alive(p));
         free.extend(hold_in(&mut held, owner, dicts));
+        let arch = match owner {
+            Owner::Ped(p) => crate::director::archetype(p),
+            Owner::Last => None,
+        };
+        note_holder(&mut PED_IDENT.lock().unwrap(), &held, owner, arch);
         free.sort_unstable();
         free.dedup();
         free
