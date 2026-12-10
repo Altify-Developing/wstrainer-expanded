@@ -60,7 +60,7 @@ Notes:
 | `/car` | `/spawn`, `/veh` | `/car <model>` | Spawns a car in front of you. |
 | `/givecar` | | `/givecar <model>` | Spawns a car and seats you in it. |
 | `/callcar` | | `/callcar [list\|n]` | Your newest (or nth) spawned car drives to you. |
-| `/dv` | `/delveh` | `/dv [force]` | Deletes the car you are in, or the nearest within 6 m. Refused during a mission unless you add `force`. |
+| `/dv` | `/delveh` | `/dv [force]` | Deletes the car you are in, or the nearest within 6 m. Meant to refuse during a mission unless you add `force`; the mission check does not detect missions yet. |
 | `/fix` | `/repair` | `/fix` | Repairs your vehicle. |
 | `/clean` | | `/clean` | Turns "always clean vehicle" on or off. |
 | `/dirty` | | `/dirty` | Makes your vehicle filthy. |
@@ -118,7 +118,7 @@ Notes:
 | `/snow` | | `/snow off\|light\|medium\|heavy` | Sets snow from 0 to 3. |
 | `/lightning` | | `/lightning` | A flash of lightning. |
 | `/event` | | `/event list \| start <name> [force] \| back \| stop ...` | Starts and stops the game's random events; `/event back` returns you to where you were. See [EVENTS.md](EVENTS.md). |
-| `/rob` | | `/rob list \| start <name> [stack] [force] \| tp <name> [force] \| stop ...` | Starts and stops robberies. Starts and `tp` refuse during a mission unless `force` is the last word. |
+| `/rob` | | `/rob list \| start <name> [stack] [force] \| tp <name> [force] \| stop ...` | Starts and stops robberies. Starts and `tp` take `force` as the last word to pass the mission check, which does not detect missions yet. |
 | `/dir` | | `/dir list \| ...` | Director dev commands (place people, props and vehicles). |
 
 ## Story and saves

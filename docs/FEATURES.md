@@ -22,7 +22,7 @@ Back up your saves before you try anything marked log only or untested.
 | Do not open the phone while you play as someone else. Go back to yourself first. | The phone in a borrowed body can break the game state. Phone off turns on by itself while you play as someone else, but a story call can still bring the phone up. |
 | Load saves from the title screen, not from the pause menu. | Loading mid-play leaves trainer state on the old world. The F6 prompt afterwards takes you back to where you were. |
 | Change one thing at a time and wait a moment between steps. | Play as, back, clothes off and on quickly in a row can leave a mixed body. A game restart clears it. |
-| Keep partner swap, Play as, Anyone can die, Kill everyone near, Riot, Lock time at, random events and robberies out of missions and cutscenes. | They can break a mission. Events, robberies, `/dv` and their teleports refuse during a mission unless you add `force`. |
+| Keep partner swap, Play as, Anyone can die, Kill everyone near, Riot, Lock time at, random events and robberies out of missions and cutscenes. | They can break a mission. Events, robberies, `/dv` and their teleports go through a mission check, but it does not detect missions yet: do not use them in a mission you care about. |
 | Read twice before Empty the bank, Remove an owned car, Delete gun, Kill everyone near, Delete selected, `/dv`, `/passmission` and `/skipobj`. | They cannot be undone. `/passmission` and `/skipobj` only run as `/passmission confirm` and `/skipobj confirm`. |
 
 ## Menu controls
@@ -64,8 +64,8 @@ Cannot be undone: Empty the bank, Remove an owned car, what Delete gun hits, Kil
 ## Events on demand
 
 - **Use:** World > Random events, or `/event list`, `/event start <name>`, `/event stop`, `/event back`. Details in [EVENTS.md](EVENTS.md).
-- **Status:** yard sale verified in game. About 12 other events pass by log only, 3 are weak, 5 fail. The rest are untested. The mission check on every way in, the strict name matching, the save hold and `event back` (all 2026-12-10) are unit tested only.
-- **Limits:** every start and event teleport refuses during a mission unless `force` is the last word. A name must be exact, the start of one event's name, or a `0x` hash; a typo starts nothing and names the three closest events. Game saves are blocked while an event the trainer started or holds is alive and for 60 seconds after; with no save blocker, no event starts. Some events need a freeway, water, or your own car.
+- **Status:** yard sale verified in game. About 12 other events pass by log only, 3 are weak, 5 fail. The rest are untested. Strict name matching, the save hold, `event back` and a stop right after a start were checked in game on 2026-12-10; the mission check is off (no reliable mission signal found).
+- **Limits:** the mission check on every start and event teleport does not detect missions yet (it never refuses); `force` is still accepted as the last word. A name must be exact, the start of one event's name, or a `0x` hash; a typo starts nothing and names the three closest events. Game saves are blocked while an event the trainer started or holds is alive and for 60 seconds after; with no save blocker, no event starts. Some events need a freeway, water, or your own car.
 
 ## Street racers
 
