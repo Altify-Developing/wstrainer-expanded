@@ -62,8 +62,18 @@ pub fn skip_unguarded() -> String {
 
 /// Whether some running script takes the mission event (a mission is on).
 pub fn running() -> bool {
-    owns_event()
+    if st::on_script_thread() {
+        return owns_event();
+    }
+    // owns_event reads the calling thread's script context: on the worker (event, robbery and
+    // freeroam guards) it took a stray pointer from the worker's own thread storage and called
+    // through it, which crashed the game (round 20, `event start`). The script threads answer
+    // instead: one that takes the mission event runs this empty job within a few frames.
+    st::call_in(0, owns_event, MISSION_ASK, || ()).is_some()
 }
+
+/// How long a worker check waits for a mission script thread to answer.
+const MISSION_ASK: Duration = Duration::from_millis(500);
 
 const IS_PED_DEAD_OR_DYING: u64 = 0x7736_AFC7_CCE8_2124;
 const IS_PLAYER_BEING_ARRESTED: u64 = 0x9C3A_7C8B_37E7_C516;
@@ -194,5 +204,18 @@ pub fn set_opening(on: bool) {
     if on || OPENING_SET.swap(false, Ordering::Relaxed) {
         unsafe { ((st::game_base() + OPENING_FLAG) as *mut u8).write_volatile(u8::from(on)) };
         OPENING_SET.store(on, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_mission_check_off_the_script_thread_never_reads_this_threads_context() {
+        // no script thread is open in tests: the answer is "no mission" at once, from the queue,
+        // not from a script context looked up in this thread's storage
+        crate::scriptthread::pretend_script_thread(false);
+        let t = std::time::Instant::now();
+        assert!(!super::running());
+        assert!(t.elapsed() < super::MISSION_ASK);
     }
 }
