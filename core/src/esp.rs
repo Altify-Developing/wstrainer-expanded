@@ -656,6 +656,8 @@ fn prop_label(n: &str) -> Option<(&'static str, u32)> {
     }
 }
 
+// `!(a <= b)` on purpose: a NaN distance is skipped too
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 fn loot_scan(g: &Game) {
     let ptr = |a: u64| read::<u64>(a).filter(|&v| ptr_ok(v)).unwrap_or(0);
     let Some(at) = crate::game::player_ped(g).ok().and_then(crate::game::world_position) else { return };

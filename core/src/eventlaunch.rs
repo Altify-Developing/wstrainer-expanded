@@ -1166,6 +1166,7 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
     HOLD.store(now.at, Ordering::SeqCst);
     TARGET.store(now.at, Ordering::SeqCst);
     let t0 = Instant::now();
+    #[allow(clippy::missing_spin_loop)] // nap() sleeps 50 ms a turn
     while FIRED.load(Ordering::SeqCst) == 0 && !called_off() && t0.elapsed() < ARMED && crate::nap(Duration::from_millis(50)) {}
     TARGET.store(0, Ordering::SeqCst);
     let tag = format!("{moved}{name} (name {:#x}, event {:#x} place {}, mode {}, by {})", now.name, now.script, now.slot, now.mode, why.word());
