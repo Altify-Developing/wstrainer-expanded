@@ -43,7 +43,7 @@ Notes:
 
 | Command | Aliases | Usage | What it does |
 |---|---|---|---|
-| `/tp` | `/teleport` | `/tp [waypoint\|objective\|<landmark>\|x y z]` | Teleports you. Nothing means the waypoint. `x,y,z` works too. |
+| `/tp` | `/teleport` | `/tp [waypoint\|objective\|<landmark>\|x y z]` | Teleports you. Nothing means the waypoint. `x,y,z` works too. A landmark must be its exact name or fit one landmark (`/tp airport`); otherwise the answer names the three closest and you stay where you are. |
 | `/sky` | | `/sky` | Puts you 300 m straight up with a parachute. |
 | `/skyv` | | `/skyv` | Puts your vehicle 300 m up, moving forward. |
 | `/tpv` | | `/tpv [x y z [heading]]` | Teleports you with your vehicle. No numbers means the waypoint. |
@@ -117,8 +117,8 @@ Notes:
 | `/timescale` | | `/timescale [1\|0.8\|0.6\|0.4\|0.2\|0.1]` | Sets the game speed. Nothing means normal speed. |
 | `/snow` | | `/snow off\|light\|medium\|heavy` | Sets snow from 0 to 3. |
 | `/lightning` | | `/lightning` | A flash of lightning. |
-| `/event` | | `/event list \| start <name> [force] \| stop ...` | Starts and stops the game's random events. See [EVENTS.md](EVENTS.md). |
-| `/rob` | | `/rob list \| start <name> \| stop ...` | Starts and stops robberies. |
+| `/event` | | `/event list \| start <name> [force] \| back \| stop ...` | Starts and stops the game's random events; `/event back` returns you to where you were. See [EVENTS.md](EVENTS.md). |
+| `/rob` | | `/rob list \| start <name> [stack] [force] \| tp <name> [force] \| stop ...` | Starts and stops robberies. Starts and `tp` refuse during a mission unless `force` is the last word. |
 | `/dir` | | `/dir list \| ...` | Director dev commands (place people, props and vehicles). |
 
 ## Story and saves

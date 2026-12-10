@@ -12,6 +12,49 @@ Menu paths are written as Section > Row. Press F8 for the menu. Chat commands ar
 
 Back up your saves before you try anything marked log only or untested.
 
+**This page is the one place that says what the fork has and how well it works.** Player guides kept outside this repository (for example an older `GUIDE.md`) are out of date: they still say that plate text and weapon attachments cannot be done and that Lua is built into the core. Where they and this page differ, this page is right. [CHANGELOG.md](CHANGELOG.md) lists what changed by date.
+
+## Read this first
+
+| Rule | Why |
+|---|---|
+| Do not save the game while you try body sizes, partner swaps, Play as, clothes changes, events or robberies. Keep Story > Block game saves on (it is on by default). | These changes can be written into the save (a partner's outfit became Lucia's look). The game can also autosave by itself; the save guard refuses those saves and tells the game they worked. |
+| Do not open the phone while you play as someone else. Go back to yourself first. | The phone in a borrowed body can break the game state. Phone off turns on by itself while you play as someone else, but a story call can still bring the phone up. |
+| Load saves from the title screen, not from the pause menu. | Loading mid-play leaves trainer state on the old world. The F6 prompt afterwards takes you back to where you were. |
+| Change one thing at a time and wait a moment between steps. | Play as, back, clothes off and on quickly in a row can leave a mixed body. A game restart clears it. |
+| Keep partner swap, Play as, Anyone can die, Kill everyone near, Riot, Lock time at, random events and robberies out of missions and cutscenes. | They can break a mission. Events, robberies, `/dv` and their teleports refuse during a mission unless you add `force`. |
+| Read twice before Empty the bank, Remove an owned car, Delete gun, Kill everyone near, Delete selected, `/dv`, `/passmission` and `/skipobj`. | They cannot be undone. `/passmission` and `/skipobj` only run as `/passmission confirm` and `/skipobj confirm`. |
+
+## Menu controls
+
+| Do this | Keyboard | Controller |
+|---|---|---|
+| Open or close | F8 (Menu > Keys changes it) | RB + Left |
+| Move | Up / Down (or Numpad 8 / 2) | D-pad up / down |
+| Jump 10 rows, first row, last row | Page Up / Page Down / Home / End | |
+| Open a section or use a row | Right or Enter (Numpad 6 / 5) | A / Cross |
+| Change a value | Left / Right | D-pad left / right |
+| Back | Left, Backspace or Numpad 0 | B / Circle |
+| Search every row | Tab, then type a few letters | Y / Triangle |
+| Act on a prompt (F6 resume and others) | F6 (Menu > Keys changes it) | |
+
+A row ending in `: on` or `: off` is a switch. A row with a value is a slider: Left / Right. The value `game` means the trainer leaves that thing alone, so setting it back to `game` undoes it. The help line under the menu explains the highlighted row.
+
+## How to undo things
+
+| To | Do this |
+|---|---|
+| Undo a slider | Set it to `game`, `off` or 1.00x. |
+| Reset every menu choice | Menu > Reset everything (press twice). It also stops events and robberies, dismisses guards and puts back handling, paint and player extras. Saved positions and cars stay. |
+| Unload the trainer for this session | Menu > Unload worldsmith (press twice). |
+| Undo skin, walk, mood or criminal profile | Clear skin; set `game`; pick Natural. |
+| Let frozen people go | People > Nearby people > Release. |
+| Stop actions, poses, scenes, events, robberies | Stop actions; Stop workout / pose; Stop event (`/event stop`); Stop robberies I started (`/rob stop`). |
+| Go back after an event or robbery teleport | `/event back` (with the vehicle you are in). |
+| Remove saved files | Delete `saved-vehicles.txt`, `landmarks.txt`, `director-quick.txt` / `.xml` and `handling-*.toml` beside `worldsmith.log`. |
+
+Cannot be undone: Empty the bank, Remove an owned car, what Delete gun hits, Kill everyone near, Delete selected, `/dv`, a livery change, `/passmission confirm`, `/skipobj confirm`.
+
 ## Chat box
 
 - **Use:** press `/` to open it. `/chatkey t` moves it to T. `/help` lists commands, `/help <command>` shows one. Tab completes names. A word the chat does not know runs as a dev command.
@@ -20,9 +63,9 @@ Back up your saves before you try anything marked log only or untested.
 
 ## Events on demand
 
-- **Use:** World > Random events, or `/event list`, `/event start <name>`, `/event stop`. Details in [EVENTS.md](EVENTS.md).
-- **Status:** yard sale verified in game. About 12 other events pass by log only, 3 are weak, 5 fail. The rest are untested.
-- **Limits:** not during a mission. Keep game saves blocked. Some events need a freeway, water, or your own car.
+- **Use:** World > Random events, or `/event list`, `/event start <name>`, `/event stop`, `/event back`. Details in [EVENTS.md](EVENTS.md).
+- **Status:** yard sale verified in game. About 12 other events pass by log only, 3 are weak, 5 fail. The rest are untested. The mission check on every way in, the strict name matching, the save hold and `event back` (all 2026-12-10) are unit tested only.
+- **Limits:** every start and event teleport refuses during a mission unless `force` is the last word. A name must be exact, the start of one event's name, or a `0x` hash; a typo starts nothing and names the three closest events. Game saves are blocked while an event the trainer started or holds is alive and for 60 seconds after; with no save blocker, no event starts. Some events need a freeway, water, or your own car.
 
 ## Street racers
 
@@ -51,13 +94,13 @@ Back up your saves before you try anything marked log only or untested.
 
 ## Plate text
 
-- **Use:** chat only. `/plate` shows your car's plate. `/plate <text>` sets 1 to 8 letters, digits or spaces.
+- **Use:** chat only. `/plate` shows your car's plate. `/plate <text>` sets 1 to 8 letters, digits or spaces. (Older guides say plate text cannot be set; it can.)
 - **Status:** untested. Only a test plan exists.
 - **Limits:** the car may need to leave view and come back before the new plate shows. Bikes and emergency vehicles should refuse.
 
 ## Weapon attachments
 
-- **Use:** Weapons > Attachments (the mods the weapon in your hand can take, on or off), Weapons > Weapon part, Weapon tint, Weapon flashlight. Chat: `/attach list`, `/attach <n|hash>`, `/detach <n|hash>`.
+- **Use:** Weapons > Attachments (the mods the weapon in your hand can take, on or off), Weapons > Weapon part, Weapon tint, Weapon flashlight. Chat: `/attach list`, `/attach <n|hash>`, `/detach <n|hash>`. (Older guides say scopes, suppressors and grips are not available; they are, on the weapon in your hand.)
 - **Status:** untested.
 - **Limits:** only the weapon in your hand changes, not your inventory, so the game may put the stock look back when you switch weapons. Rows switch themselves off for the session if a read looks wrong.
 
@@ -65,11 +108,11 @@ Back up your saves before you try anything marked log only or untested.
 
 - **Use:** Teleport > Sky (300 m up with a parachute), Sky in vehicle, Waypoint in vehicle, Nearest of: <category>, Get into the nearest vehicle, Landmarks, typed coordinates, Altify M.A.P. Chat: `/tp`, `/sky`, `/skyv`, `/tpv`, `/tpnear <category>`, `/map`.
 - **Status:** teleports are log only, with a few seen working (sky, vehicle teleport on open ground, nearest robbery spot). The Altify M.A.P plugin loads (log); its 3D map mode is untested.
-- **Limits:** a vehicle teleport to an indoor landmark can leave the car on its roof. Some landmarks land indoors. Landmark positions come from game data and are not all checked.
+- **Limits:** `/tp <landmark>` takes the exact name, or a word that fits only one landmark (`/tp airport`); a typo answers with the three closest landmarks and you stay put. A vehicle teleport to an indoor landmark can leave the car on its roof. Some landmarks land indoors. Landmark positions come from game data and are not all checked.
 
 ## Lua console
 
-- **Use:** Teleport > Lua console (F4 by default). Chat: `/lua <code>`, `/luarun <file>` (runs `scripts/<file>.lua`), `/luastop`, `/luaconsole`. Needs the Altify Lua Executor plugin.
+- **Use:** Teleport > Lua console (F4 by default). Chat: `/lua <code>`, `/luarun <file>` (runs `scripts/<file>.lua`), `/luastop`, `/luaconsole`. Needs the Altify Lua Executor plugin: Lua is not built into the core any more (it moved to the plugin on 2026-12-08; older guides still describe it as built in). Without the plugin these commands answer that it is missing.
 - **Status:** untested in game. The plugin loads (log) and its own unit tests pass.
 - **Limits:** a script gets at most 2,000,000 Lua instructions per step. `wait`, `devcmd` and `teleport` do not work inside `on_tick`. US keyboard layout.
 
@@ -90,12 +133,19 @@ Back up your saves before you try anything marked log only or untested.
 - **Status:** untested.
 - **Limits:** it stops the story hub scripts and some phone calls and skips cutscenes; other missions, calls and texts can still come. It does not turn on during a mission. Saves stay blocked while it is on and for 2 minutes after. If missions do not come back, load your save again.
 
+## Story actions
+
+- **Use:** Story > Pass current mission, Reveal the whole map, Max skills. Chat: `/passmission confirm`, `/skipobj confirm`, `/unlock map|skills`, `/maxskills`.
+- **What it does:** pass sends the game's own skip checkpoint stage after stage (at most 30); skip objective sends one. Saves are blocked meanwhile and for 5 minutes after a pass.
+- **Status:** skip checkpoint verified in game; pass mission is log only.
+- **Limits:** `/passmission` and `/skipobj` without `confirm` only explain what they would do, because neither can be undone. Weapons, vehicles, properties and collectibles cannot be unlocked (no safe setter was found).
+
 ## Save guard
 
 - **Use:** Story > Block game saves. Chat: `/nosave`. Saved.
 - **What it does:** the game's save requests are blocked but reported to the game as done, so no error dialog shows.
 - **Status:** verified in game.
-- **Limits:** saves are not blocked before the trainer hooks in at game start, and for a moment while the core reloads. One autosave got through in that gap. Keep a backup of your saves.
+- **Limits:** saves are not blocked before the trainer hooks in at game start, and for a moment while the core reloads. One autosave got through in that gap. Keep a backup of your saves. Events and freeroam hold the guard up on their own while they run, even with the switch off; mission skips put it up for a few minutes.
 
 ## Performance
 
@@ -131,5 +181,20 @@ These are described as additions in the notes. Status from the same notes:
 - **Custom workout and poses**: untested.
 - **Director** (place people, props and vehicles; `/dir`): untested in play; placing presets worked in the log.
 - **Combat** (Weapons > Combat): untested in play.
-- **Robberies** (Story > Robberies, `/rob`): no recorded test has started one.
+- **Robberies** (Story > Robberies, `/rob`): no recorded test has started one. Starts, the scheduler, keep running and `rob tp` refuse during a mission unless `force` is the last word.
 - **Call back a spawned car** (`/callcar`): untested.
+
+## Dev command files
+
+For testing and scripting. They work only in dev mode (a file `worldsmith.dev` beside `worldsmith.log`). Write one command per line into the file beside `worldsmith.log`; the trainer runs each line once, deletes the file and writes each answer to `worldsmith.log`. Every chat command also works here as `chat <line>`.
+
+| File | Takes |
+|---|---|
+| `devcmd.txt` | Everything: the dev verbs below, `event ...`, `rob ...`, `racers ...`, `combat ...`, `chat <line>` |
+| `eventcmd.txt` | `event ...` lines only |
+| `robcmd.txt` | `rob ...` lines only |
+| `combatcmd.txt` | `combat ...` lines only |
+
+Dev verbs (log only unless a section above says more): `press <button> <ms>`, `toggle <i>`, `level 0|1 <n>`, `hour <0-23>`, `heading <degrees>`, `tp <x> <y> <z>`, `cam <angle> <dist> <z> <pitch>` / `cam off` / `camrot`, `size <part> <k>`, `face <part> <factor>`, `height ...`, `undress`, `restore`, `playas <model hex> <name>`, `back`, `lead`, `skin ...`, `act <name> [all]`, `scene ...`, `move ...`, `pose ...`, `group ...`, `menu up|down|left|right|select|back|open|close|rows`, `menu goto <section> [row]`, `handling ...`, `vehicle mods ...`, `weapon attach|detach ...`, `dir ...` (Director, see DIRECTOR.md), `pedtest ...`, `stress ...`, `bones <name|0xhash|all>`, `probe`, `nat <hash> [args]`, `mark <text>`, `perf [reset]`, `waypoint <x> <y>`.
+
+A mistyped number in `hour` or `heading` is refused (it used to set noon or turn you to 0 degrees). The event and robbery lines that start or teleport take `force` as the last word to get past the mission check.
