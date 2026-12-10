@@ -89,7 +89,7 @@ Cannot be undone: Empty the bank, Remove an owned car, what Delete gun hits, Kil
 ## Handling and gears
 
 - **Use:** Vehicles > Handling: the values of the car you are in, presets and reset, and on the same page Engine power, Top speed boost, Speed limit, Car gravity, Top gear, Livery, Gearbox and drive info, Save handling to file, Load handling file. Chat: `/gears`, `/gears set <i> <r>`, `/gears preset close|long|stock`, `/handling ...`.
-- **Status:** reading values is log only (checked on three cars). Writing handling and gears is switched off in this build: those rows and `/gears set` only write a plan to the log. The engine power, top speed, speed limit, gravity, top gear, livery and file rows are untested.
+- **Status:** reading values is log only (checked on three cars). Writing handling is switched off in this build: those rows only write a plan to the log. Gear ratio writes are on: `/gears set` and `preset` change only the car you sit in, stay after getting out and back in, and `preset stock` restores them (checked in game in round 21; how the car drives with them was not, as no one drove it). The engine power, top speed, speed limit, gravity, top gear, livery and file rows are untested.
 - **Limits:** handling is shared by every car of the same model. A livery change cannot be undone. Stock values are taken the first time a car is seen.
 
 ## Plate text

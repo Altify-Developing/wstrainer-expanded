@@ -69,7 +69,7 @@ Notes:
 | `/windows` | | `/windows` | Rolls the car windows down or up. |
 | `/hop` | | `/hop` | Makes the car jump. |
 | `/plate` | | `/plate [text]` | Shows your car's plate, or sets it to 1 to 8 letters, digits or spaces. |
-| `/gears` | | `/gears [list\|set <i> <r>\|preset close\|long\|stock]` | Shows the gearbox of your car. Setting gears only logs a plan for now. |
+| `/gears` | | `/gears [list\|set <i> <r>\|preset close\|long\|stock]` | Shows the gearbox of your car. `set` and `preset` change only the car you sit in (checked in game on two cars of one model); `preset stock` puts the model's ratios back. |
 | `/handling` | | `/handling ...` | Dev commands for vehicle handling. |
 | `/vehicle` | | `/vehicle mods ...` | Dev commands for vehicle mods. |
 | `/racers` | `/streetrace` | `/racers <1-4> [cruise\|race\|chase] [100-800] \| clear` | Spawns 1 to 4 street racers at 100 to 800 m, or removes them. |

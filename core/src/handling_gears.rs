@@ -15,9 +15,10 @@
 //   every frame, so the per-car copy is what drives the car; editing the model part does nothing
 //   to a car that already exists.
 //
-// So this editor targets the per-car copy (+0x28). Reading it is validated live (HANDLING.md 20.5);
-// writing is not: WRITE_VALIDATED is false and every write is refused after planning (the plan is
-// logged). `handling gears` logs both candidate arrays and the header for the live check.
+// So this editor targets the per-car copy (+0x28). Reading it is validated live (HANDLING.md 20.5),
+// and so is writing (round 21, two banshees: `preset long` changed only the car sat in, the other
+// kept the model's values, leaving and getting back in kept the edit, `preset stock` put the
+// model's values back). `handling gears` logs both candidate arrays and the header.
 //
 // Rules a write must pass, checked when planning and again on the game thread right before the
 // first word is written:
@@ -41,8 +42,8 @@ use crate::handling_vi::{self as vi, Mem};
 use crate::locate::Game;
 use std::sync::Mutex;
 
-/// Flip only after the live check in HANDLING.md 20.4 passes.
-pub const WRITE_VALIDATED: bool = false;
+/// The live check in HANDLING.md 20.4 passed in round 21 (see the top of this file).
+pub const WRITE_VALIDATED: bool = true;
 
 pub const MAX_RATIOS: u32 = 24;
 const MAG_LO: f32 = 0.2;
@@ -540,8 +541,11 @@ pub fn dump_lines(m: &impl Mem, comp: u64, part: u64) -> Vec<String> {
         Ok(g) => {
             let same = g.ratios.iter().map(|x| x.to_bits()).eq(g.model.iter().map(|x| x.to_bits()));
             out.push(format!("per-car ratios at {:#x} = {:?} ({})", g.arr, g.ratios, if same { "equal to the model" } else { "DIFFER from the model" }));
+            // what this session wrote counts as known here too, as it does for a write (round 21:
+            // after `preset long` this line said the ratios were "not what this session wrote")
+            let ours = ours_of(&mut stock_lock(), &g).map(|o| o.1);
             out.push(match validate(&g) {
-                Ok(()) => match check_known(&g, None) {
+                Ok(()) => match check_known(&g, ours.as_deref()) {
                     Ok(()) => format!("validation OK; writes {}", if WRITE_VALIDATED { "enabled" } else { "disabled (WRITE_VALIDATED false)" }),
                     Err(e) => format!("validation OK, but {e}"),
                 },
@@ -862,7 +866,7 @@ mod tests {
         assert!(l[0].contains("+0xb8") && l[0].contains("-3.06"));
         assert!(l[1].contains("(=Drivetrain)") && l[1].contains("+0xd4 gears 7"));
         assert!(l[2].contains("equal to the model"));
-        assert!(l[3].contains("validation OK"));
-        assert!(!WRITE_VALIDATED);
+        assert!(l[3].contains("validation OK; writes enabled"));
+        assert!(WRITE_VALIDATED);
     }
 }
