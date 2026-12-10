@@ -93,8 +93,17 @@ const CRUISE_STEP: f32 = 0.5;
 const CRUISE_DROP: f32 = 0.5;
 /// The car cruise control holds, the speed (m/s) and the fastest it went since cruise control
 /// went on, or None when off. A hard stop is measured from that fastest speed, not from the held
-/// one: `/cruise 80` at 16 km/h turned itself off on its first frame (round 26).
-static CRUISE_ON: Mutex<Option<([u64; 2], f32, f32)>> = Mutex::new(None);
+/// one: `/cruise 80` at 16 km/h turned itself off on its first frame (round 26). The last value is
+/// the way the car moved along GET_ENTITY_FORWARD_VECTOR when it went on (1 or -1): in this game
+/// a car driving ahead moves against that vector (round 27: north at 53 km/h read the vector 0, -1,
+/// and SET_VEHICLE_FORWARD_SPEED pushed it the other way), so cruise control holds the way the
+/// car was going instead of trusting the vector's sign.
+static CRUISE_ON: Mutex<Option<([u64; 2], f32, f32, f32)>> = Mutex::new(None);
+
+/// The way a car goes along its forward vector: -1 when it moves against it, else 1.
+fn travel_sign(along: f32) -> f32 {
+    if along < 0.0 { -1.0 } else { 1.0 }
+}
 
 /// Wanted level hold: 0 off, else the stars held (1..=HOLD_MAX); checked every HOLD_EVERY_MS.
 const HOLD_MAX: usize = 5;
@@ -390,12 +399,14 @@ pub fn set_cruise(on: bool, at: Option<f32>) -> String {
     })
     .flatten();
     let Some((v, now)) = r else { return tr("drive a car first").into() };
+    let dir = travel_sign(now);
+    let now = now.abs();
     // also for a set speed: from a standstill cruise control would launch the car
     if !now.is_finite() || now < CRUISE_MIN {
         return tr("drive faster than 10 km/h first").into();
     }
     let speed = at.unwrap_or(now).min(CRUISE_MAX);
-    *lock(&CRUISE_ON) = Some((v, speed, now.min(speed)));
+    *lock(&CRUISE_ON) = Some((v, speed, now.min(speed), dir));
     format!("{}: {}", tr("Cruise control"), kmh(speed))
 }
 
@@ -415,7 +426,7 @@ pub fn cruise_cmd(arg: &str) -> String {
 
 /// Script frame: hold the speed; let go on the brake, a crash, or when you leave the wheel.
 fn cruise_frame() {
-    let Some((v, target, peak)) = *lock(&CRUISE_ON) else { return };
+    let Some((v, target, peak, dir)) = *lock(&CRUISE_ON) else { return };
     let Some(me) = me() else { return };
     if driving(me) != Some(v) {
         *lock(&CRUISE_ON) = None;
@@ -423,7 +434,7 @@ fn cruise_frame() {
         return;
     }
     let ctl = |c: u64| native(GET_CONTROL_NORMAL, &[0, c]).map_or(0.0, |r| f32::from_bits(r[0] as u32)).clamp(0.0, 1.0);
-    let fwd = forward_speed(v);
+    let fwd = dir * forward_speed(v);
     let peak = if fwd.is_finite() { peak.max(fwd.min(target)) } else { peak };
     if let Some(c) = lock(&CRUISE_ON).as_mut() {
         c.2 = peak;
@@ -432,9 +443,9 @@ fn cruise_frame() {
     match step {
         Cruise::Coast => {}
         Cruise::Push(s) => {
-            native(SET_VEHICLE_FORWARD_SPEED, &[v[0], v[1], u64::from(s.to_bits()), 0]);
+            native(SET_VEHICLE_FORWARD_SPEED, &[v[0], v[1], u64::from((dir * s).to_bits()), 0]);
         }
-        Cruise::Follow(s) => *lock(&CRUISE_ON) = Some((v, s, peak.max(s))),
+        Cruise::Follow(s) => *lock(&CRUISE_ON) = Some((v, s, peak.max(s), dir)),
         Cruise::Off => {
             *lock(&CRUISE_ON) = None;
             crate::chat::say(tr("Cruise control off"));
@@ -897,7 +908,7 @@ pub fn label(i: usize) -> String {
         DOOR => format!("{}: {}", tr("Door"), door_name(DOOR_K.load(Ordering::Relaxed))),
         DOOR_GO => tr("Open / shut that door").into(),
         CRUISE => match *lock(&CRUISE_ON) {
-            Some((_, s, _)) => format!("{}: {}", tr("Cruise control"), kmh(s)),
+            Some((_, s, _, _)) => format!("{}: {}", tr("Cruise control"), kmh(s)),
             None => format!("{}: {}", tr("Cruise control"), tr("off")),
         },
         WANTED_HOLD => format!("{}: {}", tr("Hold wanted level at"), hold_label_value(HOLD.load(Ordering::Relaxed))),
@@ -1000,6 +1011,18 @@ pub fn frame() {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn cruise_holds_the_way_the_car_goes() {
+        // the live sample: velocity 0.18, 7.07 (north), forward vector 0.02, -1.00
+        let along = 0.18 * 0.02 + 7.07 * -1.0;
+        let dir = super::travel_sign(along);
+        assert_eq!(dir, -1.0);
+        assert!(dir * along > 7.0, "seen from the way it goes the car is fast, not reversing");
+        assert_eq!(super::travel_sign(5.0), 1.0);
+        assert_eq!(super::travel_sign(0.0), 1.0);
+    }
+
     use super::*;
 
     /// Tests that change this module's switches (Reset everything clears them all) run one at a time.
@@ -1110,7 +1133,7 @@ mod tests {
         assert!(cruise_cmd("5").starts_with("usage"), "below 10 km/h");
         assert!(cruise_cmd("fast").starts_with("usage"));
         assert_eq!(cruise_cmd("off"), tr("cruise control is off"));
-        *lock(&CRUISE_ON) = Some(([1, 2], 25.0, 25.0));
+        *lock(&CRUISE_ON) = Some(([1, 2], 25.0, 25.0, 1.0));
         assert!(label(CRUISE).ends_with("90 km/h"), "{}", label(CRUISE));
         reset();
         assert!(lock(&CRUISE_ON).is_none(), "Reset everything turns it off");
