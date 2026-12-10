@@ -1364,6 +1364,9 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
     // quoted names (`event start "yard sale"`) are one word; command words match in any case
     let low: Vec<String> = crate::chat::split_args(line).iter().map(|w| w.to_lowercase()).collect();
     let w: Vec<&str> = low.iter().map(String::as_str).collect();
+    if w == ["event", "mission"] {
+        return crate::mission::probe(g);
+    }
     match plan(&w) {
         Act::Say(s) => return s,
         Act::Start { i, entry, force } => return start(g, i, entry, force),
