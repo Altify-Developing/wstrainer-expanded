@@ -113,7 +113,7 @@ Cannot be undone: Empty the bank, Remove an owned car, what Delete gun hits, Kil
 ## Lua console
 
 - **Use:** Teleport > Lua console (F4 by default). Chat: `/lua <code>`, `/luarun <file>` (runs `scripts/<file>.lua`), `/luastop`, `/luaconsole`. Needs the Altify Lua Executor plugin: Lua is not built into the core any more (it moved to the plugin on 2026-12-08; older guides still describe it as built in). Without the plugin these commands answer that it is missing.
-- **Status:** untested in game. The plugin loads (log) and its own unit tests pass.
+- **Status:** log only (2026-12-10, plugin build with the script helpers): `/lua` one-liners for the player's position, health, vehicle, the waypoint, nearby vehicles and people, `chat(...)`, a `json` round trip and an `every` timer ended by `/luastop` all answered in the game. Eight of the example scripts ran 10 s each and stopped cleanly; the four that wait for a key press were not run. The console window itself is untested by eye.
 - **Limits:** a script gets at most 2,000,000 Lua instructions per step. `wait`, `devcmd` and `teleport` do not work inside `on_tick`. US keyboard layout.
 
 ## Plugins

@@ -1195,7 +1195,10 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
     if called_off() {
         return Err(format!("{moved}{name}: stopped before it was armed"));
     }
-    if world_point {
+    // a mode no game script switches on (they use 1, 4 and 7) is switched on even when the
+    // definition still reads tracked: an entry left from the last held start goes at the next
+    // refresh, and the trigger loop then never reached it (live round 25, every second start)
+    if world_point || !matches!(now.mode, 0 | 1 | 4 | 7) {
         // a world point: the game tracks those only for the modes its scripts switch on. The
         // mode goes on first so the game's feeder makes the entry (kept until the event is let
         // go); an entry made by hand is the fallback
