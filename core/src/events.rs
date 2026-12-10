@@ -47,7 +47,7 @@ const REQUEST_TYPE: u64 = 0x4EA3_FF3F_5A0C_AF96;
 /// every START returned 0. (Name kept: the menu/eventcmd value overrides the entry name.)
 const DEFAULT_STACK: u64 = 0;
 
-const fn joaat(s: &str) -> u32 {
+pub(crate) const fn joaat(s: &str) -> u32 {
     let b = s.as_bytes();
     let mut h: u32 = 0;
     let mut i = 0;
@@ -435,7 +435,10 @@ pub fn to_spot(g: &Game, i: usize) -> Result<String, String> {
 }
 
 /// Starts event i off the calling thread; `wait` lets the world stream in after a teleport.
-fn start_bg(g: &Game, i: usize, wait: Duration) -> String {
+/// An event the game has places for is launched by the game itself at the nearest one (the
+/// player is taken there when `travel`, else it has to be within AROUND metres); the others go
+/// the old way, a plain program start that most event programs refuse.
+fn start_bg(g: &Game, i: usize, wait: Duration, travel: bool) -> String {
     let Some(c) = claim(hash(i)) else { return tr("{name} is already starting").replacen("{name}", EVENTS[i].0, 1) };
     let g = *g;
     let queued = crate::background(move || {
@@ -443,15 +446,29 @@ fn start_bg(g: &Game, i: usize, wait: Duration) -> String {
         if !wait.is_zero() && !crate::nap(wait) {
             return;
         }
-        let out = start(&g, i, DEFAULT_STACK);
+        refresh_places(&g);
+        let out = if places(i) != 0 { launch(&g, Some(i), EVENTS[i].1, program_hash(EVENTS[i].1), 0, false, (!travel).then_some(AROUND)) } else { start(&g, i, DEFAULT_STACK) };
         log!("events: {out}");
     });
     if queued { tr("starting {name}...").replacen("{name}", EVENTS[i].0, 1) } else { tr("unloading").into() }
 }
 
-/// A random event that needs no special place (for Auto and the menu's random row).
-fn random_event() -> usize {
-    let c: Vec<usize> = (0..EVENTS.len()).filter(|&i| need(i).is_none()).collect();
+/// How far from the player a start that may not move the player looks for a place.
+const AROUND: f32 = 400.0;
+
+/// A random event that needs no special place (for Auto and the menu's random row): one the
+/// game has a place for within AROUND metres when there is one, else any.
+fn random_event(g: &Game) -> usize {
+    pick_random(&crate::eventlaunch::scripts_near(g, AROUND))
+}
+
+/// `near`: the events (hashes of their names) that have a place near the player.
+fn pick_random(near: &[u32]) -> usize {
+    let here: Vec<usize> = (0..EVENTS.len()).filter(|&i| need(i).is_none()).filter(|&i| {
+        let h = program_hash(EVENTS[i].1);
+        near.contains(&h) || crate::eventmap::ids(h).iter().any(|e| near.contains(e))
+    }).collect();
+    let c: Vec<usize> = if here.is_empty() { (0..EVENTS.len()).filter(|&i| need(i).is_none()).collect() } else { here };
     c[rand_below(c.len())]
 }
 
@@ -509,6 +526,8 @@ pub fn reset_auto() {
 
 /// Worker tick: the auto random event.
 pub fn tick(g: &Game) {
+    crate::eventlaunch::tick(g);
+    refresh_places(g);
     let m = AUTO_MIN.load(Ordering::Relaxed);
     if m == 0 || crate::stopping() {
         return;
@@ -518,12 +537,39 @@ pub fn tick(g: &Game) {
         return;
     }
     AUTO_LAST.store(at, Ordering::Relaxed);
-    let i = random_event();
-    log!("events: auto: {}", start_bg(g, i, Duration::ZERO));
+    let i = random_event(g);
+    log!("events: auto: {}", start_bg(g, i, Duration::ZERO, false));
+}
+
+/// Loaded definitions per event (eventlaunch::scripts), refreshed by the worker tick.
+static PLACES: Mutex<Option<std::collections::HashMap<u32, u32>>> = Mutex::new(None);
+static PLACES_AT: AtomicU64 = AtomicU64::new(0);
+const PLACES_EVERY: u64 = 20;
+
+fn refresh_places(g: &Game) {
+    let at = now();
+    if at.saturating_sub(PLACES_AT.load(Ordering::Relaxed)) < PLACES_EVERY {
+        return;
+    }
+    PLACES_AT.store(at, Ordering::Relaxed);
+    *PLACES.lock().unwrap_or_else(|p| p.into_inner()) = crate::eventlaunch::scripts(g);
+}
+
+/// How many places the game has for event i: definitions that launch its program, here and now.
+/// 0 also while the world is not loaded. An event with places can be started on demand.
+pub fn places(i: usize) -> u32 {
+    let h = program_hash(EVENTS[i].1);
+    let p = PLACES.lock().unwrap_or_else(|p| p.into_inner());
+    p.as_ref().map_or(0, |m| std::iter::once(h).chain(crate::eventmap::ids(h)).filter_map(|e| m.get(&e)).sum())
 }
 
 /// Short info line for a row's label and `event info`.
 pub fn info(i: usize) -> String {
+    let p = places(i);
+    if p != 0 {
+        let s = tr("{n} start point(s)").replacen("{n}", &p.to_string(), 1);
+        return need(i).map_or(s.clone(), |w| format!("{s}, {} {}", tr("needs"), need_name(w)));
+    }
     let n = spots(EVENTS[i].1).len();
     match (need(i), n) {
         (Some(w), 0) => format!("{} {}", tr("needs"), need_name(w)),
@@ -537,7 +583,7 @@ pub fn info(i: usize) -> String {
 static STARTED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 
 /// Program hash: joaat of the name, or the hash itself for unnamed programs ("0x1E17F5A3").
-fn program_hash(p: &str) -> u32 {
+pub(crate) fn program_hash(p: &str) -> u32 {
     p.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| joaat(p))
 }
 
@@ -673,6 +719,8 @@ pub fn start(g: &Game, i: usize, stack: u64) -> String {
 /// Menu Stop, Reset everything and unload. The list is taken on the script thread; if the job
 /// does not run, the list is kept for the next try.
 pub fn stop_all() -> String {
+    // an event the game launched for `event start` ends by the game's own hand once it is let go
+    let let_go = crate::eventlaunch::release("event stop");
     let r = st::call_for(WAIT, || {
         let ids = std::mem::take(&mut *started());
         let mut n = 0;
@@ -685,7 +733,7 @@ pub fn stop_all() -> String {
         n
     });
     match r {
-        Some(n) => tr("stopped {n} event(s)").replacen("{n}", &n.to_string(), 1),
+        Some(n) => tr("stopped {n} event(s)").replacen("{n}", &(n + usize::from(let_go && n == 0)).to_string(), 1),
         None => tr("events not stopped, script thread busy ({n} kept)").replacen("{n}", &started().len().to_string(), 1),
     }
 }
@@ -725,14 +773,16 @@ pub fn activate(g: &Game, t: usize) -> String {
     match t {
         STOP => stop_all(),
         AUTO | PRESS => step(t, true),
-        RANDOM => start_bg(g, random_event(), Duration::ZERO),
+        RANDOM => start_bg(g, random_event(g), Duration::ZERO, false),
         SPOTS => tr("{n} events and robberies with spots in eventspots.txt").replacen("{n}", &load_spots().to_string(), 1),
         // Loading can take seconds: starts run off the menu thread.
         t @ FIRST..END => match PRESS_I.load(Ordering::Relaxed) {
             1 => to_spot(g, t - FIRST).unwrap_or_else(|e| e),
             // teleport, then let the game start it (event go), watched in the background
-            2 => go_bg(g, t - FIRST),
-            _ => start_bg(g, t - FIRST, Duration::ZERO),
+            2 if places(t - FIRST) == 0 => go_bg(g, t - FIRST),
+            // the game has a place for it: taken there and launched by the game itself
+            2 => start_bg(g, t - FIRST, Duration::ZERO, true),
+            _ => start_bg(g, t - FIRST, Duration::ZERO, false),
         },
         _ => String::new(),
     }
@@ -808,6 +858,28 @@ pub(crate) fn threads_of(g: &Game, h: u64) -> Option<Vec<u32>> {
     }).collect())
 }
 
+/// Read-only: (thread id, program hash) of every live script thread. None: build not recognised.
+pub(crate) fn all_threads(g: &Game) -> Option<Vec<(u32, u32)>> {
+    use crate::mem::read;
+    let b = g.base;
+    if !store_ok(b) {
+        return None;
+    }
+    let (arr, n) = (read::<u64>(b + THREAD_TABLE)?, read::<u16>(b + THREAD_TABLE + 8)?);
+    if n == 0 || n > 256 {
+        return None;
+    }
+    Some((0..u64::from(n)).filter_map(|i| {
+        let t = read::<u64>(arr + i * 8)?;
+        let id = read::<u32>(t + 0x348)?;
+        (id != 0 && read::<u8>(t + 0x344)? != 0).then_some((id, read::<u32>(t + 0x2B8)?))
+    }).collect())
+}
+
+fn program_name(h: u32) -> String {
+    EVENTS.iter().find(|e| program_hash(e.1) == h).map_or_else(|| format!("{h:#x}"), |e| format!("{} {h:#x}", e.1))
+}
+
 /// `event go <name>`: the game starts these programs itself (from world-point data, with a context
 /// object we cannot build) when the player reaches the event's point. So: request the program,
 /// teleport to its spot (eventspots.txt, else a locations.json name match; repeats go to the
@@ -859,35 +931,85 @@ pub fn go(g: &Game, i: usize) -> String {
 
 /// `event start`: the game's own trigger loop launches one definition of the program (see
 /// eventlaunch.rs), then the same read-only thread watch as `go`. `i` is the event's row when the
-/// target was given by name: its threads then go on the started list, so Stop event ends them.
-fn launch(g: &Game, i: Option<usize>, label: &str, h: u32, nth: usize) -> String {
-    let made = match crate::eventlaunch::start(g, label, h, nth) {
+/// target was given by name.
+fn launch(g: &Game, i: Option<usize>, label: &str, h: u32, nth: usize, force: bool, travel: Option<f32>) -> String {
+    let before = all_threads(g).unwrap_or_default();
+    let made = match crate::eventlaunch::start(g, label, h, nth, force, travel) {
         Ok(s) => s,
         Err(e) => {
             log!("events: start: {e}");
             return e;
         }
     };
-    log!("events: start: {made}");
+    log!("events: start: {made}; context flags {:#x}", crate::eventlaunch::context_flags(g).unwrap_or(0));
     let (h, t0) = (u64::from(h), Instant::now());
     let mut seen = None;
+    // what else the game did with the instance: threads that were not there before, and the
+    // instance's own bytes whenever they change (read only, for the log)
+    let mut fresh: Vec<(u32, u32)> = Vec::new();
+    let (mut bytes, mut gone) = (Vec::new(), None);
     while t0.elapsed() < Duration::from_secs(20) {
+        for t in all_threads(g).unwrap_or_default() {
+            if !before.contains(&t) && !fresh.contains(&t) {
+                log!("events: start: new thread {} runs {} at {:.1} s", t.0, program_name(t.1), t0.elapsed().as_secs_f32());
+                fresh.push(t);
+            }
+        }
+        if let Some((at, live, b)) = crate::eventlaunch::last_instance(g) {
+            if b != bytes {
+                log!("events: start: instance {at:#x} at {:.1} s: {}", t0.elapsed().as_secs_f32(), b.chunks(4).map(|c| c.iter().rev().map(|x| format!("{x:02x}")).collect::<String>()).collect::<Vec<_>>().join(" "));
+                bytes = b;
+            }
+            if !live && gone.is_none() {
+                gone = Some(t0.elapsed().as_secs_f32());
+                log!("events: start: instance {at:#x} left the live table at {:.1} s, failed test {:?}, context flags {:#x}", t0.elapsed().as_secs_f32(), crate::eventlaunch::last_reason(), crate::eventlaunch::context_flags(g).unwrap_or(0));
+            }
+        }
         if let Some(v) = threads_of(g, h).filter(|v| !v.is_empty()) {
             seen = Some(v);
             break;
         }
-        if !crate::nap(Duration::from_millis(250)) {
+        if !crate::nap(Duration::from_millis(100)) {
             break;
         }
     }
     let out = match seen {
         Some(v) => {
-            if let Some(i) = i {
-                started().extend(v.iter().map(|&t| (i, u64::from(t))));
-            }
+            // not put on the started list: Stop event and unload let go of the hold, and the
+            // game then ends the event itself, cleaning up what its program made. Ending the
+            // thread from here would leave that behind.
+            let _ = i;
+            // for the log: how long the program stays (an event that ends at once did not find
+            // what it needs), read only, at most 3 minutes
+            let (g2, v2, name) = (*g, v.clone(), label.to_string());
+            crate::background(move || {
+                let t1 = Instant::now();
+                let (mut bytes, mut gone) = (Vec::new(), false);
+                while t1.elapsed() < Duration::from_secs(180) && crate::nap(Duration::from_millis(250)) {
+                    if let Some((at, live, b)) = crate::eventlaunch::last_instance(&g2) {
+                        if b != bytes {
+                            log!("events: watch {name}: instance {at:#x} at {:.1} s: {}", t1.elapsed().as_secs_f32(), b.chunks(4).map(|c| c.iter().rev().map(|x| format!("{x:02x}")).collect::<String>()).collect::<Vec<_>>().join(" "));
+                            bytes = b;
+                        }
+                        if !live && !gone {
+                            gone = true;
+                            log!("events: watch {name}: the instance left the live table after {:.1} s (failed test {:?})", t1.elapsed().as_secs_f32(), crate::eventlaunch::last_reason());
+                        }
+                    }
+                    if threads_of(&g2, h).is_some_and(|now| !v2.iter().any(|t| now.contains(t))) {
+                        log!("events: watch {name}: the program ended after {:.1} s", t1.elapsed().as_secs_f32());
+                        return;
+                    }
+                }
+                log!("events: watch {name}: the program still runs after {:.0} s", t1.elapsed().as_secs_f32());
+            });
             format!("{made}; program running (thread {v:?}) after {:.1} s", t0.elapsed().as_secs_f32())
         }
-        None => format!("{made}; no thread of the program within 20 s"),
+        None => format!(
+            "{made}; no thread of the program within 20 s{}{}",
+            gone.map(|s| format!("; the instance ended after {s:.1} s (failed test {})", crate::eventlaunch::last_reason().unwrap_or(0))).unwrap_or_default(),
+            if fresh.is_empty() { String::new() } else { format!("; new threads: {}", fresh.iter().map(|t| program_name(t.1)).collect::<Vec<_>>().join(", ")) },
+        ),
     };
     log!("events: start: {out}");
     out
@@ -918,10 +1040,25 @@ pub(crate) fn entries(g: &Game, h: u64) -> String {
 pub(crate) fn run_line(g: &Game, line: &str) -> String {
     let w: Vec<&str> = line.split_whitespace().collect();
     match w.as_slice() {
-        ["event", "list"] => EVENTS.iter().enumerate().map(|(i, e)| format!("{}={} [{}]", e.1, e.0, info(i))).collect::<Vec<_>>().join(", "),
+        ["event", "list"] => {
+            refresh_places(g);
+            let n = (0..EVENTS.len()).filter(|&i| places(i) != 0).count();
+            format!("{n} of {} startable (event start <name>): {}", EVENTS.len(), EVENTS.iter().enumerate().map(|(i, e)| format!("{}{}={} [{}]", if places(i) != 0 { "+" } else { "-" }, e.1, e.0, info(i))).collect::<Vec<_>>().join(", "))
+        }
+        ["event", "map", name] => match index(name) {
+            Some(i) => {
+                PLACES_AT.store(0, Ordering::Relaxed);
+                refresh_places(g);
+                let h = program_hash(EVENTS[i].1);
+                let p = PLACES.lock().unwrap_or_else(|p| p.into_inner());
+                let rows: Vec<String> = std::iter::once(h).chain(crate::eventmap::ids(h)).map(|e| format!("{e:#x}: {}", p.as_ref().and_then(|m| m.get(&e)).copied().unwrap_or(0))).collect();
+                format!("{} ({h:#x}): places per event {}", EVENTS[i].1, rows.join(", "))
+            }
+            None => format!("no event {name}"),
+        },
         ["event", "stop"] => stop_all(),
         ["event", "spots"] => format!("{} programs with spots", load_spots()),
-        ["event", "random"] => start(g, random_event(), DEFAULT_STACK),
+        ["event", "random"] => start_bg(g, random_event(g), Duration::ZERO, false),
         ["event", "auto", m] => match m.parse::<u64>() {
             Ok(m) if m <= 1440 => set_auto(m),
             _ => "minutes 0 (off) to 1440".into(),
@@ -952,6 +1089,17 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             },
             None => format!("no event {name}"),
         },
+        ["event", "dump", h] => match h.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) {
+            Some(h) => crate::eventlaunch::dump(g, h),
+            None => "event dump 0x<definition name hash>".into(),
+        },
+        ["event", "running"] => match all_threads(g) {
+            Some(v) => {
+                let ours: Vec<String> = v.iter().filter(|t| EVENTS.iter().any(|e| program_hash(e.1) == t.1)).map(|t| format!("{} (thread {})", program_name(t.1), t.0)).collect();
+                format!("{} script threads, {} of events{}{}", v.len(), ours.len(), if ours.is_empty() { "" } else { ": " }, ours.join(", "))
+            }
+            None => "cannot read the threads in this game build".into(),
+        },
         ["event", "defs", rest @ ..] => match crate::eventlaunch::parse_pick(rest) {
             Ok(p) => {
                 let h = match &p {
@@ -964,6 +1112,8 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             Err(e) => e.into(),
         },
         ["event", "start", name, rest @ ..] => {
+            let force = rest.last() == Some(&"force");
+            let rest = if force { &rest[..rest.len() - 1] } else { rest };
             let nth = match rest {
                 [] => Some(0),
                 [n] => n.parse::<usize>().ok().filter(|n| (1..=64).contains(n)).map(|n| n - 1),
@@ -975,16 +1125,16 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
                 _ => None,
             };
             match (target, nth) {
-                (Some((i, label, h)), Some(nth)) => launch(g, i, &label, h, nth),
+                (Some((i, label, h)), Some(nth)) => launch(g, i, &label, h, nth, force, None),
                 (None, _) => format!("no event {name}"),
-                (_, None) => "event start <name or 0x hash> [which definition, 1 = nearest]".into(),
+                (_, None) => "event start <name or 0x hash> [which definition, 1 = nearest] [force]".into(),
             }
         }
         ["event", name, rest @ ..] => match index(name) {
             Some(i) => start(g, i, rest.first().and_then(|s| parse_entry(s)).unwrap_or(DEFAULT_STACK)),
             None => format!("no event {name}"),
         },
-        _ => "usage: event list|stop|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|go <name>|entries <name>|defs [name|0x hash|near [m]]|start <name|0x hash> [which]|<name> [entry, decimal or 0x hex]".into(),
+        _ => "usage: event list|stop|running|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|go <name>|entries <name>|defs [name|0x hash|near [m]]|map <name>|start <name|0x hash> [which] [force]|<name> [entry, decimal or 0x hex]".into(),
     }
 }
 
@@ -1021,8 +1171,10 @@ mod tests {
         for n in super::NEEDS {
             assert!(super::EVENTS.iter().any(|e| e.1 == n.0), "{}", n.0);
         }
+        let ys = super::index("yardsale").unwrap();
         for _ in 0..50 {
-            assert!(super::need(super::random_event()).is_none());
+            assert!(super::need(super::pick_random(&[])).is_none());
+            assert_eq!(super::pick_random(&[super::joaat("yardsale"), super::joaat("freewaychase")]), ys, "the one with a place here, not the one that needs a freeway");
         }
     }
 

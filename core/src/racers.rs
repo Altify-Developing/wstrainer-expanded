@@ -283,20 +283,42 @@ pub fn tick(g: &Game) {
     }
 }
 
+/// How long a driver's own script thread gets to take the delete job before any thread may.
+const OWNER_WAIT: Duration = Duration::from_millis(1500);
+
+/// Which way a driver is deleted: by its own thread, or (that thread has ended or sleeps, as the
+/// game's short lived event scripts do) by any thread that first takes the driver over.
+pub(crate) fn by_owner(thread: u64, silent: &[u64]) -> bool {
+    thread != 0 && !silent.contains(&thread)
+}
+
 fn remove(g: &Game, list: Vec<Racer>) {
+    // threads that did not take a job: the other drivers of the same thread do not wait for it
+    let mut silent: Vec<u64> = Vec::new();
     for x in &list {
         let ped = x.ped;
         // a driver the game already removed (streamed out, killed and cleaned up) gets no native
         if !crate::people::handle_ok(ped) {
             continue;
         }
-        let ran = crate::people::on_ped_thread(x.thread, move || {
-            if native(DOES_ENTITY_EXIST, &ped).is_none_or(|r| r[0] & 0xff == 0) {
-                return;
+        let mut ran = None;
+        if by_owner(x.thread, &silent) {
+            ran = crate::scriptthread::call_in(x.thread, crate::people::has_ped_task, OWNER_WAIT, move || {
+                if native(DOES_ENTITY_EXIST, &ped).is_none_or(|r| r[0] & 0xff == 0) {
+                    return;
+                }
+                let mut e = ped;
+                native(0x066C_9A3A_33F1_0EBF, &[e.as_mut_ptr() as u64]);
+            })
+            .map(|_| ());
+            if ran.is_none() {
+                log!("racers: script thread {} did not answer, its drivers go through another", x.thread);
+                silent.push(x.thread);
             }
-            let mut e = ped;
-            native(0x066C_9A3A_33F1_0EBF, &[e.as_mut_ptr() as u64]);
-        });
+        }
+        if ran.is_none() {
+            ran = crate::people::delete(ped).starts_with("Some").then_some(());
+        }
         // no script thread took the job in 5 s (paused, loading): the other drivers would each
         // wait as long; the cars still go below
         if ran.is_none() {
@@ -423,6 +445,14 @@ pub fn run_line(g: &Game, line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_driver_of_a_silent_thread_goes_through_another() {
+        assert!(by_owner(7, &[]));
+        assert!(!by_owner(7, &[7]), "the thread did not answer for an earlier driver");
+        assert!(by_owner(8, &[7]));
+        assert!(!by_owner(0, &[]), "made on no thread in particular");
+    }
 
     #[test]
     fn parses_racer_commands() {
