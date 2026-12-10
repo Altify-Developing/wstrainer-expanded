@@ -636,7 +636,12 @@ fn run(g: &Game, line: &str) -> String {
         ("givecar", _) => spawn_car(g, rest, true),
         ("callcar", ["list", ..]) => crate::pegasus::list(g),
         ("callcar", _) => crate::pegasus::call_back(g, rest),
-        ("dv" | "delveh", _) => delete_vehicle(g),
+        // a deleted car does not come back, and in a mission it may be the mission's own car
+        ("dv" | "delveh", [] | ["force"]) => match crate::randevents::mission_guard("/dv", !args.is_empty()) {
+            Ok(()) => delete_vehicle(g),
+            Err(e) => e,
+        },
+        ("dv" | "delveh", _) => help_for("dv"),
         ("fix" | "repair", _) => row(g, "Fix vehicle"),
         ("clean", _) => toggle("Always clean vehicle"),
         ("dirty", _) => row(g, "Make vehicle filthy"),
@@ -821,7 +826,7 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["car", "spawn", "veh"], "/car <model>: spawns a car in front of you"),
     (&["givecar"], "/givecar <model>: spawns a car and seats you in it"),
     (&["callcar"], "/callcar [list|n]: your newest (or nth) spawned car drives to you"),
-    (&["dv", "delveh"], "/dv: deletes the car you are in or the nearest within 6 m"),
+    (&["dv", "delveh"], "/dv [force]: deletes the car you are in or the nearest within 6 m (not during a mission without force)"),
     (&["fix", "repair"], "/fix: repairs your vehicle"),
     (&["clean"], "/clean: always clean vehicle on or off"),
     (&["dirty"], "/dirty: makes your vehicle filthy"),
@@ -1052,7 +1057,7 @@ mod tests {
     }
 
     #[test]
-    fn undoable_story_commands_ask_first() {
+    fn undoable_story_commands_ask_first_and_dv_checks_for_a_mission() {
         // run() needs the game, so the arms are checked in the source: the confirmed arm comes
         // before the one that only answers
         let src = include_str!("chat.rs");
@@ -1062,6 +1067,7 @@ mod tests {
             assert!(yes < ask, "{c}");
             assert!(help_for(c).contains("confirm"));
         }
+        assert!(src.contains("mission_guard(\"/dv\", !args.is_empty())"));
     }
 
     #[test]
