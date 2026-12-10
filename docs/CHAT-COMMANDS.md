@@ -104,6 +104,7 @@ Notes:
 |---|---|---|---|
 | `/giveweapon` | `/weapons` | `/giveweapon` | Gives you the weapons. |
 | `/weapon` | | `/weapon` or `/weapon attach\|detach <n\|hash>` | Alone it gives you the weapons. With words it is the weapon dev command. |
+| `/ammo` | | `/ammo` | Fills the ammo of the weapon in your hand to the most it can carry. |
 | `/giveall` | | `/giveall` | Gives weapons to the people around you. |
 | `/loadout` | | `/loadout save\|load <1-3>` | Saves your weapons to a slot, or gives you the weapons in a slot. |
 | `/attach` | | `/attach [list\|<n\|hash>]` | Lists or puts on a mod for the weapon in your hand. |

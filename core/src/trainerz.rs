@@ -2,7 +2,8 @@
 
 //! Trainer extras, part 3 (ids 4400..4440, its own block; menu.rs dispatch): the open gaps of
 //! TRAINER-GAPS.md that build on commands worldsmith already calls elsewhere: seat switch, each
-//! door on its own, cruise control, wanted level hold.
+//! door on its own, cruise control, wanted level hold,
+//! ammo refill for the weapon in hand.
 //! Experimental: not tested in game.
 //!
 //! Each feature is also a plain `pub fn` so chat commands can call it.
@@ -31,6 +32,13 @@ const GET_ENTITY_FORWARD_VECTOR: u64 = 0xA44F_6468_DBED_263F;
 const SET_VEHICLE_FORWARD_SPEED: u64 = 0x60ED_0918_0606_D50B;
 const GET_CONTROL_NORMAL: u64 = 0xACD8_4A9C_13C3_6472;
 const IS_ENTITY_IN_AIR: u64 = 0xB68D_FF49_7791_C813;
+// people.rs / trainerx.rs
+const GET_SELECTED_PED_WEAPON: u64 = 0xA8FE_D254_7BDA_3A0F;
+const GET_PED_AMMO_TYPE_FROM_WEAPON: u64 = 0xCD94_608B_8015_2C74;
+const GET_MAX_AMMO: u64 = 0x85DF_36CC_23E9_EDD3;
+const SET_PED_AMMO_BY_TYPE: u64 = 0xEE18_9281_A02E_1E0F;
+/// The reason hash people.rs passes with SET_PED_AMMO_BY_TYPE.
+const AMMO_REASON: u64 = 0x4EB1_D11A;
 /// Control ids are joaat of the input names, as vehx.rs.
 const INPUT_VEH_ACCELERATE: u64 = crate::actions::joaat("INPUT_VEH_ACCELERATE") as u64;
 const INPUT_VEH_BRAKE: u64 = crate::actions::joaat("INPUT_VEH_BRAKE") as u64;
@@ -48,8 +56,10 @@ pub const DOOR_GO: usize = BASE + 2;
 pub const CRUISE: usize = BASE + 3;
 /// Hold the wanted level at: off, 1..=5 stars (slider; saved).
 pub const WANTED_HOLD: usize = BASE + 4;
-pub const END: usize = BASE + 5;
-pub const IDS: [usize; 5] = [SEAT, DOOR, DOOR_GO, CRUISE, WANTED_HOLD];
+/// Refill the ammo of the weapon in hand.
+pub const AMMO: usize = BASE + 5;
+pub const END: usize = BASE + 6;
+pub const IDS: [usize; 6] = [SEAT, DOOR, DOOR_GO, CRUISE, WANTED_HOLD, AMMO];
 
 /// Door indices as the natives number them: front left, front right, rear left, rear right,
 /// hood, trunk.
@@ -457,6 +467,34 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+// ---------- ammo for the weapon in hand ----------
+
+/// The ammo to set for a weapon: its maximum, when the game gives one and an ammo type.
+fn refill_amount(ammo_type: u64, max: u64) -> Option<u32> {
+    let max = max as u32 as i32;
+    (ammo_type & 0xffff_ffff != 0 && max > 0).then_some(max as u32)
+}
+
+/// Fills the ammo of the weapon in your hand to its maximum (as Give weapons does for all of them).
+pub fn refill_ammo() -> String {
+    let r = crate::scriptthread::call(|| {
+        let me = me()?;
+        let w = native(GET_SELECTED_PED_WEAPON, &me).map_or(0, |r| r[0] & 0xffff_ffff);
+        let ty = native(GET_PED_AMMO_TYPE_FROM_WEAPON, &[me[0], me[1], w]).map_or(0, |r| r[0] & 0xffff_ffff);
+        let mut max = 0u64;
+        native(GET_MAX_AMMO, &[me[0], me[1], &raw mut max as u64, w]);
+        let Some(n) = refill_amount(ty, max).filter(|_| w != 0) else { return Some(None) };
+        native(SET_PED_AMMO_BY_TYPE, &[me[0], me[1], ty, u64::from(n), AMMO_REASON]);
+        Some(Some(n))
+    })
+    .flatten();
+    match r {
+        None => tr("no player").into(),
+        Some(None) => tr("the weapon in your hand takes no ammo").into(),
+        Some(Some(n)) => format!("{}: {n}", tr("Ammo full")),
+    }
+}
+
 // ---------- settings ----------
 
 pub fn to_settings() -> String {
@@ -479,6 +517,7 @@ pub fn label(i: usize) -> String {
             None => format!("{}: {}", tr("Cruise control"), tr("off")),
         },
         WANTED_HOLD => format!("{}: {}", tr("Hold wanted level at"), hold_label_value(HOLD.load(Ordering::Relaxed))),
+        AMMO => tr("Refill ammo of the weapon in hand").into(),
         _ => String::new(),
     }
 }
@@ -490,6 +529,7 @@ pub fn help(i: usize) -> &'static str {
         DOOR_GO => tr("Opens the picked door of the car you are in, or shuts it when open (/door)"),
         CRUISE => tr("Holds the speed you drive at; accelerate to go faster, brake to let go (/cruise; experimental)"),
         WANTED_HOLD => tr("Left / Right: off or 1 to 5 stars; the wanted level is put back to it every second, saved (/wanted)"),
+        AMMO => tr("Fills the ammo of the weapon you hold to the most it can carry (/ammo)"),
         _ => "",
     }
 }
@@ -520,6 +560,7 @@ pub fn activate(_g: &Game, i: usize, fwd: bool) -> String {
         _ if !fwd => String::new(),
         SEAT => switch_seat(None),
         DOOR_GO => toggle_door(DOOR_K.load(Ordering::Relaxed)),
+        AMMO => refill_ammo(),
         CRUISE => {
             let on = CRUISE_ON.lock().unwrap().is_none();
             set_cruise(on, None)
@@ -691,6 +732,17 @@ mod tests {
         assert_eq!(set_hold(2), tr("never wanted is on"));
         crate::wanted::NEVER.store(false, Ordering::Relaxed);
         reset();
+    }
+
+    #[test]
+    fn refill_takes_the_game_maximum() {
+        assert_eq!(refill_amount(0x1234, 250), Some(250));
+        assert_eq!(refill_amount(0, 250), None, "no ammo type: melee or unarmed");
+        assert_eq!(refill_amount(0x1234, 0), None);
+        assert_eq!(refill_amount(0x1234, 0xffff_ffff), None, "a negative maximum");
+        assert_eq!(refill_amount(0xdead_0000_0000_1234, 0xffff_0000_0000_0009), Some(9), "only the low 32 bits count");
+        // no script thread in tests
+        assert_eq!(refill_ammo(), tr("no player"));
     }
 
     #[test]
