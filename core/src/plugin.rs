@@ -1,6 +1,6 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
-//! Plugin DLLs: every `*.dll` in `mods\worldsmith\plugins\` is loaded after core init and gets a
+//! Plugin DLLs: every `*.dll` in the `plugins` folder beside worldsmith.log is loaded after core init and gets a
 //! versioned C ABI table (`abi::Api`) through its `worldsmith_plugin_init`. Plugins register
 //! per-frame script-thread ticks, an overlay picture, a key handler, chat and devcmd verbs, and
 //! call natives, teleport, settings and the rest through the table. Every call into a plugin is
@@ -2117,7 +2117,7 @@ pub fn label(i: usize) -> String {
     use crate::lang::tr;
     if i == FOLDER {
         let n = lock(&PLUGINS).iter().filter(|p| p.module != 0).count();
-        return format!("{}: {n}  (mods\\worldsmith\\plugins)", tr("Plugins loaded"));
+        return format!("{}: {n}  (wstrainer-expanded {})", tr("Plugins loaded"), env!("CARGO_PKG_VERSION"));
     }
     lock(&LISTED).get(i - BASE - 1).map(|l| l.label.clone()).unwrap_or_default()
 }

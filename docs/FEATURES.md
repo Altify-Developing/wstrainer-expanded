@@ -12,7 +12,7 @@ Menu paths are written as Section > Row. Press F8 for the menu. Chat commands ar
 
 Back up your saves before you try anything marked log only or untested.
 
-**This page is the one place that says what the fork has and how well it works.** Player guides kept outside this repository (for example an older `GUIDE.md`) are out of date: they still say that plate text and weapon attachments cannot be done and that Lua is built into the core. Where they and this page differ, this page is right. [CHANGELOG.md](CHANGELOG.md) lists what changed by date.
+**This page is the one place that says what the fork has and how well it works.** Player guides kept outside this repository (for example an older `GUIDE.md`) are out of date: they still say that plate text and weapon attachments cannot be done and that Lua is built into the core. Where they and this page differ, this page is right. [CHANGELOG.md](../CHANGELOG.md) lists what changed in each release.
 
 ## Read this first
 
