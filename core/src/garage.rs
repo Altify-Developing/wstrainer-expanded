@@ -23,6 +23,7 @@ pub fn create_item(g: &Game, ped: u64, parent: u64, slot: u32, hash: u32) -> Res
 }
 
 pub fn create_stack(g: &Game, ped: u64, parent: u64, slot: u32, hash: u32, count: i64) -> Result<(), String> {
+    arm_tick();
     let Some(guid) = read::<[u64; 2]>(parent + 0x20) else { return Err(tr("parent unreadable").into()) };
     let id = read::<u32>(ped + 0x9c).unwrap_or(0);
     let g = *g;
@@ -60,6 +61,7 @@ pub fn create_stack(g: &Game, ped: u64, parent: u64, slot: u32, hash: u32, count
 const REASON_REMOVE: u32 = 0x3B8F_078A;
 
 pub fn remove_item(g: &Game, ped: u64, item: u64) -> Result<(), String> {
+    arm_tick();
     let (Some(key), Some(count), Some(def)) = (read::<[u64; 2]>(item + 0x20), read::<i64>(item + 0x18), read::<u64>(item + 0x38)) else {
         return Err(tr("item unreadable").into());
     };
@@ -298,15 +300,41 @@ pub fn make_mine(g: &Game, ped: u64, veh: u64) -> Result<String, String> {
     Ok(format!("{name} is yours, as it looks: spot {spot} of garage {:08x} (record {key:08x})", garage.property))
 }
 
+/// Seconds the twin active car check keeps running after the trainer last changed the inventory.
+const TICK_AFTER_CHANGE: u64 = 300;
+/// Until when (seconds since 1970) the check runs; u64::MAX until the first check of this core,
+/// so a twin left by an earlier session or core is still parked once.
+static ARMED_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// A garage feature changed the inventory: check for two active cars for the next minutes.
+fn arm_tick() {
+    ARMED_UNTIL.fetch_max(now_secs() + TICK_AFTER_CHANGE, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Every 2 s, and only while armed (the first check, then for a while after an inventory change).
+fn tick_due(now: u64, last: u64, armed_until: u64) -> bool {
+    now >= last.saturating_add(2) && now <= armed_until
+}
+
 pub fn tick(g: &Game) {
+    use std::sync::atomic::Ordering::Relaxed;
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    if now < LAST.load(std::sync::atomic::Ordering::Relaxed) + 2 {
+    let now = now_secs();
+    if !tick_due(now, LAST.load(Relaxed), ARMED_UNTIL.load(Relaxed)) {
         return;
     }
-    LAST.store(now, std::sync::atomic::Ordering::Relaxed);
+    LAST.store(now, Relaxed);
     let Ok(ped) = crate::game::player_ped(g) else { return };
     let all = items(g, ped);
+    if all.is_empty() {
+        return;
+    }
+    // the first real check done: from now on only after a change (u64::MAX becomes now)
+    let _ = ARMED_UNTIL.compare_exchange(u64::MAX, now, Relaxed, Relaxed);
     let marked: Vec<Item> = cars(&all).into_iter().filter(|c| read::<u8>(c.ptr + 0x44) == Some(1)).collect();
     let out = |c: &Item| read::<u8>(c.ptr + 0x6d).is_some_and(|f| f & 0x08 != 0);
     for c in &marked {
@@ -672,6 +700,16 @@ pub fn remove_car(g: &Game, ped: u64, root: u64) -> Result<usize, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn garage_check_runs_only_while_armed() {
+        use super::tick_due;
+        assert!(tick_due(100, 0, u64::MAX), "first check of a core");
+        assert!(!tick_due(101, 100, u64::MAX), "every 2 s at most");
+        assert!(tick_due(102, 100, 400));
+        assert!(!tick_due(401, 100, 400), "idle: no inventory read");
+        assert!(!tick_due(5000, 0, 100));
+    }
+
     #[test]
     fn joaat_matches_the_game() {
         assert_eq!(super::joaat("slotid_vehicle_0"), 0x2255_fa35);
