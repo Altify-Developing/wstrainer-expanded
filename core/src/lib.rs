@@ -81,6 +81,8 @@ mod race;
 mod resume;
 mod robbery;
 mod eventlaunch;
+mod eventmap;
+mod eventmap_table;
 mod scene;
 mod scenespot;
 mod shot;
