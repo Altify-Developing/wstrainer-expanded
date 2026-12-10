@@ -299,7 +299,8 @@ pub fn save_loadout(k: usize) -> String {
     let Some((owned, cur)) = crate::scriptthread::call(move || {
         let me = me()?;
         let owned: Vec<u32> = all.into_iter().filter(|&w| yes(HAS_PED_GOT_WEAPON, &[me[0], me[1], u64::from(w), 0xffff_ffff, 0])).collect();
-        let cur = native(GET_SELECTED_PED_WEAPON, &me).map(|r| r[0] as u32).filter(|&w| w != 0);
+        // only a known weapon you carry (not bare hands), which loading takes in hand again
+        let cur = native(GET_SELECTED_PED_WEAPON, &me).map(|r| r[0] as u32).filter(|w| owned.contains(w));
         Some((owned, cur))
     })
     .flatten() else { return tr("no player").into() };
@@ -317,11 +318,38 @@ pub fn save_loadout(k: usize) -> String {
     format!("{} {}: {} {}", tr("Saved to slot"), k + 1, owned.len(), tr("weapons"))
 }
 
+/// Only weapons the trainer knows go to the game: a hand-edited or damaged file can name any
+/// hash. Unknown ones (and repeats) are dropped; the count of dropped ones is returned.
+fn known_only(owned: &[u32], cur: Option<u32>, known: &[u32]) -> (Vec<u32>, Option<u32>, usize) {
+    let mut keep: Vec<u32> = Vec::new();
+    let mut bad = 0;
+    for &w in owned {
+        if !known.contains(&w) {
+            bad += 1;
+        } else if !keep.contains(&w) {
+            keep.push(w);
+        }
+    }
+    let cur = match cur {
+        Some(c) if !known.contains(&c) => {
+            bad += usize::from(!owned.contains(&c));
+            None
+        }
+        c => c,
+    };
+    (keep, cur, bad)
+}
+
 /// Give back the weapons saved in slot k (missing ones only) and take the saved one in hand.
 pub fn load_loadout(g: &Game, k: usize) -> String {
     let k = k % LOADOUT_SLOTS;
     let text = crate::log::beside(LOADOUT_FILE).and_then(|p| std::fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let Some((owned, cur)) = parse_loadout(&text, k) else { return format!("{} {} {}", tr("Slot"), k + 1, tr("is empty")) };
+    let (owned, cur, bad) = known_only(&owned, cur, &known_weapons());
+    if bad > 0 {
+        crate::log!("trainerx: loadout slot {}: {bad} weapon hash(es) not in the trainer's weapon list skipped", k + 1);
+    }
+    let skipped = if bad > 0 { tr(", {n} skipped or failed (see log)").replacen("{n}", &bad.to_string(), 1) } else { String::new() };
     let mut given = 0;
     for w in owned.iter().copied() {
         let has = crate::scriptthread::call(move || me().map(|me| yes(HAS_PED_GOT_WEAPON, &[me[0], me[1], u64::from(w), 0xffff_ffff, 0]))).flatten().unwrap_or(true);
@@ -332,7 +360,7 @@ pub fn load_loadout(g: &Game, k: usize) -> String {
     if let Some(c) = cur {
         crate::people::equip(c);
     }
-    format!("{} {}: {} {}, {given} {}", tr("Slot"), k + 1, owned.len(), tr("weapons"), tr("given"))
+    format!("{} {}: {} {}, {given} {}{skipped}", tr("Slot"), k + 1, owned.len(), tr("weapons"), tr("given"))
 }
 
 // ---------- menu glue ----------
@@ -607,6 +635,18 @@ fn airstrike(me: [u64; 2], armed: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loadout_gives_only_known_weapons() {
+        let known = [0x10, 0x20, 0x30];
+        assert_eq!(known_only(&[0x10, 0xdead, 0x20, 0x10], Some(0x20), &known), (vec![0x10, 0x20], Some(0x20), 1));
+        assert_eq!(known_only(&[0x10], Some(0xbeef), &known), (vec![0x10], None, 1), "an unknown weapon in hand is not taken");
+        assert_eq!(known_only(&[0xbeef], Some(0xbeef), &known), (vec![], None, 1), "counted once");
+        assert_eq!(known_only(&[], None, &known), (vec![], None, 0));
+        let real = known_weapons();
+        assert!(!real.is_empty());
+        assert_eq!(known_only(&real, real.first().copied(), &real).2, 0);
+    }
 
     #[test]
     fn loadout_lines_round_trip() {
