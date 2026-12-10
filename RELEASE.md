@@ -6,6 +6,11 @@ Remotes in a clone of this fork: `fork` is `Altify-Developing/wstrainer-expanded
 go), `origin` is upstream `worldsmithh/WorldSmithTrainerVI`. **Never push to `origin`.** Every
 `gh` command below names the repository with `-R` for the same reason.
 
+Commands below use `$env:RELEASE_WORK`: the maintainer's release folder, which holds
+`tools\licences-report.py` (the script that writes THIRD-PARTY.md from `cargo metadata` and
+`cargo tree`) and the worktrees of the four repositories. Set it first, for example
+`$env:RELEASE_WORK = "D:\release"`.
+
 ## 1. Live checks that must pass first
 
 Run them with the build you are about to tag, on a launcher players use, with a backed up save and
@@ -42,7 +47,7 @@ git switch release-prep            # or the branch you release from
 cargo test --release --locked      # also rewrites translations/en.toml: commit it if it changed
 cargo build --release --locked
 cargo clippy --release --locked
-python F:\gta6-work\tools\licences-report.py . THIRD-PARTY.md wstrainer-expanded
+python $env:RELEASE_WORK\tools\licences-report.py . THIRD-PARTY.md wstrainer-expanded
 git status                         # THIRD-PARTY.md must be unchanged, or commit the new list
 ```
 
