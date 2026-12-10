@@ -16,3 +16,19 @@ windows-sys.workspace = true
 
 [build-dependencies]
 toml = "0.9"
+
+# Style lints this code base does not follow on purpose (long tuple types in statics, wide
+# hook and draw helpers, index loops over parallel tables, const asserts in tests, chunk
+# helpers written before as_chunks). Lints that point at real problems stay on.
+[lints.clippy]
+type_complexity = "allow"
+too_many_arguments = "allow"
+needless_range_loop = "allow"
+assertions_on_constants = "allow"
+manual_is_multiple_of = "allow"
+chunks_exact_to_as_chunks = "allow"
+doc_lazy_continuation = "allow"
+collapsible_if = "allow"
+items_after_test_module = "allow"
+explicit_counter_loop = "allow"
+missing_safety_doc = "allow"

@@ -401,9 +401,9 @@ fn run() {
                 perf::time(&perf::SECTIONS[14], || robbery::tick(&g));
                 perf::time(&perf::SECTIONS[15], || racers::tick(&g));
                 perf::time(&perf::SECTIONS[16], || plugin::tick(&g));
-                perf::time(&perf::SECTIONS[17], || nosave::tick());
+                perf::time(&perf::SECTIONS[17], nosave::tick);
                 perf::time(&perf::SECTIONS[18], || randevents::tick(&g));
-                perf::time(&perf::SECTIONS[19], || spawn::trim_tick());
+                perf::time(&perf::SECTIONS[19], spawn::trim_tick);
                 perf::time(&perf::SECTIONS[20], || worldx::tick(&g));
                 perf::time(&perf::SECTIONS[21], settings::save_tick);
                 perf::time(&perf::SECTIONS[22], || freeroam::tick(&g));

@@ -279,7 +279,7 @@ pub fn report(g: &Game, out: &std::path::Path) -> (usize, usize) {
     let empty = HashMap::new();
     let m = m.as_ref().unwrap_or(&empty);
     let mut v: Vec<_> = m.iter().collect();
-    v.sort_by(|a, b| b.1.2.cmp(&a.1.2));
+    v.sort_by_key(|e| std::cmp::Reverse(e.1.2));
     let rva = |x: u64| {
         let r = x.wrapping_sub(g.base);
         if r < u64::from(g.build.size_of_image) { format!("+{r:#x}") } else { format!("{x:#x}") }

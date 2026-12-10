@@ -382,6 +382,8 @@ pub fn reset() {
 
 /// Worker tick: run a pending reset. If the script thread does not answer, the list is kept and
 /// the next tick tries again (undo_all takes it only when it runs).
+// both branches clear the flag, for different reasons (nothing to undo, undone)
+#[allow(clippy::if_same_then_else)]
 pub fn tick() {
     if UNDO.load(Ordering::Relaxed) {
         if touched().is_empty() {

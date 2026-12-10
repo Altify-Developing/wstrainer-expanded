@@ -2003,6 +2003,8 @@ fn row_key(r: &Row) -> usize {
     }
 }
 
+// empty branches of an else-if chain are on purpose: their conditions do the work (take, pop)
+#[allow(clippy::if_same_then_else)]
 pub fn tick(g: &Game) {
     crate::handling::remember(g);
     let now = [crate::pressed(KEY_OPEN.load(Ordering::Relaxed)), false, false, false, false, false];
@@ -3316,7 +3318,7 @@ fn paint_menu(client_h: i32, title: String, lines: Vec<(bool, String, Tail, bool
         let s = |v: i32| (v as f32 * k).round() as i32;
         let pw = s(440);
         let (head, bar, rh, foot, gap, toast_h) = (banner_height(pw).unwrap_or(s(96)), s(36), s(38), s(34), s(10), s(46));
-        let wrap_lines = |t: &str, per: usize| (t.chars().count().max(1) + per - 1) / per;
+        let wrap_lines = |t: &str, per: usize| t.chars().count().max(1).div_ceil(per);
         let hint_h = if hint.is_empty() { 0 } else { s(12) + s(20) * wrap_lines(&hint, 54) as i32 };
         let toast_h = match &toast { Some(t) => s(18) + s(26) * wrap_lines(t, 38) as i32, None => toast_h };
         let rows_h = rh * (lines.len().max(1) as i32) + hint_h;
@@ -3423,7 +3425,7 @@ fn paint_menu(client_h: i32, title: String, lines: Vec<(bool, String, Tail, bool
         let accent = rect(0, head + bar + rows_h, w, head + bar + rows_h + s(2));
         fill(px, &accent, MAGENTA, ORANGE);
         alpha.push((accent, 255));
-        if let Some(_) = &toast {
+        if toast.is_some() {
             let rt = rect(0, panel_h + gap, w, hh);
             fill(px, &rt, PANEL, PANEL);
             alpha.push((rt, 232));

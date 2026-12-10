@@ -439,6 +439,7 @@ fn hold_if_tipped(g: &Game, veh: u64, at: [f32; 3], head: f32, turn: u64) {
     let g = *g;
     crate::background(move || {
         // ends when the player gets out, the next vehicle teleport takes over, or at unload
+        #[allow(clippy::missing_spin_loop)] // nap() sleeps 400 ms a turn
         while crate::nap(Duration::from_millis(400)) && TPV_GEN.load(Ordering::SeqCst) == turn && crate::vehx::my_vehicle(&g) == Some(veh) {}
         if TPV_GEN.load(Ordering::SeqCst) != turn {
             return;
