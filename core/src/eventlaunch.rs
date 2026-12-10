@@ -845,6 +845,8 @@ fn find(g: &Game, hash: u32) -> Result<Vec<(Def, How)>, String> {
 
 /// Beyond this the player is moved to the definition first, so the event is in view when it starts.
 const NEAR: f32 = 120.0;
+/// How far before a far definition the player is put: off the point, with the point in view.
+const STANDOFF: f32 = 80.0;
 const ARMED: Duration = Duration::from_secs(12);
 
 /// `event start`: one definition of the program (the nearest, or the `nth` of the list
@@ -910,7 +912,7 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
             return Err(format!("{name}: no start point within {reach:.0} m"));
         }
     } else if placed(&d) && me(g).is_none_or(|p| dist(p, d.pos) > NEAR) {
-        moved = format!("{}; ", crate::teleports::to_point(g, d.pos, name));
+        moved = format!("{}; ", crate::teleports::to_point_short(g, d.pos, STANDOFF, name));
         if !crate::nap(Duration::from_secs(3)) {
             return Err("unloading".into());
         }
