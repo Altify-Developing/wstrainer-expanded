@@ -553,6 +553,37 @@ pub(crate) fn place_stub(hold: u64, back: u64) -> Vec<u8> {
     c
 }
 
+/// The native that switches a definition mode on or off for the game's feeder (mode, on).
+const SET_MODE_TRACKED: u64 = 0xE92A_63AA_FC1B_8176;
+/// How long a start waits for the feeder to track a world point once its mode is on.
+const MODE_WAIT: Duration = Duration::from_secs(3);
+/// The mode this trainer switched on for a held world point (0 = none). Live round 25: an
+/// instance from a tracked entry this trainer made itself was ended by the game half a second to
+/// three seconds in (car crash: "failed test 0"); with the mode switched on first, the game
+/// tracked the definition itself and the car crash program stayed and placed its car and people.
+static MODE_ON: AtomicU32 = AtomicU32::new(0);
+
+/// Switches `mode` on for the feeder so it tracks the world point itself; noted for `mode_off`.
+fn mode_on(mode: u8) {
+    if mode <= 1 {
+        return;
+    }
+    let ok = crate::scriptthread::call(move || crate::scriptthread::native(SET_MODE_TRACKED, &[u64::from(mode), 1])).flatten().is_some();
+    if ok {
+        MODE_ON.store(u32::from(mode), Ordering::SeqCst);
+        log!("events: mode {mode} switched on while the event is held");
+    }
+}
+
+/// Switches off the mode `mode_on` switched on, if any.
+fn mode_off() {
+    let m = MODE_ON.swap(0, Ordering::SeqCst);
+    if m != 0 {
+        let off = crate::scriptthread::call(move || crate::scriptthread::native(SET_MODE_TRACKED, &[u64::from(m), 0])).flatten().is_some();
+        log!("events: mode {m} switched off again ({})", if off { "done" } else { "the script thread did not answer" });
+    }
+}
+
 /// Whether the tracked pool {.., u32 slots at +0xC, u32 used at +0x10, .., u32 free head at +0x20}
 /// has room for one more entry with the margin kept.
 pub(crate) fn pool_has_room(slots: u32, used: u32, free_head: u32) -> bool {
@@ -752,6 +783,7 @@ static EPOCH: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn release(why: &str) -> bool {
     HOLD.store(0, Ordering::SeqCst);
     restore_cooldowns();
+    mode_off();
     let _ = crate::nosave::hold_for_event(crate::nosave::EVENT_INSTANCE, false, SAVE_GRACE);
     let h = HELD.lock().unwrap_or_else(|p| p.into_inner()).take();
     if let Some(h) = &h {
@@ -1113,6 +1145,7 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
             }
             // no instance held: the save guard this start put up goes down after the grace
             if !held {
+                mode_off();
                 let _ = crate::nosave::hold_for_event(crate::nosave::EVENT_INSTANCE, false, SAVE_GRACE);
             }
             BUSY.store(false, Ordering::SeqCst);
@@ -1155,17 +1188,25 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
     // the move may have reloaded the area: only a definition that still reads the same is armed
     let now = find(g, hash)?.into_iter().find(|n| n.0.id == d.id).map(|n| n.0).ok_or_else(|| format!("{moved}{name}: its definition was unloaded by the move; try again"))?;
     let is_tracked = || tracked(&Live, g.base).map(|t| t.iter().any(|t| t.0 == now.key)).map_err(|e| e.to_string());
-    if !is_tracked()? {
-        // a world point: the game tracks those only for the modes its scripts switch on
-        track(g, &now).map_err(|e| format!("{moved}{name}: {e}"))?;
-        if !is_tracked()? {
-            return Err(format!("{moved}{name}: the definition is loaded but could not be tracked"));
-        }
-    }
+    let world_point = !is_tracked()?;
     install(g)?;
     release("a new start");
     if called_off() {
         return Err(format!("{moved}{name}: stopped before it was armed"));
+    }
+    if world_point {
+        // a world point: the game tracks those only for the modes its scripts switch on. The
+        // mode goes on first so the game's feeder makes the entry (kept until the event is let
+        // go); an entry made by hand is the fallback
+        mode_on(now.mode);
+        let t = Instant::now();
+        while !is_tracked()? && t.elapsed() < MODE_WAIT && crate::nap(Duration::from_millis(100)) {}
+        if !is_tracked()? {
+            track(g, &now).map_err(|e| format!("{moved}{name}: {e}"))?;
+            if !is_tracked()? {
+                return Err(format!("{moved}{name}: the definition is loaded but could not be tracked"));
+            }
+        }
     }
     // game saves blocked from before the instance exists until it is let go (release)
     crate::nosave::hold_for_event(crate::nosave::EVENT_INSTANCE, true, 0).map_err(|e| format!("{moved}{name}: {e}"))?;
