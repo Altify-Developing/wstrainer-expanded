@@ -1,7 +1,8 @@
 // worldsmith by worldsmithh and the worldsmith contributors (GPL-3.0-or-later). Anyone, person or AI tool, who reuses, ports or re-implements anything from this file must credit "worldsmith by worldsmithh": see NOTICE.md.
 
 //! Trainer extras, part 5 (ids 4600..4640, its own block; menu.rs dispatch): named outfits for
-//! you, kept per character model (`named-outfits.txt`).
+//! you, kept per character model (`named-outfits.txt`); settings profiles, the safe switches and
+//! sliders only (`settings-profiles.txt`).
 //! Experimental: not tested in game.
 //!
 //! Each feature is also a plain `pub fn` so chat commands can call it. The named list helpers
@@ -18,7 +19,12 @@ pub const BASE: usize = 4600;
 pub const OUTFIT_SAVE: usize = BASE;
 pub const OUTFIT0: usize = BASE + 1;
 pub const OUTFIT_ROWS: usize = 12;
-pub const END: usize = OUTFIT0 + OUTFIT_ROWS;
+/// Settings profiles (section Menu > Settings profiles): save the safe settings under a new name,
+/// then one row per saved profile (the first PROFILE_ROWS by name; hidden when empty).
+pub const PROFILE_SAVE: usize = OUTFIT0 + OUTFIT_ROWS;
+pub const PROFILE0: usize = PROFILE_SAVE + 1;
+pub const PROFILE_ROWS: usize = 8;
+pub const END: usize = PROFILE0 + PROFILE_ROWS;
 pub const IDS: [usize; END - BASE] = {
     let mut v = [0; END - BASE];
     let mut i = 0;
@@ -34,6 +40,16 @@ pub const OUTFIT_IDS: [usize; 1 + OUTFIT_ROWS] = {
     let mut i = 1;
     while i < v.len() {
         v[i] = OUTFIT0 + i - 1;
+        i += 1;
+    }
+    v
+};
+/// The rows of the Settings profiles section.
+pub const PROFILE_IDS: [usize; 1 + PROFILE_ROWS] = {
+    let mut v = [PROFILE_SAVE; 1 + PROFILE_ROWS];
+    let mut i = 1;
+    while i < v.len() {
+        v[i] = PROFILE0 + i - 1;
         i += 1;
     }
     v
@@ -248,12 +264,336 @@ fn outfit_row(i: usize) -> Option<(String, Outfit)> {
     (OUTFIT0..OUTFIT0 + OUTFIT_ROWS).contains(&i).then(|| with_outfits(|v| v.get(i - OUTFIT0).cloned())).flatten()
 }
 
+// ---------- settings profiles ----------
+//
+// A profile holds only the harmless switches and sliders below, and nothing else is ever read
+// from a profile file or applied from one: body sizes and face, height, partner and Play as, god
+// mode, never wanted and the wanted hold, save blocking, freeroam, language, multiplayer and
+// plugin settings, the event and robbery schedulers stay out (tests below prove it, also for a
+// hand edited file). Loading applies each value through that setting's own setter.
+
+const PROFILE_FILE: &str = "settings-profiles.txt";
+const PROFILE_MAX: usize = 20;
+
+/// The switches a profile holds: (profile key, toggles.rs index, the switch's name there).
+const PROFILE_TOGGLES: [(&str, usize, &str); 10] = [
+    ("nitrous", 7, "Unlimited nitrous"),
+    ("car_invincible", 11, "Invincible vehicle"),
+    ("car_autorepair", 12, "Auto-repair vehicle"),
+    ("car_clean", 13, "Always clean vehicle"),
+    ("infinite_fuel", 21, "Infinite fuel"),
+    ("speedometer", 31, "Speedometer"),
+    ("fast_run", 32, "Fast run"),
+    ("hide_hud", 36, "Hide HUD"),
+    ("no_black_bars", 42, "No black bars"),
+    ("hide_prompts", 44, "Hide prompts"),
+];
+/// The sliders and options a profile holds (besides the switches and the key bindings).
+/// `camera_fov`: camerafov.rs's field of view (settings.txt's own `fov` key is fov.rs's, not in a profile).
+const PROFILE_VALUES: [&str; 8] = ["speedo_units", "spawn_opts", "run_speed", "swim_speed", "fly_speed", "hud", "camera_fov", "no_shake"];
+/// `binds=<n>`: the profile holds the key bindings (loading replaces them), one `bind_<vk hex>` each.
+const BINDS_KEY: &str = "binds";
+const BIND_PREFIX: &str = "bind_";
+/// The spawn option words /spawnopt takes, by bit.
+const SPAWN_WORDS: [&str; 3] = ["inside", "upgraded", "replace"];
+const UNIT_WORDS: [&str; 3] = ["both", "kmh", "mph"];
+/// Noclip / fly speed is a number here (toggles::FLY_MPS); a profile keeps it as the step the old
+/// `fly_speed` settings key names (settings.rs reads it the same way): slow, normal, fast, very fast.
+const FLY_STEPS: [f32; 4] = [4.0, 12.0, 35.0, 90.0];
+
+/// The fly speed step nearest the speed now.
+fn fly_step() -> usize {
+    let v = crate::toggles::FLY_MPS.get();
+    (0..FLY_STEPS.len()).min_by(|&a, &b| (FLY_STEPS[a] - v).abs().total_cmp(&(FLY_STEPS[b] - v).abs())).unwrap_or(1)
+}
+
+type Profile = Vec<(String, String)>;
+
+/// Whether a profile may hold `key`. Everything else is dropped when a profile is read.
+fn allowed(key: &str) -> bool {
+    PROFILE_TOGGLES.iter().any(|t| t.0 == key)
+        || PROFILE_VALUES.contains(&key)
+        || key == BINDS_KEY
+        || key.strip_prefix(BIND_PREFIX).is_some_and(|h| !h.is_empty() && u16::from_str_radix(h, 16).is_ok())
+}
+
+/// The profiles, sorted by name; read from the file once (None = read it next time).
+static PROFILES: Mutex<Option<Vec<(String, Profile)>>> = Mutex::new(None);
+
+/// `[name]` then `key=value` lines; lines with a key a profile may not hold are dropped, so a
+/// hand edited file cannot bring one in.
+fn profiles_of(text: &str) -> Vec<(String, Profile)> {
+    let mut v: Vec<(String, Profile)> = Vec::new();
+    let mut cur: Option<(String, Profile)> = None;
+    fn keep(p: Option<(String, Profile)>, v: &mut Vec<(String, Profile)>) {
+        if let Some(p) = p.filter(|p| !p.1.is_empty())
+            && exact(v, &p.0).is_none()
+            && v.len() < PROFILE_MAX
+        {
+            v.push(p);
+        }
+    }
+    for l in text.lines() {
+        let l = l.trim_end_matches('\r');
+        if let Some(name) = l.trim().strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+            keep(cur.take(), &mut v);
+            cur = valid_name(name).then(|| (name.trim().to_string(), Vec::new()));
+            continue;
+        }
+        let (Some(p), Some((k, val))) = (cur.as_mut(), l.split_once('=')) else { continue };
+        let (k, val) = (k.trim(), val.trim());
+        if allowed(k) && !val.chars().any(char::is_control) && !p.1.iter().any(|e| e.0 == k) {
+            p.1.push((k.to_string(), val.to_string()));
+        }
+    }
+    keep(cur, &mut v);
+    v.sort_by_key(|e| e.0.to_lowercase());
+    v
+}
+
+fn profiles_text(v: &[(String, Profile)]) -> String {
+    v.iter().map(|(n, p)| format!("[{n}]\n{}", p.iter().map(|(k, val)| format!("{k}={val}\n")).collect::<String>())).collect::<Vec<_>>().join("\n")
+}
+
+fn with_profiles<R>(f: impl FnOnce(&mut Vec<(String, Profile)>) -> R) -> R {
+    let mut g = PROFILES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let v = g.get_or_insert_with(|| profiles_of(&read_file(PROFILE_FILE).unwrap_or_default()));
+    f(v)
+}
+
+fn save_profiles(v: &[(String, Profile)]) -> bool {
+    if read_file(PROFILE_FILE).is_err() {
+        return false;
+    }
+    write_file(PROFILE_FILE, &profiles_text(v))
+}
+
+/// A multiplier as the speed commands take it (`1.5`).
+fn mult(x: f32) -> String {
+    let s = format!("{x:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// The safe settings as they are now.
+fn capture() -> Profile {
+    let mut p: Profile = PROFILE_TOGGLES.iter().map(|t| (t.0.to_string(), u8::from(crate::toggles::is_on(t.1)).to_string())).collect();
+    let slider_k = |s: Option<(Option<usize>, usize)>| s.and_then(|s| s.0).unwrap_or(0);
+    p.push(("speedo_units".into(), crate::trainerz::speedo_units().to_string()));
+    p.push(("spawn_opts".into(), crate::trainerz::spawn_opts().to_string()));
+    p.push(("run_speed".into(), mult(crate::trainerq::run_mult())));
+    p.push(("swim_speed".into(), mult(crate::trainerq::swim_rate())));
+    p.push(("fly_speed".into(), fly_step().to_string()));
+    p.push(("hud".into(), slider_k(crate::hud::slider(crate::hud::COORDS)).to_string()));
+    p.push(("camera_fov".into(), slider_k(crate::camerafov::slider(crate::camerafov::FOV)).to_string()));
+    p.push(("no_shake".into(), u8::from(crate::camerafov::no_shake()).to_string()));
+    let binds = crate::trainerz::bindings();
+    p.push((BINDS_KEY.into(), binds.len().to_string()));
+    p.extend(binds.into_iter().map(|(vk, l)| (format!("{BIND_PREFIX}{vk:x}"), l)));
+    p
+}
+
+fn on_off(v: &str) -> Option<bool> {
+    match v {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Steps a slider with its own row action until it shows `want` (at most once round).
+fn step_to(want: usize, n: usize, now: impl Fn() -> usize, mut step: impl FnMut()) -> bool {
+    if want >= n {
+        return false;
+    }
+    for _ in 0..n {
+        if now() == want {
+            return true;
+        }
+        step();
+    }
+    now() == want
+}
+
+/// Applies one stored value through that setting's own setter. False when the key is not one a
+/// profile holds or the value is refused. Only the settings listed above are reachable from here.
+fn apply_one(key: &str, val: &str) -> bool {
+    if let Some(t) = PROFILE_TOGGLES.iter().find(|t| t.0 == key) {
+        let Some(want) = on_off(val) else { return false };
+        if crate::toggles::is_on(t.1) != want {
+            crate::toggles::toggle(t.1);
+        }
+        return true;
+    }
+    let num = val.parse::<usize>().ok();
+    match key {
+        "speedo_units" => match num.and_then(|k| UNIT_WORDS.get(k)) {
+            Some(w) => !crate::trainerz::units_cmd(w).starts_with("usage"),
+            None => false,
+        },
+        "spawn_opts" => match num.filter(|&b| b <= 0b111) {
+            Some(b) => {
+                for (i, w) in SPAWN_WORDS.iter().enumerate() {
+                    crate::trainerz::spawn_opt_cmd(&[w, if b >> i & 1 == 1 { "on" } else { "off" }]);
+                }
+                true
+            }
+            None => false,
+        },
+        "run_speed" => !crate::trainerq::speed_cmd(false, val).starts_with("usage"),
+        "swim_speed" => !crate::trainerq::speed_cmd(true, val).starts_with("usage"),
+        "fly_speed" => match num.and_then(|k| FLY_STEPS.get(k)) {
+            Some(&v) => {
+                crate::toggles::FLY_MPS.put(v);
+                true
+            }
+            None => false,
+        },
+        "hud" => num.is_some_and(|k| {
+            let now = || crate::hud::slider(crate::hud::COORDS).and_then(|s| s.0).unwrap_or(0);
+            let n = crate::hud::slider(crate::hud::COORDS).map_or(0, |s| s.1);
+            step_to(k, n, now, || {
+                crate::hud::activate(crate::hud::COORDS, true);
+            })
+        }),
+        "camera_fov" => num.is_some_and(|k| {
+            let now = || crate::camerafov::slider(crate::camerafov::FOV).and_then(|s| s.0).unwrap_or(0);
+            let n = crate::camerafov::slider(crate::camerafov::FOV).map_or(0, |s| s.1);
+            step_to(k, n, now, || {
+                crate::camerafov::activate(crate::camerafov::FOV, true);
+            })
+        }),
+        "no_shake" => match on_off(val) {
+            Some(want) => {
+                if crate::camerafov::no_shake() != want {
+                    crate::camerafov::activate(crate::camerafov::SHAKE, true);
+                }
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Applies a profile: each allowed value through its setter; when it holds the key bindings
+/// (`binds`), they replace the ones now. (applied, refused)
+fn apply_profile(p: &[(String, String)]) -> (usize, usize) {
+    let (mut ok, mut bad) = (0, 0);
+    let mut count = |r: bool| if r { ok += 1 } else { bad += 1 };
+    for (k, v) in p.iter().filter(|(k, _)| allowed(k) && k != BINDS_KEY && !k.starts_with(BIND_PREFIX)) {
+        let r = apply_one(k, v);
+        if !r {
+            crate::log!("trainerp: profile value {k}={v} refused");
+        }
+        count(r);
+    }
+    if p.iter().any(|(k, _)| k == BINDS_KEY) {
+        crate::trainerz::unbind_cmd("all");
+        for (k, line) in p.iter().filter(|(k, _)| k.starts_with(BIND_PREFIX)) {
+            let vk = k.strip_prefix(BIND_PREFIX).and_then(|h| u16::from_str_radix(h, 16).ok());
+            let r = vk.is_some_and(|vk| crate::trainerz::bind_vk(vk, line).contains(tr("now runs")));
+            if !r {
+                crate::log!("trainerp: profile binding {k}={line} refused");
+            }
+            count(r);
+        }
+    }
+    (ok, bad)
+}
+
+/// `/profile save <name>` (and the menu's save row with a free `Profile <n>` name).
+pub fn profile_save(name: &str) -> String {
+    if !valid_name(name) {
+        return tr("a name is 1 to 24 letters, digits, spaces, _ - or .").into();
+    }
+    let p = capture();
+    let n = p.iter().filter(|(k, _)| k != BINDS_KEY).count();
+    let r = with_profiles(|v| {
+        let r = put(v, name, p, PROFILE_MAX);
+        (r, r != Put::Full && save_profiles(v))
+    });
+    match r {
+        (Put::Full, _) => tr("20 profiles are saved: /profile del one first").into(),
+        (_, false) => tr("could not write the file").into(),
+        (r, true) => format!("{} {}: {} ({n} {})", if r == Put::Replaced { tr("replaced") } else { tr("saved") }, tr("profile"), name.trim(), tr("settings")),
+    }
+}
+
+fn load_named(name: &str, p: &[(String, String)]) -> String {
+    let (ok, bad) = apply_profile(p);
+    crate::log!("trainerp: profile {name}: {ok} applied, {bad} refused");
+    let mut out = format!("{} {name}: {ok} {}", tr("profile"), tr("settings applied"));
+    if bad > 0 {
+        out += &format!(", {bad} {}", tr("refused (see the log)"));
+    }
+    out
+}
+
+/// `/profile load <name>`: the exact name only; a typo lists the closest names.
+pub fn profile_load(q: &str) -> String {
+    let r = with_profiles(|v| exact(v, q).map(|i| v[i].clone()).ok_or_else(|| suggest(v, q)));
+    match r {
+        Ok((n, p)) => load_named(&n, &p),
+        Err(c) => format!("{} {q}; {}: {}", tr("no profile named"), tr("closest"), closest_text(&c)),
+    }
+}
+
+pub fn profile_list() -> String {
+    with_profiles(|v| {
+        if v.is_empty() {
+            return tr("no settings profiles (/profile save <name>)").into();
+        }
+        format!("{} {}: {}", v.len(), tr("settings profiles"), v.iter().map(|e| e.0.as_str()).collect::<Vec<_>>().join(", "))
+    })
+}
+
+/// `/profile del <name>`: the exact name only.
+pub fn profile_del(q: &str) -> String {
+    let r = with_profiles(|v| match exact(v, q) {
+        Some(i) => {
+            let n = v.remove(i).0;
+            Ok((n, save_profiles(v)))
+        }
+        None => Err(suggest(v, q)),
+    });
+    match r {
+        Ok((n, true)) => format!("{}: {n}", tr("removed")),
+        Ok((_, false)) => tr("could not write the file").into(),
+        Err(c) => format!("{} {q}; {}: {}", tr("no profile named"), tr("closest"), closest_text(&c)),
+    }
+}
+
+pub(crate) const PROFILE_USAGE: &str = "usage: /profile save|load|del <name> (quote names with spaces), /profile list";
+
+/// `/profile ...` with `rest` as typed (case kept).
+pub fn profile_cmd(rest: &str) -> String {
+    let verb = rest.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let name = after_verb(rest);
+    match verb.as_str() {
+        "" | "list" => profile_list(),
+        "save" | "add" | "set" if !name.is_empty() => profile_save(name),
+        "load" | "use" | "apply" if !name.is_empty() => profile_load(name),
+        "del" | "delete" | "remove" | "rm" if !name.is_empty() => profile_del(name),
+        _ => PROFILE_USAGE.into(),
+    }
+}
+
+/// The first `Profile <n>` name not taken.
+fn free_profile_name<T>(v: &[(String, T)]) -> String {
+    (1..).map(|n| format!("Profile {n}")).find(|n| exact(v, n).is_none()).unwrap_or_default()
+}
+
+fn profile_row(i: usize) -> Option<(String, Profile)> {
+    (PROFILE0..PROFILE0 + PROFILE_ROWS).contains(&i).then(|| with_profiles(|v| v.get(i - PROFILE0).cloned())).flatten()
+}
+
 // ---------- menu glue ----------
 
 /// The menu shows an outfit row only when an outfit is saved there.
 pub fn shown(i: usize) -> bool {
     match i {
         OUTFIT0.. if i < OUTFIT0 + OUTFIT_ROWS => outfit_row(i).is_some(),
+        PROFILE0.. if i < PROFILE0 + PROFILE_ROWS => profile_row(i).is_some(),
         _ => true,
     }
 }
@@ -265,6 +605,8 @@ pub fn label(i: usize) -> String {
             let me = crate::outfit::noted_player_model();
             if me != 0 && o.model != me { format!("{n} {}", tr("(other character)")) } else { n }
         }),
+        PROFILE_SAVE => format!("{} ({})", tr("Save these settings as a profile"), with_profiles(|v| v.len())),
+        t if (PROFILE0..PROFILE0 + PROFILE_ROWS).contains(&t) => profile_row(t).map_or_else(String::new, |(n, _)| n),
         _ => String::new(),
     }
 }
@@ -273,6 +615,8 @@ pub fn help(i: usize) -> &'static str {
     match i {
         OUTFIT_SAVE => tr("Saves the clothes you wear as Outfit 1, Outfit 2...; /outfit save <name>, /outfit rename, /outfit del, /outfit list"),
         t if (OUTFIT0..OUTFIT0 + OUTFIT_ROWS).contains(&t) => tr("Enter: wear this outfit (only on the character it was saved on; /outfit load <name>)"),
+        PROFILE_SAVE => tr("Saves vehicle switches, speedometer, HUD rows, spawn options, run, swim and fly speed, field of view and key bindings as Profile 1, Profile 2...; /profile save <name>"),
+        t if (PROFILE0..PROFILE0 + PROFILE_ROWS).contains(&t) => tr("Enter: puts these settings back (body, god mode, wanted, saves, language and plugins are never in a profile; /profile load <name>)"),
         _ => "",
     }
 }
@@ -291,6 +635,14 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
         t if (OUTFIT0..OUTFIT0 + OUTFIT_ROWS).contains(&t) => match outfit_row(t) {
             Some((n, o)) => wear(g, &n, &o),
             None => tr("no outfit there").into(),
+        },
+        PROFILE_SAVE => {
+            let name = with_profiles(|v| free_profile_name(v));
+            profile_save(&name)
+        }
+        t if (PROFILE0..PROFILE0 + PROFILE_ROWS).contains(&t) => match profile_row(t) {
+            Some((n, p)) => load_named(&n, &p),
+            None => tr("no profile there").into(),
         },
         _ => String::new(),
     }
@@ -347,9 +699,95 @@ mod tests {
         assert!(suggest(&v, "nite out").contains(&"Night out".to_string()));
     }
 
+    /// Keys a profile must never hold (and some near misses), whatever the file says.
+    const EXCLUDED: [&str; 44] = [
+        "toggles", "god", "never_wanted", "wanted_hold", "nosave", "freeroam", "lang", "lang_chosen", "partner", "play_as", "playas", "sizes", "face", "height", "body_physics", "body_physics2", "events", "robbery", "rob_keep",
+        "combat", "chat_key", "plugins", "plugin", "mp", "multiplayer", "key_open", "key_act", "key_fp", "menu_corner", "bond", "temper", "guards", "people", "traffic", "weather", "ammo", "stamina", "vignette",
+        "pad_first_person", "bind_", "bind_zz", "Speedometer", " god", "speedometer ",
+    ];
+
+    #[test]
+    fn a_profile_takes_no_key_outside_the_safe_list() {
+        for k in EXCLUDED {
+            assert!(!allowed(k), "{k}");
+        }
+        // every key settings.txt writes: a profile takes only the harmless ones
+        let keys: Vec<String> = crate::settings::current().lines().filter_map(|l| l.split_once('=')).map(|(k, _)| k.to_string()).collect();
+        assert!(keys.len() > 20 && keys.iter().any(|k| k == "god") && keys.iter().any(|k| k == "nosave") && keys.iter().any(|k| k == "lang"), "{keys:?}");
+        for k in keys.iter().filter(|k| allowed(k)) {
+            assert!(["speedo_units", "spawn_opts", "run_speed", "swim_speed", "fly_speed"].contains(&k.as_str()) || k.starts_with(BIND_PREFIX), "settings key {k} must not be in a profile");
+        }
+        assert!(PROFILE_TOGGLES.iter().all(|t| crate::toggles::NAMES[t.1] == t.2), "the switch indices are the named switches");
+        for t in PROFILE_TOGGLES {
+            assert!(!["Noclip", "Police ignore me", "Everyone ignores me", "Lock suspect stars", "Skip cutscenes", "Auto-skip checkpoint on fail", "No wallet limit", "Lock relationship (max)"].contains(&t.2), "{}", t.2);
+        }
+    }
+
+    #[test]
+    fn a_hand_edited_profile_loses_every_key_it_may_not_hold() {
+        let mut text = String::from("[Edited]\n");
+        for k in EXCLUDED {
+            text += &format!("{k}=1\n");
+        }
+        text += "speedometer=1\nbind_78=/heal\nfly_speed=2\n[Only bad]\ngod=1\nnosave=0\nlang=ru\n[bad;name]\nspeedometer=1\n";
+        let v = profiles_of(&text);
+        assert_eq!(v.len(), 1, "a profile left with nothing is dropped, a bad name too: {v:?}");
+        assert_eq!(v[0].0, "Edited");
+        assert_eq!(v[0].1, [("speedometer".to_string(), "1".to_string()), ("bind_78".into(), "/heal".into()), ("fly_speed".into(), "2".into())]);
+        assert!(profiles_of(&profiles_text(&v)) == v, "written and read back the same");
+    }
+
+    #[test]
+    fn excluded_values_are_never_applied() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let before = (crate::player::GOD.load(Relaxed), crate::wanted::NEVER.load(Relaxed), crate::nosave::held());
+        let bad: Profile = EXCLUDED.iter().map(|k| (k.to_string(), "1".to_string())).chain([("nosave".to_string(), "0".to_string())]).collect();
+        assert_eq!(apply_profile(&bad), (0, 0), "nothing applied, nothing even tried");
+        for k in EXCLUDED {
+            assert!(!apply_one(k, "1"), "{k}");
+        }
+        assert_eq!((crate::player::GOD.load(Relaxed), crate::wanted::NEVER.load(Relaxed), crate::nosave::held()), before);
+        // the apply path names no setter of an excluded setting
+        let src = include_str!("trainerp.rs");
+        let body = &src[src.find("fn apply_one(").unwrap()..src.find("/// `/profile save <name>`").unwrap()];
+        for no in ["player::", "GOD", "wanted", "nosave", "freeroam", "lang::", "bodyscale", "height", "swap::", "partner", "robbery", "events::", "plugin", "settings::", "character::", "set_bits", "combat::", "director::"] {
+            assert!(!body.contains(no), "the profile apply path must not touch {no}");
+        }
+    }
+
+    #[test]
+    fn refused_values_change_nothing() {
+        for (k, v) in [("speedometer", "yes"), ("speedo_units", "3"), ("speedo_units", "x"), ("spawn_opts", "8"), ("run_speed", "9"), ("swim_speed", "0"), ("fly_speed", "99"), ("hud", "4"), ("camera_fov", "10"), ("no_shake", "2")] {
+            assert!(!apply_one(k, v), "{k}={v}");
+        }
+        let k = std::cell::Cell::new(0);
+        assert!(step_to(2, 4, || k.get(), || k.set(k.get() + 1)) && k.get() == 2);
+        k.set(3);
+        assert!(step_to(1, 4, || k.get(), || k.set((k.get() + 1) % 4)) && k.get() == 1, "goes round");
+        assert!(!step_to(4, 4, || 0, || ()), "out of range");
+        assert_eq!(mult(1.5), "1.5");
+        assert_eq!(mult(2.0), "2");
+        assert_eq!(mult(1.25), "1.25");
+    }
+
+    #[test]
+    fn a_saved_profile_reads_back() {
+        let p = capture();
+        assert!(p.iter().all(|(k, _)| allowed(k)), "{p:?}");
+        assert!(p.iter().any(|(k, _)| k == BINDS_KEY));
+        let v = vec![("Night".to_string(), p)];
+        assert_eq!(profiles_of(&profiles_text(&v)), v);
+        assert_eq!(profile_cmd("load"), PROFILE_USAGE);
+        assert_eq!(profile_cmd("zap"), PROFILE_USAGE);
+        assert!(profile_cmd("save bad;name").contains("a name is 1 to 24"));
+        assert_eq!(free_profile_name::<u8>(&[]), "Profile 1");
+    }
+
     #[test]
     fn rows_have_labels_and_help() {
         assert!(!label(OUTFIT_SAVE).is_empty());
+        assert!(!label(PROFILE_SAVE).is_empty());
+        assert!(PROFILE_IDS.iter().all(|i| IDS.contains(i)));
         assert!(IDS.iter().all(|&i| !help(i).is_empty()));
         assert!(IDS.iter().all(|&i| (BASE..END).contains(&i)) && IDS.len() == END - BASE);
         assert!(OUTFIT_IDS.iter().all(|i| IDS.contains(i)));

@@ -295,7 +295,7 @@ const NUMBER: usize = 8000;
 const ALL_VALUES: usize = 56;
 const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 72] = [
+const SECTIONS: [(&str, &str, &[usize]); 73] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee, low gravity", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, crate::trainerq::RUN_SPEED, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::trainerq::SWIM_SPEED, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, crate::playerx::MOON, crate::trainerx::FORCE_FIELD, crate::trainerx::KILL_ME, crate::trainerfx::RAGDOLL, SUB + 46, SUB + 47, SUB + 54]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, crate::trainerz::AMMO, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, crate::weaponmods::PART, crate::weaponmods::PART_TOGGLE, crate::trainerx::LOADOUT_SLOT, crate::trainerx::LOADOUT_SAVE, crate::trainerx::LOADOUT_LOAD, crate::trainerx::AIRSTRIKE, SUB + ATTACHMENTS, 190, 199, 192, 191, 197, 198, 200, 194, 195, SUB + 59]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, crate::trainerz::SPAWN_INSIDE, crate::trainerz::SPAWN_UPGRADED, crate::trainerz::SPAWN_REPLACE, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD, SUB + 70, crate::vehx::CALLBACK, 202, 203, 204, SUB + 61, SUB + 60]),
@@ -307,7 +307,7 @@ const SECTIONS: [(&str, &str, &[usize]); 72] = [
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip checkpoint, pass mission, auto-skip on fail, skip cutscenes, reveal map, max skills, block saves", &[62, crate::storyx::PASS, TOGGLE + 28, TOGGLE + 27, crate::storyx::MAP, crate::storyx::SKILLS, crate::storyx::BLOCK_SAVES, crate::storyx::FREEROAM, SUB + 42, 232, 245, 246]),
     ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, see-through me, no black bars, vignette off or a colour", &[MNK, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, 161, TOGGLE + 33, TOGGLE + 42, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE, 144, 145, 180, 244, 146, SUB + 53]),
-    ("Menu", "Menu position, language, game speed with the menu open, keys, every value, reset everything, unload worldsmith", &[42, 98, SUB + 24, crate::trainerz::BINDS_ROW, crate::trainerq::MACROS_ROW, crate::trainerq::PANIC, SUB + 68, 80, 91, NUMBER + crate::values::MENU_SPEED, SUB + ALL_VALUES]),
+    ("Menu", "Menu position, language, game speed with the menu open, keys, every value, reset everything, unload worldsmith", &[42, 98, SUB + 24, crate::trainerz::BINDS_ROW, crate::trainerq::MACROS_ROW, SUB + 72, crate::trainerq::PANIC, SUB + 68, 80, 91, NUMBER + crate::values::MENU_SPEED, SUB + ALL_VALUES]),
     ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
     ("Bullets", "Fire, explosive and nuke bullets, teleport gun, fun guns", &[TOGGLE + 37, TOGGLE + 10, 193, 196, 201]),
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot, map mark", &[71, crate::vehx::CALLBACK, 22, 34, 20, 21, 32, 72, 208, 209]),
@@ -382,6 +382,8 @@ const SECTIONS: [(&str, &str, &[usize]); 72] = [
     ("Favourite vehicles", "Cars you keep with their paint, parts and plate: spawn one, add the car you are in; /fav add, spawn, del, list", &crate::trainerq::FAV_IDS),
     // trainerp.rs: section 71, listed in Clothes
     ("Named outfits", "Clothes you saved by name, kept per character: wear one, save what you wear; /outfit save, load, rename, del, list", &crate::trainerp::OUTFIT_IDS),
+    // trainerp.rs: section 72, listed in Menu
+    ("Settings profiles", "Vehicle switches, speedometer, HUD, spawn options, speeds, field of view and key bindings saved by name; body, god mode, saves, language and plugins stay out", &crate::trainerp::PROFILE_IDS),
 ];
 const CLOTHES: usize = 19;
 const BODY: usize = 20;
