@@ -51,6 +51,13 @@ static HOLD: AtomicBool = AtomicBool::new(false);
 /// Freeroam mode's own hold (freeroam.rs): separate from the menu switch, so leaving freeroam
 /// never drops a hold the player set, and the player's switch never drops freeroam's.
 static HOLD_FREEROAM: AtomicBool = AtomicBool::new(false);
+/// Events' own holds, one bit each (EVENT_INSTANCE, EVENT_PROGRAMS): saves stay blocked while an
+/// event we forced or hold is alive, so a half finished event is never written into the save.
+static HOLD_EVENT: AtomicU8 = AtomicU8::new(0);
+/// eventlaunch.rs: an `event start` arming or holding an instance.
+pub const EVENT_INSTANCE: u8 = 1;
+/// events.rs: event programs we started that still run.
+pub const EVENT_PROGRAMS: u8 = 2;
 static UNTIL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
 fn stub(back: u64) -> Vec<u8> {
@@ -159,7 +166,7 @@ fn hooked() -> bool {
 /// between the two saw a guard with no time left and no hold, dropped it, and from then on left
 /// it down (it only ever looked at a guard that was up): the switch said on and saves went through.
 fn settle() {
-    let hold = HOLD.load(Ordering::SeqCst) || HOLD_FREEROAM.load(Ordering::SeqCst);
+    let hold = any_hold();
     let mut u = UNTIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let want = want_block(hold, *u, Instant::now());
     let up = BLOCK.load(Ordering::SeqCst) != 0;
@@ -184,6 +191,43 @@ pub fn tick() {
 
 pub fn held() -> bool {
     HOLD.load(Ordering::Relaxed)
+}
+
+/// Whether anything holds the guard up with no deadline: the menu switch, freeroam or an event.
+fn any_hold() -> bool {
+    HOLD.load(Ordering::SeqCst) || HOLD_FREEROAM.load(Ordering::SeqCst) || HOLD_EVENT.load(Ordering::SeqCst) != 0
+}
+
+/// Whether an event's hold (`part`, or any with 0xff) is on.
+pub fn event_held(part: u8) -> bool {
+    HOLD_EVENT.load(Ordering::SeqCst) & part != 0
+}
+
+/// An event's hold. On: saves blocked with no deadline (Err, and no hold, when the hooks cannot
+/// go in: the caller then does not start). Off: the guard stays up `grace` more seconds (the
+/// game may still be taking the event down), then drops unless something else holds it. Letting
+/// go never puts the hooks in, so it is safe after unload took them out.
+pub fn hold_for_event(part: u8, on: bool, grace: u64) -> Result<(), String> {
+    if on {
+        // the hold first: the tick must never see this guard without it
+        let was = HOLD_EVENT.fetch_or(part, Ordering::SeqCst);
+        if let Err(e) = guard(0) {
+            if was & part == 0 {
+                HOLD_EVENT.fetch_and(!part, Ordering::SeqCst);
+            }
+            return Err(e);
+        }
+    } else if HOLD_EVENT.fetch_and(!part, Ordering::SeqCst) & part != 0 {
+        if hooked() {
+            let mut u = UNTIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let end = Instant::now() + Duration::from_secs(grace);
+            if u.is_none_or(|t| t < end) {
+                *u = Some(end);
+            }
+        }
+        log!("nosave: event hold {part} let go, saves stay blocked {grace} s more");
+    }
+    Ok(())
 }
 
 /// Freeroam on: saves blocked with no deadline. Off: the guard stays up `grace` more seconds
@@ -252,6 +296,7 @@ pub fn status() -> String {
 /// Unload: the game's bytes back, then wait out any thread still in a stub.
 pub fn remove() {
     let mut any = false;
+    HOLD_EVENT.store(0, Ordering::SeqCst);
     FAKED.store(0, Ordering::SeqCst);
     for a in AT.iter().rev() {
         let site = a.swap(0, Ordering::SeqCst);
@@ -296,6 +341,28 @@ mod tests {
         // by hand, without the hooks: refused and left off
         let said = super::toggle_hold();
         assert!(!super::held(), "{said}");
+    }
+
+    #[test]
+    fn an_event_hold_needs_the_hooks_and_lets_go_cleanly() {
+        use super::{EVENT_INSTANCE, EVENT_PROGRAMS, HOLD_EVENT, event_held, hold_for_event};
+        use std::sync::atomic::Ordering;
+        // no game here: the hooks cannot go in, so the hold is refused and not left on
+        assert!(hold_for_event(EVENT_PROGRAMS, true, 0).is_err());
+        assert!(!event_held(EVENT_PROGRAMS));
+        // letting go of a hold that is not on does nothing, and never tries to put the hooks in
+        assert!(hold_for_event(EVENT_PROGRAMS, false, 60).is_ok());
+        // a hold on keeps the guard wanted with no deadline, and each part lets go of its own bit
+        HOLD_EVENT.fetch_or(EVENT_INSTANCE | EVENT_PROGRAMS, Ordering::SeqCst);
+        assert!(super::any_hold());
+        assert!(hold_for_event(EVENT_INSTANCE, false, 0).is_ok());
+        assert!(event_held(EVENT_PROGRAMS) && !event_held(EVENT_INSTANCE));
+        assert!(hold_for_event(EVENT_PROGRAMS, false, 0).is_ok());
+        assert!(!event_held(0xff));
+        // unload clears them too
+        HOLD_EVENT.store(EVENT_INSTANCE, Ordering::SeqCst);
+        super::remove();
+        assert!(!event_held(0xff));
     }
 
     #[test]

@@ -15,6 +15,20 @@
 
 ---
 
+## Documentation
+
+This is wstrainer-expanded, a fork of worldsmith by worldsmithh with extra features. The pages below cover what the fork adds and how well each part is tested.
+
+- [docs/FEATURES.md](docs/FEATURES.md): every added feature, how to use it, and its test status.
+- [docs/CHAT-COMMANDS.md](docs/CHAT-COMMANDS.md): all chat commands.
+- [docs/EVENTS.md](docs/EVENTS.md): starting the game's random events, with test results and warnings.
+- [docs/PLUGINS.md](docs/PLUGINS.md): installing plugins, the plugin API, and a minimal example.
+- [docs/CHANGELOG.md](docs/CHANGELOG.md): what changed in the fork, by date.
+
+FEATURES.md is the single source of truth for the fork: where an older guide says otherwise, FEATURES.md is right.
+
+The sections below are upstream's: [Install](#install), [New in this update](#new-in-this-update), [Only in worldsmith](#only-in-worldsmith), [The menu](#the-menu), [Everything else](#everything-else), [Keys](#keys), [Translations](#translations), [Building](#building), [Built the game's way](#built-the-games-way), [Credits](#credits), [License](#license).
+
 ## Install
 
 Before you start, **back up your saves** (in Darner: F1 › PAGE › TOOLS › EXPORT SAVE).

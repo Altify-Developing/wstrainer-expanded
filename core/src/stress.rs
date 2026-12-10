@@ -756,7 +756,7 @@ mod tests {
         assert_eq!(line.split('\t').count(), HEADER.len());
         assert!(line.ends_with("a b c; d"));
         let long = row(1, "x", 0, &s, &["e".repeat(1000)]);
-        assert!(long.split('\t').last().unwrap().chars().count() <= 300);
+        assert!(long.split('\t').next_back().unwrap().chars().count() <= 300);
     }
 
     #[test]

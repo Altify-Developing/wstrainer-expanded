@@ -58,7 +58,7 @@ const COMMANDS: [&str; 93] = [
 ];
 
 const HELP: [&str; 10] = [
-    "/passmission, /skipobj, /unlock map|skills, /maxskills, /nosave (game saves blocked during story actions), /freeroam on|off, /perf [reset]",
+    "/passmission confirm, /skipobj confirm, /unlock map|skills, /maxskills, /nosave (game saves blocked during story actions), /freeroam on|off, /perf [reset]",
     "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /callcar [list|n], /dv, /fix, /clean, /flip",
     "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
@@ -262,11 +262,11 @@ pub fn tick(g: &Game) {
 // ---------------------------------------------------------------------------------------------
 // matching
 
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-fn distance(a: &str, b: &str) -> usize {
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.chars().enumerate() {
@@ -301,6 +301,34 @@ pub(crate) fn best_match(names: &[&str], query: &str) -> Option<usize> {
             let max = (q.len() / 3).max(1);
             n.iter().enumerate().map(|(i, x)| (distance(&q, x), i)).filter(|d| d.0 <= max).min().map(|d| d.1)
         })
+}
+
+/// For commands that move the player: the exact name, else the one name that starts with the
+/// text, else the one that contains it. The looser tiers of best_match (letters in order, a near
+/// miss) sent `/tp` with a typo to a place nobody asked for; Err holds the three closest names.
+pub(crate) fn strict_match(names: &[&str], query: &str) -> Result<usize, Vec<usize>> {
+    let q = norm(query);
+    let n: Vec<String> = names.iter().map(|s| norm(s)).collect();
+    let closest = |among: Vec<usize>| {
+        let mut v: Vec<(usize, usize)> = among.into_iter().map(|i| (distance(&q, &n[i]).min(distance(&q, &n[i].chars().take(q.chars().count()).collect::<String>()) + 1), i)).collect();
+        v.sort_unstable();
+        v.into_iter().take(3).map(|d| d.1).collect::<Vec<_>>()
+    };
+    if !q.is_empty() {
+        if let Some(i) = n.iter().position(|x| *x == q) {
+            return Ok(i);
+        }
+        let tiers: [&dyn Fn(&str) -> bool; 2] = [&|x| x.starts_with(&q), &|x| x.contains(&q)];
+        for t in tiers {
+            let hits: Vec<usize> = (0..n.len()).filter(|&i| t(&n[i])).collect();
+            match hits.len() {
+                0 => {}
+                1 => return Ok(hits[0]),
+                _ => return Err(closest(hits)),
+            }
+        }
+    }
+    Err(closest((0..n.len()).collect()))
 }
 
 fn list(names: &[&str], filter: &str, what: &str) -> String {
@@ -422,7 +450,8 @@ enum Tp {
     Coords([f32; 3]),
     /// Index into teleports::PLACES.
     Place(usize),
-    Unknown,
+    /// No landmark fits: the closest ones (indexes into teleports::PLACES).
+    Unknown(Vec<usize>),
 }
 
 /// Three numbers are a point however they were typed (`1 2 3`, `1,2,3`, `1, 2, 3`): only the
@@ -435,7 +464,7 @@ fn tp_target(args: &[&str]) -> Tp {
             let q = args.join(" ");
             match crate::teleports::parse_coords(&q) {
                 Some(p) => Tp::Coords(p),
-                None => best_match(&crate::teleports::PLACES, &q).map_or(Tp::Unknown, Tp::Place),
+                None => strict_match(&crate::teleports::PLACES, &q).map_or_else(Tp::Unknown, Tp::Place),
             }
         }
     }
@@ -448,7 +477,7 @@ fn teleport(g: &Game, args: &[&str]) -> String {
         Tp::Objective => row(g, "To mission objective"),
         Tp::Coords(p) => crate::teleports::to_point(g, p, &format!("{:.1}, {:.1}, {:.1}", p[0], p[1], p[2])),
         Tp::Place(i) => crate::teleports::go(g, crate::teleports::IDS[i]),
-        Tp::Unknown => format!("no landmark like {}: {}", args.join(" "), crate::teleports::PLACES.join(", ")),
+        Tp::Unknown(c) => tr("no landmark like {query}; closest: {names}").replacen("{query}", &args.join(" "), 1).replacen("{names}", &c.iter().map(|&i| crate::teleports::PLACES[i]).collect::<Vec<_>>().join(", "), 1),
     }
 }
 
@@ -573,9 +602,20 @@ fn run(g: &Game, line: &str) -> String {
     let line = line.trim().trim_start_matches('/').trim();
     let (cmd, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(c, r)| (c, r.trim()));
     let cmd = cmd.to_ascii_lowercase();
-    let args: Vec<&str> = rest.split_whitespace().collect();
+    // the dev handlers match their verbs in lower case: `/ACT dance` was "unknown command"
+    let line = if rest.is_empty() { cmd.clone() } else { format!("{cmd} {rest}") };
+    let line = line.as_str();
+    // a name typed in quotes (`/car "Grotti Cheetah"`, `/tp "strip club"`) is the name, not the
+    // quotes; keywords match in any case (`/e LIST`, `/snow Heavy`, `/loadout Save 1` were
+    // looked up as emotes or rejected)
+    let name = unquote(rest);
+    let words = split_args(rest);
+    let low: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    let args: Vec<&str> = low.iter().map(String::as_str).collect();
+    let rest = name;
     match (cmd.as_str(), args.as_slice()) {
-        ("help" | "?" | "commands", _) => HELP.iter().map(|s| s.to_string()).chain(crate::plugin::verb_help()).collect::<Vec<_>>().join("\n"),
+        ("help" | "?" | "commands", []) => HELP.iter().map(|s| s.to_string()).chain(crate::plugin::verb_help()).collect::<Vec<_>>().join("\n"),
+        ("help" | "?" | "commands", [c, ..]) => help_for(c),
         ("clear", _) => {
             chat().log.clear();
             String::new()
@@ -596,14 +636,22 @@ fn run(g: &Game, line: &str) -> String {
         ("givecar", _) => spawn_car(g, rest, true),
         ("callcar", ["list", ..]) => crate::pegasus::list(g),
         ("callcar", _) => crate::pegasus::call_back(g, rest),
-        ("dv" | "delveh", _) => delete_vehicle(g),
+        // a deleted car does not come back, and in a mission it may be the mission's own car
+        ("dv" | "delveh", [] | ["force"]) => match crate::events::mission_guard("/dv", !args.is_empty()) {
+            Ok(()) => delete_vehicle(g),
+            Err(e) => e,
+        },
+        ("dv" | "delveh", _) => help_for("dv"),
         ("fix" | "repair", _) => row(g, "Fix vehicle"),
         ("clean", _) => toggle("Always clean vehicle"),
         ("dirty", _) => row(g, "Make vehicle filthy"),
         ("flip", ["auto"]) => crate::trainerx::toggle_auto_flip(),
         ("flip", _) => row(g, "Flip upright"),
-        ("passmission", _) => crate::storyx::pass(g),
-        ("skipobj", _) => crate::mission::skip(),
+        // both cannot be undone in the session: the word confirm is asked for first
+        ("passmission", ["confirm"]) => crate::storyx::pass(g),
+        ("passmission", _) => tr("/passmission skips every stage of this mission and cannot be undone; type /passmission confirm to go ahead").into(),
+        ("skipobj", ["confirm"]) => crate::mission::skip(),
+        ("skipobj", _) => tr("/skipobj skips this mission objective and cannot be undone; type /skipobj confirm to go ahead").into(),
         ("maxskills", _) => crate::storyx::max_skills(),
         ("unlock", []) => crate::storyx::unlock(g, ""),
         ("unlock", [w, ..]) => crate::storyx::unlock(g, w),
@@ -641,7 +689,7 @@ fn run(g: &Game, line: &str) -> String {
         },
         ("time", []) => "usage: /time <0-23>".into(),
         ("size", _) => body_size(g, &args),
-        ("face", _) => crate::bodyscale::run_line(g, &format!("face {rest}")),
+        ("face", _) => crate::bodyscale::run_line(g, &format!("face {}", args.join(" "))),
         ("height", _) => crate::height::devcmd(g, &args),
         ("undress", _) if crate::outfit::active() => "already undressed (/dress)".into(),
         ("undress", _) => crate::outfit::toggle(g),
@@ -663,45 +711,47 @@ fn run(g: &Game, line: &str) -> String {
         }
         ("me", _) if !rest.is_empty() => format!("* {rest}"),
         ("ooc", _) if !rest.is_empty() => format!("[OOC] you: {rest}"),
+        // empty: these fell through to the dev commands and answered "unknown command /me"
+        ("me" | "ooc", []) => help_for(&cmd),
         ("report", _) => {
             log!("chat: report: {rest}");
             "report noted in the worldsmith log (single player: nobody else reads it)".into()
         }
-        ("giveweapon" | "weapons" | "weapon", _) => row(g, "Give weapons"),
+        // `/weapon <...>` with words is the dev verb (weapon attach / detach), which this alias hid
+        ("giveweapon" | "weapons", _) | ("weapon", []) => row(g, "Give weapons"),
         ("spawnped" | "ped", _) => spawn_ped(g, rest),
         ("bring", _) => bring_or_goto(g, true),
         ("goto", _) => bring_or_goto(g, false),
         ("chatkey", _) => set_key(rest),
         ("plate", _) => crate::vehlooks::plate_cmd(g, rest),
         ("gears", [] | ["list"]) => crate::bodyscale::run_line(g, "handling gears"),
-        ("gears", _) => crate::bodyscale::run_line(g, &format!("handling gears {rest}")),
+        ("gears", _) => crate::bodyscale::run_line(g, &format!("handling gears {}", args.join(" "))),
         ("loadout", ["save", n]) if loadout_slot(n).is_some() => crate::trainerx::save_loadout(loadout_slot(n).unwrap_or(0)),
         ("loadout", ["load", n]) if loadout_slot(n).is_some() => crate::trainerx::load_loadout(g, loadout_slot(n).unwrap_or(0)),
         ("loadout", _) => format!("usage: /loadout save|load <1-{}>", crate::trainerx::LOADOUT_SLOTS),
         ("giveall", _) => crate::people::give_weapons(g),
         ("forcefield", _) => crate::trainerx::toggle_force_field(g),
-        ("timescale", [x, ..]) => match x.trim_end_matches('x').parse::<f32>() {
-            Ok(x) => crate::trainerx::set_time_scale(time_scale_step(x)),
-            Err(_) => "usage: /timescale <1|0.8|0.6|0.4|0.2|0.1>".into(),
+        ("timescale", [x, ..]) => match time_scale_arg(x) {
+            Some(x) => crate::trainerx::set_time_scale(time_scale_step(x)),
+            None => "usage: /timescale <1|0.8|0.6|0.4|0.2|0.1>".into(),
         },
         ("timescale", []) => crate::trainerx::set_time_scale(0),
         ("getin", _) => crate::trainerx::into_nearest_vehicle(g),
         ("kill", _) => crate::trainerx::kill_me(),
         ("airstrike", _) => crate::trainerx::toggle_airstrike(),
-        ("snow", _) => match rest {
-            "" | "off" | "0" => crate::trainerx::set_snow(0),
-            "light" | "1" => crate::trainerx::set_snow(1),
-            "medium" | "2" => crate::trainerx::set_snow(2),
-            "heavy" | "3" => crate::trainerx::set_snow(3),
-            _ => "usage: /snow off|light|medium|heavy (0-3)".into(),
+        ("snow", _) => match snow_level(&args) {
+            Some(n) => crate::trainerx::set_snow(n),
+            None => "usage: /snow off|light|medium|heavy (0-3)".into(),
         },
         ("lightning", _) => crate::trainerx::lightning(),
-        ("racers" | "streetrace", _) => crate::racers::run_line(g, &format!("racers {rest}")),
+        ("racers" | "streetrace", _) => crate::racers::run_line(g, &format!("racers {}", args.join(" "))),
         ("windows", _) => crate::trainerx::toggle_windows(),
         ("hop", _) => crate::trainerx::car_hop(),
         ("attach", [] | ["list"]) => crate::weaponmods::devcmd(&["attach", "list"]),
         ("attach", [n, ..]) => crate::weaponmods::devcmd(&["attach", n]),
         ("detach", [n, ..]) => crate::weaponmods::devcmd(&["detach", n]),
+        // bare /detach fell through to the dev commands: "unknown command"
+        ("detach", []) => help_for("detach"),
         _ => match dev(g, line) {
             r if r == "unknown" => format!("unknown command /{cmd} (/help)"),
             r => r,
@@ -713,6 +763,158 @@ fn run(g: &Game, line: &str) -> String {
 /// wrap around (0 and 4 both wrote over slot 1).
 fn loadout_slot(n: &str) -> Option<usize> {
     n.parse::<usize>().ok().filter(|n| (1..=crate::trainerx::LOADOUT_SLOTS).contains(n)).map(|n| n - 1)
+}
+
+/// `/timescale <x>`: a speed above 0 (`0.5`, `0.5x`). Negative, zero, NaN and inf used to pick
+/// the nearest step anyway (`-1` and `nan` gave 0.1x).
+fn time_scale_arg(x: &str) -> Option<f32> {
+    x.trim_end_matches('x').parse::<f32>().ok().filter(|x| x.is_finite() && *x > 0.0)
+}
+
+/// `/snow <level>`: 0..=3 by name or number, nothing = off.
+fn snow_level(args: &[&str]) -> Option<usize> {
+    match args {
+        [] | ["off" | "0"] => Some(0),
+        ["light" | "1"] => Some(1),
+        ["medium" | "2"] => Some(2),
+        ["heavy" | "3"] => Some(3),
+        _ => None,
+    }
+}
+
+/// The text inside one pair of double quotes around the whole of `s`, else `s`.
+fn unquote(s: &str) -> &str {
+    s.strip_prefix('"').and_then(|t| t.strip_suffix('"')).filter(|t| !t.contains('"')).unwrap_or(s)
+}
+
+/// Words split on spaces (any number of them), a "quoted part" being one word without its quotes.
+/// An unclosed quote runs to the end of the line.
+pub(crate) fn split_args(s: &str) -> Vec<String> {
+    let (mut out, mut cur, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+    for c in s.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            c => cur.push(c),
+        }
+    }
+    if any || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Usage of every command and alias (`/help <command>`), aliases sharing one line.
+const USAGE: &[(&[&str], &str)] = &[
+    (&["help", "?", "commands"], "/help [command]: every command, or how to use one"),
+    (&["clear"], "/clear: empties the chat log"),
+    (&["e", "emote"], "/e <emote> | list [filter] | stop | <dance family> [n|list|random] (twerk, pole, dance...)"),
+    (&["emotes"], "/emotes [filter]: lists the emotes"),
+    (&["dance"], "/dance [name]: a dance (the first one when no name)"),
+    (&["pose"], "/pose <name> | list [filter] | stop"),
+    (&["scene"], "/scene <name> | list [filter] | stop"),
+    (&["stop"], "/stop: ends the emote, or stops the car you are in"),
+    (&["tp", "teleport"], "/tp [waypoint|objective|<landmark>|x y z] (x,y,z works too; nothing = the waypoint)"),
+    (&["car", "spawn", "veh"], "/car <model>: spawns a car in front of you"),
+    (&["givecar"], "/givecar <model>: spawns a car and seats you in it"),
+    (&["callcar"], "/callcar [list|n]: your newest (or nth) spawned car drives to you"),
+    (&["dv", "delveh"], "/dv [force]: deletes the car you are in or the nearest within 6 m (not during a mission without force)"),
+    (&["fix", "repair"], "/fix: repairs your vehicle"),
+    (&["clean"], "/clean: always clean vehicle on or off"),
+    (&["dirty"], "/dirty: makes your vehicle filthy"),
+    (&["flip"], "/flip [auto]: puts your car on its wheels; auto turns auto-flip on or off"),
+    (&["heal"], "/heal: full health"),
+    (&["armor", "armour"], "/armor: full armor"),
+    (&["god"], "/god: god mode on or off"),
+    (&["noclip", "fly"], "/noclip: noclip on or off"),
+    (&["weather"], "/weather [type]: sets the weather; no type lists them"),
+    (&["time"], "/time <0-23> (7 or 7:30 sets 07:00)"),
+    (&["freeze"], "/freeze: freezes the time of day, or lets it run"),
+    (&["size"], "/size <part> <k>: body size of one part (name or number; face_<part> for the face)"),
+    (&["face"], "/face <part> <factor> (lips 1.5)"),
+    (&["height"], "/height <k> | partner <k> | selected <k> | near <k> | off"),
+    (&["undress"], "/undress"),
+    (&["dress"], "/dress: back into your clothes"),
+    (&["walk"], "/walk <style>: no style lists them"),
+    (&["mood"], "/mood <mood>: no mood lists them"),
+    (&["event"], "/event list | start <name> | stop ..."),
+    (&["rob"], "/rob list | start <name> | stop ..."),
+    (&["combat"], "/combat ...: the combat dev commands"),
+    (&["me"], "/me <text>: an action line"),
+    (&["ooc"], "/ooc <text>: an out of character line"),
+    (&["report"], "/report <text>: noted in the worldsmith log"),
+    (&["revive"], "/revive: back to full health"),
+    (&["giveweapon", "weapons"], "/giveweapon: gives you the weapons"),
+    (&["weapon"], "/weapon: gives you the weapons; /weapon attach|detach <n|hash> is the dev verb"),
+    (&["spawnped", "ped"], "/spawnped <model> (names from ped-models.tsv)"),
+    (&["bring"], "/bring: the selected person (or the nearest within 30 m) comes to you"),
+    (&["goto"], "/goto: you go to the selected person (or the nearest within 30 m)"),
+    (&["chatkey"], "/chatkey slash|t|<vk hex>: the key that opens the chat"),
+    (&["sky"], "/sky: 300 m straight up with a parachute"),
+    (&["skyv"], "/skyv: your vehicle 300 m up, moving forward"),
+    (&["tpv"], "/tpv [x y z [heading]]: teleport with your vehicle (no numbers: the waypoint)"),
+    (&["tpnear"], "/tpnear <category>: the nearest place of a map category"),
+    (&["map"], "/map: the map overlay (Altify M.A.P)"),
+    (&["passmission"], "/passmission confirm: passes the current mission (cannot be undone)"),
+    (&["skipobj"], "/skipobj confirm: skips the current mission objective (cannot be undone)"),
+    (&["unlock"], "/unlock map|skills"),
+    (&["maxskills"], "/maxskills"),
+    (&["nosave"], "/nosave: blocks game saves during story actions, or allows them"),
+    (&["freeroam"], "/freeroam [on|off]"),
+    (&["perf"], "/perf [reset]: timings of the hooks and the worker"),
+    (&["act"], "/act <name> [all] | <dance family> ..."),
+    (&["group"], "/group <activity> | list"),
+    (&["move"], "/move ...: the move dev commands"),
+    (&["restore"], "/restore: puts every changed outfit back"),
+    (&["dir"], "/dir list | ...: the Director dev commands"),
+    (&["cam"], "/cam off | <angle> <distance> <z> <pitch>"),
+    (&["nat"], "/nat <native hash> [args]: calls a native on your ped"),
+    (&["menu"], "/menu ...: the menu dev commands"),
+    (&["heading"], "/heading <degrees>"),
+    (&["playas"], "/playas <model hex> <name>"),
+    (&["handling"], "/handling ...: the handling dev commands"),
+    (&["vehicle"], "/vehicle mods ..."),
+    (&["mark"], "/mark: a marker line in the log"),
+    (&["pedtest"], "/pedtest ..."),
+    (&["stress"], "/stress ..."),
+    (&["objective"], "/objective ..."),
+    (&["attach"], "/attach [list|<n|hash>]: a mod on the weapon in your hand"),
+    (&["detach"], "/detach <n|hash>: takes a mod off the weapon in your hand"),
+    (&["loadout"], "/loadout save|load <1-3>"),
+    (&["giveall"], "/giveall: weapons for the people around you"),
+    (&["forcefield"], "/forcefield: pushes people and cars away, on or off"),
+    (&["timescale"], "/timescale [1|0.8|0.6|0.4|0.2|0.1]: game speed (nothing = normal)"),
+    (&["getin"], "/getin: into the nearest vehicle"),
+    (&["kill"], "/kill: you die and respawn"),
+    (&["airstrike"], "/airstrike: airstrike gun on or off"),
+    (&["snow"], "/snow off|light|medium|heavy (0-3)"),
+    (&["lightning"], "/lightning: a flash of lightning"),
+    (&["windows"], "/windows: the car windows down or up"),
+    (&["hop"], "/hop: the car jumps"),
+    (&["gears"], "/gears [list|set <i> <r>|preset close|long|stock]"),
+    (&["plate"], "/plate [text]: shows or sets your car's plate"),
+    (&["racers", "streetrace"], "/racers <1-4> [cruise|race|chase] [100-800] | clear"),
+    (&["lua"], "/lua <code>: runs one line of Lua"),
+    (&["luarun"], "/luarun <file>: runs scripts/<file>.lua"),
+    (&["luastop"], "/luastop: stops the running Lua scripts"),
+    (&["luaconsole"], "/luaconsole: the Lua console window"),
+];
+
+/// `/help <command>`: its usage (aliases too, with or without the slash, any case).
+fn help_for(cmd: &str) -> String {
+    let c = cmd.trim_start_matches('/').to_ascii_lowercase();
+    match USAGE.iter().find(|(names, _)| names.contains(&c.as_str())) {
+        Some((_, u)) => u.to_string(),
+        None => format!("unknown command /{c} (/help)"),
+    }
 }
 
 /// trainerx time scale step nearest to x (0 = 1.0x, then 0.8 .. 0.1).
@@ -855,6 +1057,107 @@ mod tests {
     }
 
     #[test]
+    fn undoable_story_commands_ask_first_and_dv_checks_for_a_mission() {
+        // run() needs the game, so the arms are checked in the source: the confirmed arm comes
+        // before the one that only answers
+        let src = include_str!("chat.rs");
+        for c in ["passmission", "skipobj"] {
+            let yes = src.find(&format!("(\"{c}\", [\"confirm\"]) =>")).unwrap_or_else(|| panic!("{c}"));
+            let ask = src.find(&format!("(\"{c}\", _) =>")).unwrap_or_else(|| panic!("{c}"));
+            assert!(yes < ask, "{c}");
+            assert!(help_for(c).contains("confirm"));
+        }
+        assert!(src.contains("mission_guard(\"/dv\", !args.is_empty())"));
+    }
+
+    #[test]
+    fn every_command_and_alias_is_in_the_user_docs() {
+        let doc = include_str!("../../docs/CHAT-COMMANDS.md");
+        // the first column of each table row: the command, then its aliases in the second
+        let rows: Vec<&str> = doc.lines().filter(|l| l.starts_with("| `/")).collect();
+        let listed = |n: &str| {
+            let tag = format!("`/{n}`");
+            rows.iter().any(|r| r.split('|').nth(1).is_some_and(|c| c.trim() == tag) || r.split('|').nth(2).is_some_and(|c| c.split(',').any(|a| a.trim() == tag)))
+        };
+        for c in COMMANDS {
+            assert!(listed(c), "/{c} is missing from docs/CHAT-COMMANDS.md");
+        }
+        for (names, _) in USAGE {
+            for n in *names {
+                assert!(listed(n), "/{n} (in /help) is missing from docs/CHAT-COMMANDS.md");
+            }
+        }
+    }
+
+    #[test]
+    fn help_shows_usage_for_every_command_and_alias() {
+        for c in COMMANDS {
+            let u = help_for(c);
+            assert!(!u.starts_with("unknown"), "/help {c} has no usage");
+        }
+        for a in ["teleport", "spawn", "veh", "delveh", "repair", "armour", "fly", "weapons", "weapon", "ped", "streetrace", "emote", "?", "commands"] {
+            assert!(!help_for(a).starts_with("unknown"), "/help {a} has no usage");
+        }
+        assert_eq!(help_for("/TP"), help_for("tp"), "slash and case ignored");
+        assert_eq!(help_for("teleport"), help_for("tp"), "an alias shows its command");
+        assert!(help_for("snow").contains("light"));
+        assert_eq!(help_for("zzz"), "unknown command /zzz (/help)");
+        let mut seen = std::collections::HashSet::new();
+        for (names, _) in USAGE {
+            for n in *names {
+                assert!(seen.insert(*n), "{n} has two usage lines");
+            }
+        }
+    }
+
+    #[test]
+    fn arguments_split_on_any_spaces_and_quotes() {
+        assert_eq!(split_args("  strip   club "), ["strip", "club"]);
+        assert_eq!(split_args(r#""strip club" 2"#), ["strip club", "2"]);
+        assert_eq!(split_args(r#"a "" b"#), ["a", "", "b"]);
+        assert_eq!(split_args(r#""open quote"#), ["open quote"]);
+        assert!(split_args("").is_empty());
+        assert_eq!(split_args("-100 -200.5 30"), ["-100", "-200.5", "30"], "negative numbers stay numbers");
+        assert_eq!(unquote(r#""Grotti Cheetah""#), "Grotti Cheetah");
+        assert_eq!(unquote(r#""a" "b""#), r#""a" "b""#, "two quoted parts are left alone");
+        assert_eq!(unquote("plain"), "plain");
+        assert_eq!(unquote("\""), "\"");
+    }
+
+    #[test]
+    fn quoted_and_negative_points_still_teleport() {
+        let w = split_args(r#""-100, 200, 30""#);
+        let a: Vec<&str> = w.iter().map(String::as_str).collect();
+        assert_eq!(tp_target(&a), Tp::Coords([-100.0, 200.0, 30.0]));
+        let w = split_args(r#""strip club""#);
+        let a: Vec<&str> = w.iter().map(String::as_str).collect();
+        assert!(matches!(tp_target(&a), Tp::Place(_)));
+    }
+
+    #[test]
+    fn time_scale_needs_a_positive_speed() {
+        assert_eq!(time_scale_arg("0.5x"), Some(0.5));
+        assert_eq!(time_scale_arg("1"), Some(1.0));
+        for bad in ["-1", "0", "nan", "inf", "-0.2x", "fast", ""] {
+            assert_eq!(time_scale_arg(bad), None, "{bad}");
+        }
+        assert_eq!(time_scale_step(0.1), 5);
+        assert_eq!(time_scale_step(5.0), 0);
+    }
+
+    #[test]
+    fn snow_levels_by_name_or_number() {
+        assert_eq!(snow_level(&[]), Some(0));
+        assert_eq!(snow_level(&["heavy"]), Some(3));
+        assert_eq!(snow_level(&["2"]), Some(2));
+        assert_eq!(snow_level(&["-1"]), None);
+        assert_eq!(snow_level(&["heavy", "now"]), None);
+        // run() lowers the words first: `/snow Heavy` was refused
+        let low: Vec<String> = split_args("Heavy").iter().map(|w| w.to_lowercase()).collect();
+        assert_eq!(snow_level(&[low[0].as_str()]), Some(3));
+    }
+
+    #[test]
     fn loadout_slots_are_one_to_three() {
         assert_eq!(loadout_slot("1"), Some(0));
         assert_eq!(loadout_slot("3"), Some(2));
@@ -874,8 +1177,13 @@ mod tests {
         assert_eq!(tp_target(&["100,", "-200.5,", "30"]), Tp::Coords([100.0, -200.5, 30.0]));
         assert_eq!(tp_target(&["100,-200.5", "30"]), Tp::Coords([100.0, -200.5, 30.0]));
         assert_eq!(tp_target(&["strip", "club"]), Tp::Place(crate::teleports::PLACES.iter().position(|p| *p == "Strip club").unwrap()));
-        assert_eq!(tp_target(&["1,2"]), Tp::Unknown);
-        assert_eq!(tp_target(&["zzzzzz"]), Tp::Unknown);
+        assert!(matches!(tp_target(&["1,2"]), Tp::Unknown(_)));
+        assert!(matches!(tp_target(&["zzzzzz"]), Tp::Unknown(c) if c.len() == 3));
+        // a typo no longer teleports: letters in order or a near miss used to pick a place
+        assert!(matches!(tp_target(&["strp", "clb"]), Tp::Unknown(_)));
+        assert!(matches!(tp_target(&["stirp"]), Tp::Unknown(c) if c.contains(&crate::teleports::PLACES.iter().position(|p| *p == "Strip club").unwrap())));
+        assert!(matches!(tp_target(&["safehouse"]), Tp::Unknown(c) if c.len() == 3), "three safehouses: ask which");
+        assert_eq!(tp_target(&["airport"]), Tp::Place(crate::teleports::PLACES.iter().position(|p| *p == "Vice City airport").unwrap()));
     }
 
     #[test]

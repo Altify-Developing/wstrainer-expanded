@@ -1,0 +1,88 @@
+# Events on demand
+
+The game runs random events in the open world: street racers, police stops, car crashes, yard sales and many more. This trainer can start them when you want, stop them, and show what is around them.
+
+Read the warnings first.
+
+## Warnings
+
+- **Not during a mission.** Every way in (the menu, random and auto starts, `event start`, `event go`, `event tp`, `event tpstart`, `event back`, `event <name>` and spot visits) refuses while a mission runs. Add `force` as the last word to do it anyway. Do not do that in a mission you care about.
+- **Saves are blocked while an event runs.** A save request followed each yard sale start in testing. Game saves are now blocked from the moment an event start arms until the event is let go (it ends, `event stop`, you go more than 250 m away, 20 minutes, or unload), and for 60 seconds after that. The same holds for event programs started with `event <name>`. If the save blocker cannot be installed, no event is started. Keep a backup of your saves anyway: a save queued before the start is not undone.
+- **It may teleport you.** A start point more than 120 m away moves you to a road about 80 m short of it. `event back` takes you back to where you were; every reply that moved you says so.
+- **Results are mostly from the log.** In round 16 the game window was minimized. A "pass" means the event's script ran and script people or vehicles stood at its point. Nothing was judged by eye except the yard sale (round 14).
+- **`force` is not tested in game.** Its cooldown lift and restore never ran live.
+- Earlier builds crashed the game on some far teleports. That was fixed, but treat this feature as experimental.
+
+## Menu
+
+World > Random events:
+
+- **Stop event**: ends the event you started.
+- **Auto random event**: off, 2, 5, 10, 15, 30 or 60 minutes. Saved.
+- **Event row press**: what pressing an event row does: start here, teleport to the event spot, or teleport then start. Saved.
+- **Start a random event now**: an event that needs no special place, with a start point within 400 m.
+- **Reload event spots**: reads `eventspots.txt` again.
+- One row per event, as `Friendly name [info]`.
+
+A menu start never uses `force`, so it refuses during a mission.
+
+## Commands
+
+Type these in the chat box (`/event ...`) or as a line in `devcmd.txt`. Write `start`, `stop` and `force` in lower case. Event names match in any case.
+
+| Command | What it does |
+|---|---|
+| `event list` | Lists the events, as `+program=Friendly name [info]`. `+` means the game has a start point for it loaded now, `-` means not. The info says how many start points, or that it needs a freeway, water, or you in your car. |
+| `event start <name> [which] [force]` | Starts an event. `which` (1 to 64) picks the nth nearest definition. `force` must be the last word: it skips the mission check and lifts the event's cooldowns (put back afterwards). A name may also be a `0x` hash. |
+| `event stop` | Cancels a start that is still being set up, then makes the game end the event you started. Prints how many it stopped. |
+| `event defs [name \| 0x hash \| near [m]]` | Read only. With nothing: how many event definitions the game has. With a name or hash: its definitions, nearest first. `near` lists those within 150 m (or the metres given). |
+| `event scene [m [x y]]` | Read only. Counts people and vehicles around the event you started (or the point given, or you): script owned, dead, burning, models, health, speed. Radius 5 to 400 m, 60 by default. |
+| `event map <name>` | Read only. Shows the game ids tied to an event's program. |
+| `event running [all]` | Lists the event scripts running now, or every script with `all`. |
+| `event random` | Starts a random event near you, like the menu row. |
+| `event auto <minutes>` | Starts a random event every N minutes. 0 turns it off. |
+| `event info <name>` | Name, program, info and known spots of one event. |
+| `event tp <name> [force]` | Teleports you to the next known spot of an event. |
+| `event go <name> [force]` / `event tpstart <name> [force]` | Teleport to a spot, then watch for the game to start it / start its program there. |
+| `event back [force]` | Takes you (and the vehicle you are in) back to where you were before the first event teleport. Several starts in a row go back to where the first one began. |
+
+How a name is found: the exact program or friendly name (any case; spaces and punctuation do not count, and a name in quotes is one word), or the start of a name when only one event fits, or the `0x` hash of an unnamed program. Anything else starts nothing: the answer names the three closest events. A command word (`tp`, `go`, `stop` ...) is never read as a name, so `event tp` with the name left out shows the usage.
+
+When an event has no start point loaded but has known spots, `event start` takes you to the next spot and watches for the game to start it there. `which` and `force` do nothing in that case.
+
+A started event is kept until it ends, you go more than 250 m away, you run `event stop`, you start another, the trainer unloads, or 20 minutes pass.
+
+`event start` gives up with a message when: the game build is not known, a mission runs (without `force`), another start is still waiting, you are not in free roam yet, no definition of that event is loaded near you, it already runs, or the game did not create it within 12 s.
+
+## Which events start
+
+The game has 218 startable programs in this list. How many have a start point loaded depends on where you are (152 and then 165 of 218 in round 16). Events that need a freeway, water, or your own car are not picked by random or auto starts.
+
+Results from test round 16 (log only, see the warnings):
+
+| Event (name for `event start`) | Result | Note |
+|---|---|---|
+| `yardsale` | pass | Also seen in game in round 14, with screenshots. |
+| `coppatdown` | pass | 2 police cars and 3 people at the point. Ended 5 s after `event stop`. |
+| `swatraid` | pass | 12 people, 5 vehicles. |
+| `fightchallenge` | pass | Also passed from the menu row. |
+| `touristphoto` | pass | 3 people and a car. |
+| `brokendowncarracer` | pass | Car on the point, person next to it. |
+| `nakedjohn` | pass | One person 20 m away. |
+| `stuntinfluencer` | pass | Person on the point, vehicle 8 m away. |
+| `dogthief` | pass | One person on the point. |
+| `bridgejumpers` | pass | Script ran until `event stop`. |
+| `runawaycow` | pass | Vehicles, trailer and one person. |
+| `streetracermeet` | pass | Started by the game's own race script after a spot visit; six tuner cars. |
+| `carcrash` | weak | Script ran, one car with a person, no wreck shown. In round 15 it quit at once when started standing on the point. |
+| `freewaychallenge` | weak | Script ran on foot and in a car; the challenger's car was not identified. Needs a freeway. |
+| `vehicleracing` | weak | The game runs it by itself near its spots; a race under way was not confirmed. |
+| `dronerace` | fail | No script at its one spot. |
+| `hopoutambush` | fail | The game made it, but no script ran. |
+| `drivebyplayer` | fail | The script ends itself after 0.3 s. |
+| `vehiclehitsquad` | fail | The script ends itself after 0.8 s. |
+| `freewayprotests` | fail | No script ran. |
+
+"Weak" means the script ran but the numbers cannot show that the event really happened. Every other event in `event list` is untested.
+
+Robberies are separate: Story > Robberies and `/rob`. No recorded test has started one.

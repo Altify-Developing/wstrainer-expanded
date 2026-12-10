@@ -1560,6 +1560,8 @@ fn row_key(r: &Row) -> usize {
     }
 }
 
+// empty branches of an else-if chain are on purpose: their conditions do the work (take, pop)
+#[allow(clippy::if_same_then_else)]
 pub fn tick(g: &Game) {
     crate::handling::remember(g);
     let now = [crate::pressed(KEY_OPEN.load(Ordering::Relaxed)), false, false, false, false, false];
@@ -2275,8 +2277,8 @@ fn paint_menu(client_h: i32, title: String, lines: Vec<(bool, String, Tail, bool
         let s = |v: i32| (v as f32 * k).round() as i32;
         let pw = s(440);
         let (head, bar, rh, foot, gap, toast_h) = (banner_height(pw).unwrap_or(s(96)), s(36), s(38), s(34), s(10), s(46));
-        let wrap_lines = |t: &str, per: usize| (t.chars().count().max(1) + per - 1) / per;
-        let hint_h = if hint.is_empty() { 0 } else { s(12) + s(20) * wrap_lines(&hint, 54) as i32 };
+        let wrap_lines = |t: &str, per: usize| t.chars().count().max(1).div_ceil(per);
+        let hint_h = if hint.is_empty() { 0 } else { s(12) + s(20) * wrap_lines(hint, 54) as i32 };
         let toast_h = match &toast { Some(t) => s(18) + s(26) * wrap_lines(t, 38) as i32, None => toast_h };
         let rows_h = rh * (lines.len().max(1) as i32) + hint_h;
         let list_h = rows_h - hint_h;
@@ -2382,7 +2384,7 @@ fn paint_menu(client_h: i32, title: String, lines: Vec<(bool, String, Tail, bool
         let accent = rect(0, head + bar + rows_h, w, head + bar + rows_h + s(2));
         fill(px, &accent, MAGENTA, ORANGE);
         alpha.push((accent, 255));
-        if let Some(_) = &toast {
+        if toast.is_some() {
             let rt = rect(0, panel_h + gap, w, hh);
             fill(px, &rt, PANEL, PANEL);
             alpha.push((rt, 232));
@@ -3672,6 +3674,37 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "translation files:\n{}", bad.join("\n"));
+    }
+
+    /// Lines whose value is the English key (left untranslated), per language file, except keys
+    /// with nothing to translate (key names, numbers, units: no run of two lowercase letters).
+    fn untranslated(text: &str) -> Vec<String> {
+        let words = |k: &str| k.as_bytes().windows(2).any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_lowercase());
+        text.lines().filter(|l| l.starts_with('"')).filter_map(toml_pair).filter(|(k, v)| k == v && words(k)).map(|(k, _)| k).collect()
+    }
+
+    #[test]
+    fn translations_are_not_english_copies() {
+        // words a language writes as English does (Normal, Menu, Drift, Aimbot...): a few per file
+        const ALLOWED: usize = 24;
+        let mut bad = Vec::new();
+        for e in std::fs::read_dir(translations_dir()).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".toml") || name == "en.toml" {
+                continue;
+            }
+            let same = untranslated(&std::fs::read_to_string(e.path()).unwrap());
+            if same.len() > ALLOWED {
+                bad.push(format!("{name}: {} lines are still the English text (at most {ALLOWED}): {same:?}", same.len()));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn untranslated_lines_are_counted() {
+        let text = "language = \"x\"\n\"L3\" = \"L3\"\n\"+300 m\" = \"+300 m\"\n\"Radio off\" = \"Radio off\"\n\"Radio on\" = \"Rádio ligado\"\n\"{n} min\" = \"{n} min\"\n";
+        assert_eq!(untranslated(text), ["Radio off", "{n} min"]);
     }
 
     #[test]

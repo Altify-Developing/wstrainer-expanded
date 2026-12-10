@@ -352,18 +352,33 @@ fn map_slot(g: &Game, key: u64) -> Option<u64> {
 }
 
 /// The key (other than Lucia's) whose map entry holds `index`: a walk of the whole map, for the
-/// rare undo of a swap whose partner is no longer known.
+/// rare undo of a swap whose partner is no longer known. Each bucket's keys and indexes are read
+/// in one go (it was one read per entry, a system call each).
 fn map_key_of(g: &Game, index: u32) -> Option<u64> {
     let n = u64::from(crate::mem::read::<u32>(g.base + MAP_BUCKETS)?.min(1 << 24)).max(1);
     (0..n).find_map(|bi| {
+        if crate::stopping() {
+            return None;
+        }
         let b = g.base + MAP + bi * 0x58;
-        let count = crate::mem::read::<u32>(b + 4)?.min(1 << 16);
+        let count = crate::mem::read::<u32>(b + 4)?.min(1 << 16) as usize;
+        if count == 0 {
+            return None;
+        }
         let keys = crate::mem::read::<u64>(b + 8).filter(|&p| crate::mem::ptr_ok(p))?;
         let vals = crate::mem::read::<u64>(b + 0x18).filter(|&p| crate::mem::ptr_ok(p))?;
-        (0..u64::from(count)).find_map(|i| {
-            let k = crate::mem::read::<u64>(keys + i * 8)?;
-            (k != LUCIA_KEY && crate::mem::read::<u32>(vals + i * 4) == Some(index)).then_some(k)
-        })
+        let keys = crate::mem::read_bytes(keys, count * 8)?;
+        let vals = crate::mem::read_bytes(vals, count * 4)?;
+        key_with_index(&keys, &vals, index)
+    })
+}
+
+/// In one bucket's key array (u64s) and index array (u32s): the key other than Lucia's whose
+/// index is `index`.
+fn key_with_index(keys: &[u8], vals: &[u8], index: u32) -> Option<u64> {
+    keys.chunks_exact(8).zip(vals.chunks_exact(4)).find_map(|(k, v)| {
+        let k = u64::from_le_bytes(k.try_into().ok()?);
+        (k != LUCIA_KEY && u32::from_le_bytes(v.try_into().ok()?) == index).then_some(k)
     })
 }
 
@@ -405,34 +420,157 @@ fn recorded() -> Option<(u64, u32, u32)> {
     (w.len() == 4 && w[0] == u64::from(std::process::id())).then(|| (w[1], w[2] as u32, w[3] as u32))
 }
 
-/// Whether the expensive leftover search already ran in this core instance.
-static SEARCHED: AtomicBool = AtomicBool::new(false);
+/// The search for a swap an earlier load of this mod left behind, once per core instance. It
+/// walks the whole model map and up to 0x40000 model infos (seconds of guarded reads), so it runs
+/// as a background job; the worker only looks at its state. It used to run on the worker inside
+/// the `player` section and held the whole tick for seconds after a load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Search {
+    Idle,
+    Running,
+    /// Searched for Lucia's slot holding `index` (model info `mi`): the partner's key and Lucia's
+    /// own model index when a leftover swap was found.
+    Done { mi: u64, index: u32, found: Option<(u64, u32)> },
+}
 
-/// A swap left in the game by an earlier load of this mod (a hot-reload resets the statics):
-/// Lucia's slot holds a model whose info reports her key while her own model info still exists.
-fn leftover(g: &Game) -> Result<Option<Applied>, String> {
-    let Some(lucia_slot) = map_slot(g, LUCIA_KEY) else { return Ok(None) };
-    let Some(index) = crate::mem::read::<u32>(lucia_slot) else { return Ok(None) };
-    let Some(mi) = model_info_of(g, index) else { return Ok(None) };
-    if crate::mem::read::<u64>(mi + 0x60) != Some(LUCIA_KEY) {
-        return Ok(None);
+static SEARCH: Mutex<Search> = Mutex::new(Search::Idle);
+
+enum Leftover {
+    None,
+    /// The search runs: decide on a later tick.
+    Pending,
+    /// A swap in place; `true` when its model info lost Lucia's tag and needs it back.
+    Found(Applied, bool),
+}
+
+/// Whether the leftover search has not finished yet.
+fn searching() -> bool {
+    *SEARCH.lock().unwrap() == Search::Running
+}
+
+/// What the search found, for Lucia's slot holding `index` with model info `mi`; None when it
+/// searched for something else.
+fn search_result(s: Search, mi: u64, index: u32) -> Option<(u64, u32)> {
+    match s {
+        Search::Done { mi: m, index: i, found } if m == mi && i == index => found,
+        _ => None,
     }
-    if let Some((partner, lucia_index, partner_index)) = recorded()
-        && partner_index == index
-        && model_index_at(g, partner) == Some(index)
-    {
-        return Ok(Some(Applied { partner, lucia_slot, lucia_index, partner_mi: mi, partner_index }));
+}
+
+/// What the worker does with the search state for Lucia's slot holding `index` (model info `mi`).
+#[derive(Debug, PartialEq, Eq)]
+enum SearchStep {
+    /// Nothing searched for this slot yet: start a background search.
+    Start,
+    /// A search runs: decide on a later tick.
+    Wait,
+    /// The search for this very slot is done: its answer.
+    Answer(Option<(u64, u32)>),
+}
+
+/// One search per slot state. A search done for another slot (Lucia's own model when the core
+/// started, then a swap that lost its record) starts a new one: it used to answer None for good,
+/// so a swap whose record was lost was never adopted and failed every retry and every reload.
+fn search_step(s: Search, mi: u64, index: u32) -> SearchStep {
+    match s {
+        Search::Running => SearchStep::Wait,
+        Search::Idle => SearchStep::Start,
+        Search::Done { mi: m, index: i, .. } if m == mi && i == index => SearchStep::Answer(search_result(s, mi, index)),
+        Search::Done { .. } => SearchStep::Start,
     }
-    // nothing recorded: search once per core start (0x40000 model infos plus a map walk)
-    if SEARCHED.swap(true, Ordering::Relaxed) {
-        return Ok(None);
+}
+
+/// What the model info in Lucia's map slot says, from its tag (+0x60) and the map entry of the
+/// key in that tag.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum SlotTag {
+    /// Tagged with Lucia's key: her own model, or a whole swap (the partner's model retagged).
+    Lucia,
+    /// A swap that lost its tag: the slot holds the partner's model index and that model info
+    /// reports the partner's own key again (an undo that restored only the tag). The game builds
+    /// Lucia from the partner's model but nothing here knew it, so every apply failed with "slot
+    /// already holds the partner".
+    Untagged(u64),
+    /// Something else: left alone.
+    Other,
+}
+
+/// Low 22 bits of a model index: the model itself (the top bits are flags).
+fn same_model(a: u32, b: u32) -> bool {
+    a & 0x3f_ffff == b & 0x3f_ffff
+}
+
+fn slot_tag(tag: u64, tag_index: Option<u32>, index: u32) -> SlotTag {
+    if tag == LUCIA_KEY {
+        SlotTag::Lucia
+    } else if tag != 0 && tag_index.is_some_and(|i| same_model(i, index)) {
+        SlotTag::Untagged(tag)
+    } else {
+        SlotTag::Other
     }
-    let Some(own) = find_tagged(g, LUCIA_KEY, mi) else { return Ok(None) };
-    let Some(partner) = map_key_of(g, index) else {
-        log!("swap: a second Lucia-tagged model info found but no partner key for index {index:#x}; left alone");
-        return Ok(None);
+}
+
+/// The recorded swap if it is the one now in Lucia's slot: partner key and Lucia's own index.
+/// A record whose partner index has other flag bits still names the same model.
+fn record_matches(rec: Option<(u64, u32, u32)>, partner: Option<u64>, index: u32) -> Option<(u64, u32)> {
+    let (p, lucia, pi) = rec?;
+    (same_model(pi, index) && !same_model(lucia, index) && partner.is_none_or(|k| k == p)).then_some((p, lucia))
+}
+
+/// The partner key and Lucia's own model index of a leftover swap with Lucia's slot at `index`.
+fn search_leftover(g: &Game, mi: u64, index: u32) -> Option<(u64, u32)> {
+    // a swap leaves the partner's own map entry alone, so another key holds the same index; none
+    // (Lucia's slot holds her own model, the usual case) skips the long model info walk
+    let partner = map_key_of(g, index)?;
+    let Some(own) = find_tagged(g, LUCIA_KEY, mi) else {
+        log!("swap: key {partner:016x} shares Lucia's index {index:#x} but no second Lucia-tagged model info; left alone");
+        return None;
     };
-    Ok(Some(Applied { partner, lucia_slot, lucia_index: (index & !0x3f_ffff) | own, partner_mi: mi, partner_index: index }))
+    Some((partner, (index & !0x3f_ffff) | own))
+}
+
+/// A swap left in the game by an earlier load of this mod (a hot-reload resets the statics), or
+/// one this core lost track of: Lucia's slot holds a model whose info reports her key while her
+/// own model info still exists, or holds the partner's model whose tag went back to the partner.
+fn leftover(g: &Game) -> Leftover {
+    let Some(lucia_slot) = map_slot(g, LUCIA_KEY) else { return Leftover::None };
+    let Some(index) = crate::mem::read::<u32>(lucia_slot) else { return Leftover::None };
+    let Some(mi) = model_info_of(g, index) else { return Leftover::None };
+    let Some(tag) = crate::mem::read::<u64>(mi + 0x60) else { return Leftover::None };
+    let tag_index = (tag != LUCIA_KEY && tag != 0).then(|| model_index_at(g, tag)).flatten();
+    let (partner, retag) = match slot_tag(tag, tag_index, index) {
+        SlotTag::Lucia => (None, false),
+        SlotTag::Untagged(p) => (Some(p), true),
+        SlotTag::Other => return Leftover::None,
+    };
+    if let Some((p, lucia_index)) = record_matches(recorded(), partner, index)
+        && model_index_at(g, p).is_some_and(|i| same_model(i, index))
+        && model_info_of(g, lucia_index).is_some_and(|m| m != mi && crate::mem::read::<u64>(m + 0x60) == Some(LUCIA_KEY))
+    {
+        return Leftover::Found(Applied { partner: p, lucia_slot, lucia_index, partner_mi: mi, partner_index: index }, retag);
+    }
+    // nothing recorded: search once per slot state, off the worker
+    let mut s = SEARCH.lock().unwrap();
+    match search_step(*s, mi, index) {
+        SearchStep::Wait => Leftover::Pending,
+        SearchStep::Start => {
+            *s = Search::Running;
+            drop(s);
+            let g = *g;
+            let started = crate::background(move || {
+                let found = crate::perf::time(&crate::perf::PLAYER_STEPS[crate::perf::P_SEARCH], || search_leftover(&g, mi, index));
+                // an unload cut the walk short: what it saw is not an answer
+                *SEARCH.lock().unwrap() = if crate::stopping() { Search::Idle } else { Search::Done { mi, index, found } };
+            });
+            if !started {
+                *SEARCH.lock().unwrap() = Search::Idle;
+                return Leftover::None;
+            }
+            Leftover::Pending
+        }
+        SearchStep::Answer(Some((p, own))) if partner.is_none_or(|k| k == p) => Leftover::Found(Applied { partner: p, lucia_slot, lucia_index: own, partner_mi: mi, partner_index: index }, retag),
+        SearchStep::Answer(_) => Leftover::None,
+    }
 }
 
 /// Points Lucia's key at the partner's model (and back with `None`). Idempotent; `Ok(true)` only
@@ -442,10 +580,20 @@ fn apply(g: &Game, partner: Option<u64>) -> Result<bool, String> {
     let partner = partner.filter(|&p| p != LUCIA_KEY);
     let mut st = APPLIED.lock().unwrap();
     let mut changed = false;
-    if st.is_none()
-        && let Some(a) = leftover(g)?
-    {
-        log!("swap: Lucia's key already uses {:016x} (adopted; her own index {:#x})", a.partner, a.lucia_index);
+    let found = if st.is_none() { leftover(g) } else { Leftover::None };
+    if let Leftover::Pending = found {
+        // no change until the search says whether an earlier swap has to be adopted
+        return Ok(false);
+    }
+    if let Leftover::Found(a, retag) = found {
+        if retag && partner == Some(a.partner) {
+            // the swap lost Lucia's tag on the partner's model info: put it back, as apply does
+            let ok = crate::gamethread::call(move || cas_u64(a.partner_mi + 0x60, a.partner, LUCIA_KEY)).ok_or("game thread not ready")?;
+            if !ok {
+                return Err("the game changed the partner's model info meanwhile".into());
+            }
+        }
+        log!("swap: Lucia's key already uses {:016x} (adopted{}; her own index {:#x})", a.partner, if retag { ", tag lost" } else { "" }, a.lucia_index);
         record(Some(&a));
         *st = Some(a);
         if partner == Some(a.partner) {
@@ -454,12 +602,20 @@ fn apply(g: &Game, partner: Option<u64>) -> Result<bool, String> {
         }
         changed = true;
     }
-    if let Some(a) = *st {
+    if let Some(mut a) = *st {
+        // the map's buckets may move (the slot address kept from the apply then reads something
+        // else): an undo through the old address restored only the tag and left Lucia's slot on
+        // the partner's model with no record of it, the state "slot already holds the partner"
+        let Some(slot) = map_slot(g, LUCIA_KEY) else { return Err("Lucia's model key not found".into()) };
+        if slot != a.lucia_slot {
+            log!("swap: Lucia's map entry moved {:#x} -> {slot:#x}", a.lucia_slot);
+            a.lucia_slot = slot;
+            *st = Some(a);
+        }
         if partner == Some(a.partner) && crate::mem::read::<u32>(a.lucia_slot) == model_index_at(g, a.partner) && crate::mem::read::<u64>(a.partner_mi + 0x60) == Some(LUCIA_KEY) {
             return Ok(changed);
         }
         // undo (also when the partner changed); the slot and model info are the game's and stay put
-        patch_cached(g, a.partner_index, a.lucia_index);
         let done = crate::gamethread::call(move || {
             cas_u32(a.lucia_slot, a.partner_index, a.lucia_index);
             cas_u64(a.partner_mi + 0x60, LUCIA_KEY, a.partner);
@@ -467,6 +623,11 @@ fn apply(g: &Game, partner: Option<u64>) -> Result<bool, String> {
         if done.is_none() {
             return Err("game thread not ready".into());
         }
+        if crate::mem::read::<u32>(a.lucia_slot).is_some_and(|i| same_model(i, a.partner_index)) {
+            // the slot still holds the partner: keep the record so the next try undoes it again
+            return Err("Lucia's slot did not go back to her own model".into());
+        }
+        patch_cached(g, a.partner_index, a.lucia_index);
         *st = None;
         record(None);
         changed = true;
@@ -516,14 +677,82 @@ fn apply(g: &Game, partner: Option<u64>) -> Result<bool, String> {
 /// game thread, so a block freed or reused during the scan is never written. Returns the count.
 const MODEL_REF_VT: u64 = 0x62f_89e0;
 
-fn patch_cached(g: &Game, from: u32, to: u32) -> usize {
+/// Cached model reference rewrites (from, to) waiting for the heap scan, in the order asked, and
+/// whether a background job is working through them. The scan reads every private read-write
+/// region of the game (gigabytes, 2.5 s and more in the logs): it ran on the worker and held the
+/// whole tick for that long each time the partner swap was applied after a load.
+struct Patches {
+    todo: std::collections::VecDeque<(u32, u32)>,
+    running: bool,
+}
+
+static PATCHES: Mutex<Patches> = Mutex::new(Patches { todo: std::collections::VecDeque::new(), running: false });
+
+impl Patches {
+    /// Queues a rewrite; true when a job has to be started for it. A rewrite that only undoes
+    /// the one still waiting before it (apply then undo before the scan got to it) cancels both.
+    fn push(&mut self, from: u32, to: u32) -> bool {
+        if from == to {
+            return false;
+        }
+        if self.todo.back() == Some(&(to, from)) {
+            self.todo.pop_back();
+        } else {
+            self.todo.push_back((from, to));
+        }
+        let start = !self.running && !self.todo.is_empty();
+        self.running |= start;
+        start
+    }
+
+    /// The next rewrite for the job; None ends the job (and lets the next push start one).
+    fn next(&mut self) -> Option<(u32, u32)> {
+        let n = self.todo.pop_front();
+        self.running = n.is_some();
+        n
+    }
+
+    /// Unload: what is left is dropped.
+    fn abandon(&mut self) {
+        self.todo.clear();
+        self.running = false;
+    }
+}
+
+/// Rewrites Lucia's cached model references `from` -> `to` from a background job (in order with
+/// the ones queued before). The worker returns at once.
+fn patch_cached(g: &Game, from: u32, to: u32) {
+    if !PATCHES.lock().unwrap().push(from, to) {
+        return;
+    }
+    let base = g.base;
+    let started = crate::background(move || {
+        loop {
+            let next = {
+                let mut p = PATCHES.lock().unwrap();
+                if crate::stopping() {
+                    p.abandon();
+                    return;
+                }
+                p.next()
+            };
+            let Some((from, to)) = next else { return };
+            crate::perf::time(&crate::perf::PLAYER_STEPS[crate::perf::P_SEARCH], || scan_and_patch(base, from, to));
+        }
+    });
+    if !started {
+        PATCHES.lock().unwrap().abandon();
+    }
+}
+
+fn scan_and_patch(base: u64, from: u32, to: u32) -> usize {
     use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_PRIVATE, PAGE_READWRITE, VirtualQuery};
-    let vt = g.base + MODEL_REF_VT;
+    let vt = base + MODEL_REF_VT;
     let mut found: Vec<u64> = Vec::new();
     let mut at = 0x1_0000u64;
     let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     let rd64 = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
-    while at < 1 << 47 && unsafe { VirtualQuery(at as *const _, &mut mbi, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0 {
+    while at < 1 << 47 && !crate::stopping() && unsafe { VirtualQuery(at as *const _, &mut mbi, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0 {
         let (base, size) = (mbi.BaseAddress as u64, mbi.RegionSize as u64);
         if mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && mbi.Protect == PAGE_READWRITE && size < 1 << 30 {
             let mut off = 0;
@@ -542,6 +771,9 @@ fn patch_cached(g: &Game, from: u32, to: u32) -> usize {
         at = base + size.max(0x1000);
     }
     let seen = found.len();
+    if crate::stopping() {
+        return 0;
+    }
     let n = crate::gamethread::call(move || found.into_iter().filter(|&o| crate::mem::read::<u64>(o) == Some(vt) && crate::mem::read::<u64>(o + 0x50) == Some(LUCIA_KEY) && cas_u32(o + 0x30, from, to)).count()).unwrap_or(0);
     log!("swap: {n} of {seen} cached Lucia model reference(s) {from:#x} -> {to:#x}");
     n
@@ -549,7 +781,7 @@ fn patch_cached(g: &Game, from: u32, to: u32) -> usize {
 
 /// The model index (low 22 bits) whose model info carries `key` at +0x60, other than `skip`.
 fn find_tagged(g: &Game, key: u64, skip: u64) -> Option<u32> {
-    (0..0x4_0000u32).find(|&i| model_info_of(g, i).is_some_and(|mi| mi != skip && crate::mem::read::<u64>(mi + 0x60) == Some(key)))
+    (0..0x4_0000u32).take_while(|_| !crate::stopping()).find(|&i| model_info_of(g, i).is_some_and(|mi| mi != skip && crate::mem::read::<u64>(mi + 0x60) == Some(key)))
 }
 
 /// The partner's own model index, read from its (unchanged) map entry.
@@ -567,6 +799,7 @@ pub fn partner_go(g: &Game) -> String {
     let Some((model, _)) = *PARTNER.lock().unwrap() else { return "no partner set".into() };
     match apply(g, Some(model)) {
         Ok(_) if wearing_partner(g) => "you already are your partner".into(),
+        Ok(false) if searching() => "partner replacement starts in a few seconds (checking for one left by an earlier load first)".into(),
         Ok(_) => "partner replaces Lucia: switch to Jason and back (or load a save) to see it".into(),
         Err(e) => {
             log!("swap: partner replacement failed: {e}");
@@ -649,7 +882,7 @@ fn clean_tick(g: &Game) {
     if outfit == 0 || crate::outfit::foreign_items(g, ped, outfit) == 0 {
         return;
     }
-    if let Some(me) = crate::scriptthread::call(|| native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])).flatten() {
+    if let Some(me) = crate::scriptthread::call_for(crate::scriptthread::POLL, || native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])).flatten() {
         let ok = crate::outfit::wear_hash(g, me, outfit);
         log!("swap: Lucia's own body wore the partner's look, dressed in her default {outfit:08x}: {ok}");
     }
@@ -681,18 +914,29 @@ fn parse_partner(v: &str) -> Option<(u64, u32)> {
 pub fn tick(g: &Game) {
     // a lead this mod hid (recorded in lead-hidden.txt) must never be left behind as the player;
     // a ped hidden or frozen by the game's own scripts is not touched
-    static DRESSED: AtomicU64 = AtomicU64::new(0);
-    if ORIGINAL.lock().unwrap().is_none()
-        && let Some(own) = hidden_by_us()
-    {
-        crate::scriptthread::call(move || {
-            if native(PLAYER_PED_ID, &[]).is_some_and(|r| [r[0], r[1]] == own) {
-                hide_lead(own, false);
-            }
-        });
-    }
-    clean_tick(g);
+    use crate::perf::{P_APPLY, P_CLEAN, P_DRESS, P_HIDDEN, PLAYER_STEPS, time};
+    time(&PLAYER_STEPS[P_HIDDEN], || {
+        if ORIGINAL.lock().unwrap().is_none()
+            && let Some(own) = hidden_by_us()
+        {
+            // bounded by POLL (was 5 s): a script thread not running yet after a load held the
+            // worker; the next tick asks again
+            crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
+                if native(PLAYER_PED_ID, &[]).is_some_and(|r| [r[0], r[1]] == own) {
+                    hide_lead(own, false);
+                }
+            });
+        }
+    });
+    time(&PLAYER_STEPS[P_CLEAN], || clean_tick(g));
     let partner = *PARTNER.lock().unwrap();
+    time(&PLAYER_STEPS[P_APPLY], || keep_applied(g, partner));
+    let Some((model, saved)) = partner else { return };
+    time(&PLAYER_STEPS[P_DRESS], || dress_partner(g, model, saved));
+}
+
+/// Keeps Lucia's key on the saved partner's model (or off), retrying failures with a back-off.
+fn keep_applied(g: &Game, partner: Option<(u64, u32)>) {
     // after a failure, wait longer each time (2 s doubling to 5 min) before trying again
     static RETRY: Mutex<Option<(std::time::Instant, u32)>> = Mutex::new(None);
     static LAST_WANTED: AtomicU64 = AtomicU64::new(0);
@@ -719,7 +963,11 @@ pub fn tick(g: &Game) {
             }
         }
     }
-    let Some((model, saved)) = partner else { return };
+}
+
+/// Dresses a newly created partner-bodied Lucia in the saved outfit.
+fn dress_partner(g: &Game, model: u64, saved: u32) {
+    static DRESSED: AtomicU64 = AtomicU64::new(0);
     if is_borrowed() || !wearing_partner(g) {
         return;
     }
@@ -745,7 +993,7 @@ pub fn tick(g: &Game) {
     if foreign == 0 {
         return;
     }
-    if let Some(me) = crate::scriptthread::call(|| native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])).flatten() {
+    if let Some(me) = crate::scriptthread::call_for(crate::scriptthread::POLL, || native(PLAYER_PED_ID, &[]).map(|r| [r[0], r[1]])).flatten() {
         let ok = crate::outfit::wear_hash(g, me, outfit);
         log!("swap: partner-bodied Lucia wore {foreign} foreign item(s), dressed in {outfit:08x}: {ok}");
     }
@@ -758,6 +1006,85 @@ mod tests {
         assert_eq!(super::parse_playas("10 557e 200e 1cc2 202e", 0x10), Some(([0x557e, 0x200e], Some([0x1cc2, 0x202e]))));
         assert_eq!(super::parse_playas("10 557e 200e 0 0", 0x10), Some(([0x557e, 0x200e], None)));
         assert_eq!(super::parse_playas("11 557e 200e 0 0", 0x10), None);
+    }
+
+    #[test]
+    fn cached_reference_rewrites_queue_in_order() {
+        let mut p = super::Patches { todo: Default::default(), running: false };
+        assert!(p.push(1, 2), "the first rewrite starts a job");
+        assert!(!p.push(3, 4), "the job is running: queued only");
+        assert!(!p.push(5, 5), "nothing to rewrite");
+        assert_eq!(p.next(), Some((1, 2)));
+        // apply then undo before the scan reached it: neither is done
+        assert!(!p.push(7, 8));
+        assert!(!p.push(8, 7));
+        assert_eq!(p.next(), Some((3, 4)));
+        assert_eq!(p.next(), None);
+        assert!(!p.running, "an empty queue ends the job");
+        assert!(p.push(2, 1), "the next rewrite starts a new job");
+        p.abandon();
+        assert!(p.todo.is_empty() && !p.running);
+    }
+
+    #[test]
+    fn leftover_search_answers_only_what_it_searched() {
+        use super::{Search, search_result};
+        let done = Search::Done { mi: 0x10, index: 0xb000f0d, found: Some((0x9546, 0xb00122d)) };
+        assert_eq!(search_result(done, 0x10, 0xb000f0d), Some((0x9546, 0xb00122d)));
+        assert_eq!(search_result(done, 0x20, 0xb000f0d), None);
+        assert_eq!(search_result(done, 0x10, 0xb00122d), None);
+        assert_eq!(search_result(Search::Running, 0x10, 0xb000f0d), None);
+        assert_eq!(search_result(Search::Idle, 0x10, 0xb000f0d), None);
+    }
+
+    #[test]
+    fn a_search_for_another_slot_starts_a_new_one() {
+        use super::{Search, SearchStep, search_step};
+        // the core started with Lucia's own model in her slot: nothing found for that slot
+        let own = Search::Done { mi: 0x10, index: 0xb00122d, found: None };
+        assert_eq!(search_step(own, 0x10, 0xb00122d), SearchStep::Answer(None));
+        // later her slot holds the partner's model with no record: search again (it used to answer None for good)
+        assert_eq!(search_step(own, 0x20, 0xb000f0d), SearchStep::Start);
+        assert_eq!(search_step(Search::Running, 0x20, 0xb000f0d), SearchStep::Wait);
+        assert_eq!(search_step(Search::Idle, 0x20, 0xb000f0d), SearchStep::Start);
+        let found = Search::Done { mi: 0x20, index: 0xb000f0d, found: Some((0x9546, 0xb00122d)) };
+        assert_eq!(search_step(found, 0x20, 0xb000f0d), SearchStep::Answer(Some((0x9546, 0xb00122d))));
+    }
+
+    #[test]
+    fn slot_tag_tells_a_swap_that_lost_its_tag() {
+        use super::{LUCIA_KEY, SlotTag, slot_tag};
+        assert_eq!(slot_tag(LUCIA_KEY, None, 0xb00122d), SlotTag::Lucia);
+        // the partner's model in Lucia's slot, tagged with the partner's own key again
+        assert_eq!(slot_tag(0x9546, Some(0xb000f0d), 0xb000f0d), SlotTag::Untagged(0x9546));
+        assert_eq!(slot_tag(0x9546, Some(0xc000f0d), 0xb000f0d), SlotTag::Untagged(0x9546), "flag bits differ, same model");
+        // a tag whose own entry is another model, or no entry, or no tag: not a swap of ours
+        assert_eq!(slot_tag(0x9546, Some(0xb000f0e), 0xb000f0d), SlotTag::Other);
+        assert_eq!(slot_tag(0x9546, None, 0xb000f0d), SlotTag::Other);
+        assert_eq!(slot_tag(0, Some(0xb000f0d), 0xb000f0d), SlotTag::Other);
+    }
+
+    #[test]
+    fn a_record_is_taken_only_for_the_swap_in_the_slot() {
+        use super::record_matches;
+        let rec = Some((0x9546, 0xb00122d, 0xb000f0d));
+        assert_eq!(record_matches(rec, None, 0xb000f0d), Some((0x9546, 0xb00122d)));
+        assert_eq!(record_matches(rec, Some(0x9546), 0xb000f0d), Some((0x9546, 0xb00122d)));
+        assert_eq!(record_matches(rec, Some(0x7777), 0xb000f0d), None, "the slot's tag names another partner");
+        assert_eq!(record_matches(rec, None, 0xb00122d), None, "Lucia's own model is in the slot");
+        assert_eq!(record_matches(Some((0x9546, 0xb000f0d, 0xb000f0d)), None, 0xb000f0d), None, "a record of no change");
+        assert_eq!(record_matches(None, None, 0xb000f0d), None);
+    }
+
+    #[test]
+    fn bucket_key_with_index() {
+        let keys: Vec<u8> = [super::LUCIA_KEY, 0x1111, 0x2222].iter().flat_map(|k| k.to_le_bytes()).collect();
+        let vals: Vec<u8> = [7u32, 9, 7].iter().flat_map(|v| v.to_le_bytes()).collect();
+        // Lucia's own entry is skipped
+        assert_eq!(super::key_with_index(&keys, &vals, 7), Some(0x2222));
+        assert_eq!(super::key_with_index(&keys, &vals, 9), Some(0x1111));
+        assert_eq!(super::key_with_index(&keys, &vals, 8), None);
+        assert_eq!(super::key_with_index(&keys, &vals[..4], 9), None, "a short index array is not read past");
     }
 
     #[test]

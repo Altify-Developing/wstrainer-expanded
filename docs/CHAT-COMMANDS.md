@@ -1,0 +1,157 @@
+# Chat commands
+
+Press `/` in the game to open the chat box (`/chatkey t` moves it to T). Type a command and press Enter. Tab completes a command name. `/help` lists the commands and `/help <command>` shows how to use one.
+
+This table comes from `core/src/chat.rs` (the `COMMANDS` and `USAGE` lists). A unit test in that file fails when a command is missing here.
+
+Notes:
+
+- The slash is optional inside the chat box. Command names match in any case.
+- A name with spaces can be typed in double quotes: `/car "Grotti Cheetah"`, `/tp "strip club"`.
+- A word the chat does not know is run as a dev command line (the same lines `devcmd.txt` takes). If nothing handles it, the chat answers `unknown command`.
+- Plugins add their own commands (for example `/host` and `/join` from Altify MP). `/help` lists them at the end.
+- Status of each feature (verified in game, by log only, or untested) is in [FEATURES.md](FEATURES.md).
+
+## Chat and help
+
+| Command | Aliases | Usage | What it does |
+|---|---|---|---|
+| `/help` | `/?`, `/commands` | `/help [command]` | Lists every command, or shows how to use one. |
+| `/clear` | | `/clear` | Empties the chat log. |
+| `/chatkey` | | `/chatkey slash\|t\|<vk hex>` | Sets the key that opens the chat. |
+| `/me` | | `/me <text>` | Shows an action line. |
+| `/ooc` | | `/ooc <text>` | Shows an out of character line. |
+| `/report` | | `/report <text>` | Writes the text to the worldsmith log. Nobody else reads it in single player. |
+
+## Emotes, dances and scenes
+
+| Command | Aliases | Usage | What it does |
+|---|---|---|---|
+| `/e` | `/emote` | `/e <emote> \| list [filter] \| stop \| <dance family> [n\|list\|random]` | Plays an emote. Dance families are twerk, pole, dance and the like. |
+| `/emotes` | | `/emotes [filter]` | Lists the emotes. |
+| `/dance` | | `/dance [name]` | Plays a dance, the first one when no name is given. |
+| `/pose` | | `/pose <name> \| list [filter] \| stop` | Holds a pose. |
+| `/scene` | | `/scene <name> \| list [filter] \| stop` | Plays a scene. |
+| `/stop` | | `/stop` | Ends the emote. In a car it stops the car. |
+| `/walk` | | `/walk <style>` | Sets your walk style. No style lists them. |
+| `/mood` | | `/mood <mood>` | Sets your facial mood. No mood lists them. |
+| `/act` | | `/act <name> [all] \| <dance family> ...` | Plays a game animation by name, on you or on everyone near. |
+| `/group` | | `/group <activity> \| list` | Starts a group activity with the nearest people. |
+| `/move` | | `/move ...` | Dev commands for the custom moves. |
+
+## Teleports and map
+
+| Command | Aliases | Usage | What it does |
+|---|---|---|---|
+| `/tp` | `/teleport` | `/tp [waypoint\|objective\|<landmark>\|x y z]` | Teleports you. Nothing means the waypoint. `x,y,z` works too. A landmark must be its exact name or fit one landmark (`/tp airport`); otherwise the answer names the three closest and you stay where you are. |
+| `/sky` | | `/sky` | Puts you 300 m straight up with a parachute. |
+| `/skyv` | | `/skyv` | Puts your vehicle 300 m up, moving forward. |
+| `/tpv` | | `/tpv [x y z [heading]]` | Teleports you with your vehicle. No numbers means the waypoint. |
+| `/tpnear` | | `/tpnear <category>` | Teleports you to the nearest place of a map category. |
+| `/map` | | `/map` | Opens the map overlay (Altify M.A.P plugin). |
+| `/goto` | | `/goto` | Takes you to the selected person, or the nearest within 30 m. |
+| `/bring` | | `/bring` | Brings the selected person, or the nearest within 30 m, to you. |
+| `/heading` | | `/heading <degrees>` | Turns you to face a heading. |
+
+## Vehicles
+
+| Command | Aliases | Usage | What it does |
+|---|---|---|---|
+| `/car` | `/spawn`, `/veh` | `/car <model>` | Spawns a car in front of you. |
+| `/givecar` | | `/givecar <model>` | Spawns a car and seats you in it. |
+| `/callcar` | | `/callcar [list\|n]` | Your newest (or nth) spawned car drives to you. |
+| `/dv` | `/delveh` | `/dv [force]` | Deletes the car you are in, or the nearest within 6 m. Refused during a mission unless you add `force`. |
+| `/fix` | `/repair` | `/fix` | Repairs your vehicle. |
+| `/clean` | | `/clean` | Turns "always clean vehicle" on or off. |
+| `/dirty` | | `/dirty` | Makes your vehicle filthy. |
+| `/flip` | | `/flip [auto]` | Puts your car back on its wheels. `auto` turns auto flip on or off. |
+| `/getin` | | `/getin` | Puts you in the nearest vehicle. |
+| `/windows` | | `/windows` | Rolls the car windows down or up. |
+| `/hop` | | `/hop` | Makes the car jump. |
+| `/plate` | | `/plate [text]` | Shows your car's plate, or sets it to 1 to 8 letters, digits or spaces. |
+| `/gears` | | `/gears [list\|set <i> <r>\|preset close\|long\|stock]` | Shows the gearbox of your car. Setting gears only logs a plan for now. |
+| `/handling` | | `/handling ...` | Dev commands for vehicle handling. |
+| `/vehicle` | | `/vehicle mods ...` | Dev commands for vehicle mods. |
+| `/racers` | `/streetrace` | `/racers <1-4> [cruise\|race\|chase] [100-800] \| clear` | Spawns 1 to 4 street racers at 100 to 800 m, or removes them. |
+
+## Player and body
+
+| Command | Aliases | Usage | What it does |
+|---|---|---|---|
+| `/heal` | | `/heal` | Full health. |
+| `/armor` | `/armour` | `/armor` | Full armor. |
+| `/revive` | | `/revive` | Back to full health. |
+| `/god` | | `/god` | God mode on or off. |
+| `/noclip` | `/fly` | `/noclip` | Noclip on or off. |
+| `/kill` | | `/kill` | You die and respawn. |
+| `/forcefield` | | `/forcefield` | Pushes people and cars away from you, on or off. |
+| `/size` | | `/size <part> <k>` | Sets the size of one body part (name or number; `face_<part>` for the face). |
+| `/face` | | `/face <part> <factor>` | Sets the size of one face part, for example `/face lips 1.5`. |
+| `/height` | | `/height <k> \| partner <k> \| selected <k> \| near <k> \| off` | Sets a height factor for you, your partner, the selected or nearest person, or turns it off. |
+| `/undress` | | `/undress` | Takes your clothes off. |
+| `/dress` | | `/dress` | Puts your clothes back on. |
+| `/restore` | | `/restore` | Puts every changed outfit back. |
+| `/playas` | | `/playas <model hex> <name>` | Plays as another character model. |
+| `/spawnped` | `/ped` | `/spawnped <model>` | Spawns a person (names from ped-models.tsv). |
+
+## Weapons and combat
+
+| Command | Aliases | Usage | What it does |
+|---|---|---|---|
+| `/giveweapon` | `/weapons` | `/giveweapon` | Gives you the weapons. |
+| `/weapon` | | `/weapon` or `/weapon attach\|detach <n\|hash>` | Alone it gives you the weapons. With words it is the weapon dev command. |
+| `/giveall` | | `/giveall` | Gives weapons to the people around you. |
+| `/loadout` | | `/loadout save\|load <1-3>` | Saves your weapons to a slot, or gives you the weapons in a slot. |
+| `/attach` | | `/attach [list\|<n\|hash>]` | Lists or puts on a mod for the weapon in your hand. |
+| `/detach` | | `/detach <n\|hash>` | Takes a mod off the weapon in your hand. |
+| `/airstrike` | | `/airstrike` | Airstrike gun on or off. |
+| `/combat` | | `/combat ...` | Combat dev commands (for example `combat status`). |
+
+## World
+
+| Command | Aliases | Usage | What it does |
+|---|---|---|---|
+| `/weather` | | `/weather [type]` | Sets the weather. No type lists them. |
+| `/time` | | `/time <0-23>` | Sets the hour (7 or 7:30 sets 07:00). |
+| `/freeze` | | `/freeze` | Freezes the time of day, or lets it run. |
+| `/timescale` | | `/timescale [1\|0.8\|0.6\|0.4\|0.2\|0.1]` | Sets the game speed. Nothing means normal speed. |
+| `/snow` | | `/snow off\|light\|medium\|heavy` | Sets snow from 0 to 3. |
+| `/lightning` | | `/lightning` | A flash of lightning. |
+| `/event` | | `/event list \| start <name> [force] \| back \| stop ...` | Starts and stops the game's random events; `/event back` returns you to where you were. See [EVENTS.md](EVENTS.md). |
+| `/rob` | | `/rob list \| start <name> [stack] [force] \| tp <name> [force] \| stop ...` | Starts and stops robberies. Starts and `tp` refuse during a mission unless `force` is the last word. |
+| `/dir` | | `/dir list \| ...` | Director dev commands (place people, props and vehicles). |
+
+## Story and saves
+
+| Command | Aliases | Usage | What it does |
+|---|---|---|---|
+| `/passmission` | | `/passmission confirm` | Passes the current mission. Without `confirm` it only says what it would do: this cannot be undone. |
+| `/skipobj` | | `/skipobj confirm` | Skips the current mission objective. Without `confirm` it only says what it would do: this cannot be undone. |
+| `/objective` | | `/objective ...` | Dev commands for the mission objective. |
+| `/unlock` | | `/unlock map\|skills` | Reveals the map or unlocks skills. |
+| `/maxskills` | | `/maxskills` | Sets every skill to the maximum. |
+| `/nosave` | | `/nosave` | Blocks game saves, or allows them again. |
+| `/freeroam` | | `/freeroam [on\|off]` | Shows or sets freeroam mode. |
+
+## Lua (Altify Lua plugin)
+
+These commands are listed by the core but run by the altify-lua plugin. Without the plugin they do nothing useful.
+
+| Command | Aliases | Usage | What it does |
+|---|---|---|---|
+| `/lua` | | `/lua <code>` | Runs one line of Lua. |
+| `/luarun` | | `/luarun <file>` | Runs `scripts/<file>.lua`. |
+| `/luastop` | | `/luastop` | Stops the running Lua scripts. |
+| `/luaconsole` | | `/luaconsole` | Opens the Lua console window (F4 by default). |
+
+## Tools and debugging
+
+| Command | Aliases | Usage | What it does |
+|---|---|---|---|
+| `/perf` | | `/perf [reset]` | Shows the timings of the hooks and the worker, or resets them. |
+| `/cam` | | `/cam off \| <angle> <distance> <z> <pitch>` | Sets a fixed camera, or turns it off. |
+| `/nat` | | `/nat <native hash> [args]` | Calls a game native on your ped. For testing. |
+| `/menu` | | `/menu ...` | Menu dev commands. |
+| `/mark` | | `/mark` | Writes a marker line in the log. |
+| `/pedtest` | | `/pedtest ...` | Person spawn test commands. |
+| `/stress` | | `/stress ...` | Stress test commands. |

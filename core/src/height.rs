@@ -190,6 +190,8 @@ pub(crate) fn lift_for(feet: &[Option<FootFk>; 2], k: f32) -> f32 {
 /// animated z: solve hip_k + lift + leg + (s - 1) * leg_scaled = foot. `lifted` says whether a
 /// lift can be written at all; without one the legs have to stay near their own length, so the
 /// allowed range reaches from 1 to k instead of sitting around k.
+// `!(a < b)` on purpose: NaN leaves the factor alone
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 pub(crate) fn leg_scale(k: f32, lift: f32, f: &FootFk, lifted: bool) -> f32 {
     if !(f.leg_scaled < -MIN_LEG) || ![k, lift, f.foot, f.hip_k, f.leg].iter().all(|x| x.is_finite()) {
         return k;
@@ -488,6 +490,7 @@ fn partner(g: &Game, me: u64) -> Option<(u64, u32)> {
 /// Model of WHO slot `w`. Copies the value out so the guard is dropped here: a `WHO.lock()` in a
 /// `match` scrutinee lives to the end of the match, and `label` -> `who_step` locks WHO again on
 /// the same thread (std Mutex is not re-entrant): that self-deadlock was the `height 1.3` hang.
+#[allow(clippy::let_and_return)] // the guard is dropped on the `let` line, see above
 fn who_model(w: usize) -> u32 {
     let m = WHO.lock().unwrap()[w].1;
     m
