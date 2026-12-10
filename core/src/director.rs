@@ -207,8 +207,36 @@ fn f(x: f32) -> u64 {
     u64::from(x.to_bits())
 }
 
+/// Model info pointer (entity + 0x20) of each placed item when it was placed. A deleted item's
+/// pool slot can be taken by another entity at the same address: its model info differs, so it
+/// is not taken for the item. Only placed items are listed (pruned on every add).
+static IDENT: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+fn archetype(e: u64) -> Option<u64> {
+    read::<u64>(e + 0x20).filter(|&m| crate::mem::ptr_ok(m))
+}
+
+/// Same entity as placed: nothing recorded (not a placed item), or the same model info now.
+fn same_entity(placed: Option<u64>, now: Option<u64>) -> bool {
+    placed.is_none_or(|a| now == Some(a))
+}
+
+/// Record `ent` as placed with model info `arch`, keeping only entries of the `live` items.
+fn note_ident(v: &mut Vec<(u64, u64)>, live: &[u64], ent: u64, arch: Option<u64>) {
+    v.retain(|e| e.0 != ent && live.contains(&e.0));
+    if let Some(a) = arch {
+        v.push((ent, a));
+    }
+}
+
+/// The entity is in a taken pool slot, has a position and, for a placed item, is still the one
+/// that was placed (same model info), not another entity that took its freed slot.
 fn ent_ok(e: u64) -> bool {
-    e != 0 && crate::mem::ptr_ok(e) && world_position(e).is_some()
+    if e == 0 || !crate::mem::ptr_ok(e) || !st::slot_live(e) || world_position(e).is_none() {
+        return false;
+    }
+    let placed = IDENT.lock().unwrap().iter().find(|x| x.0 == e).map(|x| x.1);
+    same_entity(placed, archetype(e))
 }
 
 fn yaw_of(e: u64) -> f32 {
@@ -265,6 +293,8 @@ fn ahead(g: &Game, d: f32) -> Option<([f32; 3], f32)> {
 
 fn add(item: Item) -> String {
     let mut s = STATE.lock().unwrap();
+    let live: Vec<u64> = s.items.iter().map(|i| i.ent).collect();
+    note_ident(&mut IDENT.lock().unwrap(), &live, item.ent, archetype(item.ent));
     s.items.push(item);
     let k = s.items.len() - 1;
     set_sel(&mut s, k);
@@ -3050,6 +3080,20 @@ Beach	00000000000000cc	p_cool	cooler
         let (r2, a2, bad) = parse_scene(&format_scene(&recs, &atts));
         assert_eq!((r2.len(), a2, bad), (5, atts.clone(), 0));
         assert!(atts.iter().all(|a| parse_bone(&a.bone).is_some()));
+    }
+
+    #[test]
+    fn a_reused_slot_is_not_the_placed_item() {
+        assert!(same_entity(None, None), "not a placed item: the pool and position checks decide");
+        assert!(same_entity(Some(0x5000), Some(0x5000)));
+        assert!(!same_entity(Some(0x5000), Some(0x6000)), "another model took the slot");
+        assert!(!same_entity(Some(0x5000), None), "model info unreadable");
+        let mut v = vec![(0x10, 1), (0x20, 2), (0x30, 3)];
+        // 0x20 was deleted (not live any more); 0x10 is placed again with a new model
+        note_ident(&mut v, &[0x10, 0x30], 0x10, Some(9));
+        assert_eq!(v, [(0x30, 3), (0x10, 9)]);
+        note_ident(&mut v, &[0x10, 0x30], 0x40, None);
+        assert_eq!(v, [(0x30, 3), (0x10, 9)], "no model info: nothing recorded");
     }
 
     #[test]
