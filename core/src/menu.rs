@@ -4078,6 +4078,9 @@ pub fn search_remote(text: &str) -> String {
     if out.is_empty() { tr("Nothing matches. Try wanted, car, teleport").into() } else { out.join(" | ") }
 }
 
+/// What devcmd takes (also `/help menu`).
+pub(crate) const DEV_USAGE: &str = "menu up|down|left|right|select|back|open|close|rows | menu goto <section> [row | #id]";
+
 /// devcmd `menu <key>`: up | down | left | right | select | back | open | close | rows, any key
 /// `remote` takes, or `menu goto <section> [row]` (case-insensitive English labels, or `#<id>`
 /// for a row by its number). Lets testers drive HUD, FOV, Cheats and handling Extras rows by script.
@@ -4086,7 +4089,7 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
         ["goto", rest @ ..] if !rest.is_empty() => goto(g, rest),
         ["select"] => remote("run"),
         [k] => remote(k),
-        _ => "usage: menu up|down|left|right|select|back|open|close|rows | menu goto <section> [row | #id]".into(),
+        _ => format!("usage: {DEV_USAGE}"),
     }
 }
 

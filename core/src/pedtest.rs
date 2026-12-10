@@ -240,6 +240,9 @@ fn write_line(text: &str) {
     }
 }
 
+/// What devcmd takes (also `/help pedtest`).
+pub(crate) const USAGE: &str = "pedtest <n> [female|male|any] [seed] | stop | status";
+
 /// devcmd `pedtest ...`.
 pub fn devcmd(g: &Game, w: &[&str]) -> String {
     match w {
@@ -265,7 +268,7 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
             };
             start(g, n, sex, seed)
         }
-        [] => "pedtest <n> [female|male|any] [seed] | stop | status".into(),
+        [] => USAGE.into(),
     }
 }
 

@@ -754,6 +754,10 @@ pub fn gearbox_line(g: &Gearbox) -> String {
     format!("{gears} final {} | {top} | {lim} | {drive} | torque {} N*m", opt(g.final_drive), opt(g.torque))
 }
 
+/// The first part of what devcmd takes; handling_lab and handling_file USAGE are the rest (all of
+/// it is `/help handling`).
+pub(crate) const USAGE: &str = "handling chain | handling dump | handling gears [set <i> <ratio> | preset close|long|stock] [dry]";
+
 /// devcmd `handling chain` | `handling dump`: log the chain, or every mapped field, for the car you
 /// are in (or nearest within 3 m). Read-only. `diff`, `verify` and `preset` go to `handling_lab`.
 pub fn devcmd(g: &Game, args: &[&str]) -> String {
@@ -763,7 +767,7 @@ pub fn devcmd(g: &Game, args: &[&str]) -> String {
         ["gears", rest @ ..] => return gears_cmd(g, rest),
         ["diff" | "verify" | "preset", ..] => return crate::handling_lab::devcmd(g, args),
         ["file" | "fields", ..] => return crate::handling_file::devcmd(g, args),
-        _ => return format!("usage: handling chain | handling dump | handling gears [set <i> <ratio> | preset close|long|stock] [dry] | {} | {}", crate::handling_lab::USAGE, crate::handling_file::USAGE),
+        _ => return format!("usage: {USAGE} | {} | {}", crate::handling_lab::USAGE, crate::handling_file::USAGE),
     };
     let Some(v) = crate::vehx::mine_or_nearest(g, 3.0) else { return "no vehicle within 3 m".into() };
     let m = Live;

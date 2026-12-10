@@ -767,6 +767,9 @@ fn start_args(w: &[&str]) -> Option<(u64, bool)> {
     }
 }
 
+/// What run_line takes (also `/help rob`).
+pub(crate) const USAGE: &str = "rob list|check|status|stop|keep <n>|start <program> [stack] [force]|sched off|sched every <min>|sched hour <h>|sched now|pick rotate|random|<program>|cooldown <min>|reset [program]|tp <program> [force]";
+
 /// One command line, as the file channel and the chat box run it.
 pub(crate) fn run_line(g: &Game, line: &str) -> String {
     let w: Vec<&str> = line.split_whitespace().collect();
@@ -840,7 +843,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             (Some(_), None) => "rob start <program> [stack] [force]".into(),
             (None, _) => format!("no robbery program {name}"),
         },
-        _ => "usage: rob list|check|status|stop|keep <n>|start <program> [stack] [force]|sched off|sched every <min>|sched hour <h>|sched now|pick rotate|random|<program>|cooldown <min>|reset [program]|tp <program> [force]".into(),
+        _ => format!("usage: {USAGE}"),
     }
 }
 

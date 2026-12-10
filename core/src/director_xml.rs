@@ -312,6 +312,28 @@ fn num(n: &Node, k: &str) -> f32 {
     n.text_of(k).and_then(|t| t.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0)
 }
 
+/// The map's plausible bounds, as typed teleports take them (teleports.rs parse_coords): a
+/// placement outside them is a broken file, not a place. Preset positions are relative to you and
+/// fall well inside too.
+const XY_LIMIT: f32 = 20_000.0;
+const Z_LOW: f32 = -500.0;
+const Z_HIGH: f32 = 5_000.0;
+/// An angle beyond 100 turns or an attachment offset beyond 100 m is a broken number too.
+const ANGLE_LIMIT: f32 = 36_000.0;
+const OFFSET_LIMIT: f32 = 100.0;
+
+fn sane_pos(p: [f32; 3]) -> bool {
+    p[0].abs() <= XY_LIMIT && p[1].abs() <= XY_LIMIT && (Z_LOW..=Z_HIGH).contains(&p[2])
+}
+
+fn sane_rot(r: [f32; 3]) -> bool {
+    r.iter().all(|a| a.abs() <= ANGLE_LIMIT)
+}
+
+fn sane_off(o: [f32; 3]) -> bool {
+    o.iter().all(|v| v.abs() <= OFFSET_LIMIT)
+}
+
 fn six(n: &Node) -> ([f32; 3], [f32; 3]) {
     ([num(n, "X"), num(n, "Y"), num(n, "Z")], [num(n, "Pitch"), num(n, "Roll"), num(n, "Yaw")])
 }
@@ -341,6 +363,10 @@ fn placement(p: &Node) -> Option<Placement> {
         return None;
     }
     let (pos, rot) = six(p.child("PositionRotation")?);
+    // absurd but finite numbers (1e30, far off the map) refuse the placement: it counts as bad
+    if !sane_pos(pos) || !sane_rot(rot) {
+        return None;
+    }
     let attach = p.child("Attachment").and_then(|a| {
         let to = a.text_of("AttachedTo").unwrap_or("");
         let on = a.attr("isAttached").map_or(!to.is_empty(), |v| truthy(Some(v)));
@@ -349,6 +375,9 @@ fn placement(p: &Node) -> Option<Placement> {
             PAttach { to: to.to_string(), bone_index: a.text_of("BoneIndex").and_then(|t| t.parse().ok()).unwrap_or(0), bone: a.text_of("BoneName").unwrap_or("").to_string(), off, rot }
         })
     });
+    if attach.as_ref().is_some_and(|a| !sane_off(a.off) || !sane_rot(a.rot)) {
+        return None;
+    }
     Some(Placement { kind, model, hash_name, handle: p.text_of("InitialHandle").unwrap_or("").to_string(), pos,
         rot,
         frozen: truthy(p.text_of("FrozenPos")),
@@ -563,6 +592,23 @@ mod tests {
         assert_eq!((a.to.as_str(), a.bone_index, a.bone.as_str()), ("23042", 28422, ""));
         assert_eq!((a.off, a.rot), ([0.12, 0.0, -0.05], [0.0, 90.0, 0.0]));
         assert_eq!((car.kind, car.model, car.hash_name.as_str(), car.frozen, car.attach.is_none()), (Kind::Vehicle, Some(1_032_823_388), "", true, true));
+    }
+
+    #[test]
+    fn absurd_numbers_refuse_the_placement() {
+        let one = |pr: &str, att: &str| format!("<SpoonerPlacements><Placement><ModelHash>0x1</ModelHash><Type>3</Type><PositionRotation>{pr}</PositionRotation>{att}</Placement></SpoonerPlacements>");
+        let read = |pr: &str, att: &str| read_placements(&one(pr, att)).map(|im| (im.placements.len(), im.bad)).unwrap();
+        let ok = "<X>-1500</X><Y>19999</Y><Z>4</Z><Pitch>0</Pitch><Roll>0</Roll><Yaw>-720</Yaw>";
+        assert_eq!(read(ok, ""), (1, 0), "inside the bounds");
+        for bad in ["<X>1e30</X><Y>0</Y><Z>0</Z>", "<X>0</X><Y>-20001</Y><Z>0</Z>", "<X>0</X><Y>0</Y><Z>-501</Z>", "<X>0</X><Y>0</Y><Z>5001</Z>", "<X>0</X><Y>0</Y><Z>0</Z><Yaw>1e20</Yaw>", "<X>0</X><Y>0</Y><Z>0</Z><Pitch>-36001</Pitch>"] {
+            assert_eq!(read(bad, ""), (0, 1), "{bad}");
+        }
+        let att = |o: &str| format!("<Attachment isAttached=\"true\"><AttachedTo>7</AttachedTo>{o}</Attachment>");
+        assert_eq!(read(ok, &att("<X>0.5</X><Y>0</Y><Z>-1</Z><Roll>90</Roll>")), (1, 0));
+        assert_eq!(read(ok, &att("<X>101</X><Y>0</Y><Z>0</Z>")), (0, 1), "an offset beyond 100 m");
+        assert_eq!(read(ok, &att("<X>0</X><Y>0</Y><Z>0</Z><Yaw>1e9</Yaw>")), (0, 1));
+        // NaN and inf were already read as 0
+        assert_eq!(read("<X>nan</X><Y>inf</Y><Z>0</Z>", ""), (1, 0));
     }
 
     #[test]
