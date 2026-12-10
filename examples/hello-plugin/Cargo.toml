@@ -1,0 +1,15 @@
+[package]
+name = "hello-plugin"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Built on its own, not as part of the worldsmith workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+panic = "unwind"

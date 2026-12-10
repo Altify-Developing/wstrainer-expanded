@@ -2252,6 +2252,21 @@ mod tests {
     }
 
     #[test]
+    fn example_plugin_copies_the_abi_as_it_is() {
+        // examples/hello-plugin copies the 1.0 part of `abi`: every field and type line of its
+        // copy must still be in this file, so the example in docs/PLUGINS.md stays loadable
+        let here = include_str!("plugin.rs");
+        let example = include_str!("../../examples/hello-plugin/src/lib.rs");
+        let abi = &example[example.find("pub mod abi").unwrap()..example.find("use abi::*").unwrap()];
+        let mut n = 0;
+        for line in abi.lines().map(str::trim).filter(|l| l.starts_with("pub ") && !l.starts_with("pub mod") && !l.starts_with("pub const ABI_MINOR")) {
+            assert!(here.contains(line), "examples/hello-plugin has a line plugin.rs no longer has: {line}");
+            n += 1;
+        }
+        assert!(n > 40, "the example's abi copy was not found ({n} lines)");
+    }
+
+    #[test]
     fn abi_1_1_keeps_1_0_plugins() {
         assert_eq!(ABI_VERSION, 1 << 16 | 9);
         assert!(compatible(1 << 16), "a 1.0 plugin still loads");
