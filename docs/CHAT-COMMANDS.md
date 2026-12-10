@@ -52,6 +52,7 @@ Notes:
 | `/tpv` | | `/tpv [x y z [heading]]` | Teleports you with your vehicle. No numbers means the waypoint. |
 | `/tpnear` | | `/tpnear <category>` | Teleports you to the nearest place of a map category. |
 | `/lastcar` | | `/lastcar` | Puts you back into the vehicle you used last, wherever it is: the driver's seat if free, else a free passenger seat. |
+| `/pos` | `/position`, `/positions` | `/pos save\|go\|del <name>`, `/pos rename <old> <new>`, `/pos list` | Named saved positions, kept in `named-positions.txt` beside the settings (up to 50; Reset everything keeps them). `save` stores where you stand, or your car when you are in one (the same name again replaces it). `go` takes you there; in a vehicle the car comes along and is set down on its wheels there. It takes the exact name, else the one name that starts with or contains what you typed; a typo goes nowhere and lists the closest names. `del` and `rename` take the exact name only. Quote names with spaces: `/pos rename "old spot" "new spot"`. Names: 1 to 24 letters, digits, spaces, `_`, `-`, `.`. The 10 numbered slots in Teleport are separate and unchanged. |
 | `/map` | | `/map` | Opens the map overlay (Altify M.A.P plugin). |
 | `/goto` | | `/goto` | Takes you to the selected person, or the nearest within 30 m. |
 | `/bring` | | `/bring` | Brings the selected person, or the nearest within 30 m, to you. |

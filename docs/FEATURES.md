@@ -194,6 +194,8 @@ All untested in game. Built only from game commands and memory the trainer alrea
 
 - **Clock:** World > Clock: one hour forward and Clock: one hour back, or `/time <hh[:mm]>` (to the minute), `/time +1h`, `/time -1h`, `/time +30m`, `/time freeze on|off`; `/time` alone shows the time. Lock time at wins: while it holds an hour, the clock is not set. Not saved (the game keeps its own clock). Status: untested in game.
 
+- **Named positions:** Teleport > Named positions (Save where I stand as a named position, which picks the name Spot 1, Spot 2 and so on, then one row per saved name, the first 12 by name), or `/pos save <name>`, `/pos go <name>`, `/pos list`, `/pos del <name>`, `/pos rename <old> <new>`. Kept in `named-positions.txt` beside the settings (up to 50); Reset everything keeps them. Going there in a vehicle takes the car along, held and set down on its wheels like the landmarks and `/tpv`. A typo goes nowhere and lists the closest names. The 10 numbered slots are unchanged. Status: untested in game.
+
 ## Other additions
 
 These are described as additions in the notes. Status from the same notes:
