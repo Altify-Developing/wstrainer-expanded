@@ -222,6 +222,7 @@ pub fn reset_all(g: &Game) -> String {
     crate::combat::reset_all();
     crate::worldx::reset_all();
     crate::director::reset(g);
+    crate::actions::reset(g);
     crate::handling::restore_all();
     crate::handling_lab::restore_all();
     crate::vehmods::restore_all();
