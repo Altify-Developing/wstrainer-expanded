@@ -1020,6 +1020,25 @@ mod tests {
     }
 
     #[test]
+    fn every_command_and_alias_is_in_the_user_docs() {
+        let doc = include_str!("../../docs/CHAT-COMMANDS.md");
+        // the first column of each table row: the command, then its aliases in the second
+        let rows: Vec<&str> = doc.lines().filter(|l| l.starts_with("| `/")).collect();
+        let listed = |n: &str| {
+            let tag = format!("`/{n}`");
+            rows.iter().any(|r| r.split('|').nth(1).is_some_and(|c| c.trim() == tag) || r.split('|').nth(2).is_some_and(|c| c.split(',').any(|a| a.trim() == tag)))
+        };
+        for c in COMMANDS {
+            assert!(listed(c), "/{c} is missing from docs/CHAT-COMMANDS.md");
+        }
+        for (names, _) in USAGE {
+            for n in *names {
+                assert!(listed(n), "/{n} (in /help) is missing from docs/CHAT-COMMANDS.md");
+            }
+        }
+    }
+
+    #[test]
     fn help_shows_usage_for_every_command_and_alias() {
         for c in COMMANDS {
             let u = help_for(c);
