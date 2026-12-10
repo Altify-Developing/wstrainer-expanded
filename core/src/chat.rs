@@ -303,6 +303,34 @@ pub(crate) fn best_match(names: &[&str], query: &str) -> Option<usize> {
         })
 }
 
+/// For commands that move the player: the exact name, else the one name that starts with the
+/// text, else the one that contains it. The looser tiers of best_match (letters in order, a near
+/// miss) sent `/tp` with a typo to a place nobody asked for; Err holds the three closest names.
+pub(crate) fn strict_match(names: &[&str], query: &str) -> Result<usize, Vec<usize>> {
+    let q = norm(query);
+    let n: Vec<String> = names.iter().map(|s| norm(s)).collect();
+    let closest = |among: Vec<usize>| {
+        let mut v: Vec<(usize, usize)> = among.into_iter().map(|i| (distance(&q, &n[i]).min(distance(&q, &n[i].chars().take(q.chars().count()).collect::<String>()) + 1), i)).collect();
+        v.sort_unstable();
+        v.into_iter().take(3).map(|d| d.1).collect::<Vec<_>>()
+    };
+    if !q.is_empty() {
+        if let Some(i) = n.iter().position(|x| *x == q) {
+            return Ok(i);
+        }
+        let tiers: [&dyn Fn(&str) -> bool; 2] = [&|x| x.starts_with(&q), &|x| x.contains(&q)];
+        for t in tiers {
+            let hits: Vec<usize> = (0..n.len()).filter(|&i| t(&n[i])).collect();
+            match hits.len() {
+                0 => {}
+                1 => return Ok(hits[0]),
+                _ => return Err(closest(hits)),
+            }
+        }
+    }
+    Err(closest((0..n.len()).collect()))
+}
+
 fn list(names: &[&str], filter: &str, what: &str) -> String {
     let f = norm(filter);
     let hits: Vec<&str> = names.iter().copied().filter(|n| f.is_empty() || norm(n).contains(&f)).collect();
@@ -422,7 +450,8 @@ enum Tp {
     Coords([f32; 3]),
     /// Index into teleports::PLACES.
     Place(usize),
-    Unknown,
+    /// No landmark fits: the closest ones (indexes into teleports::PLACES).
+    Unknown(Vec<usize>),
 }
 
 /// Three numbers are a point however they were typed (`1 2 3`, `1,2,3`, `1, 2, 3`): only the
@@ -435,7 +464,7 @@ fn tp_target(args: &[&str]) -> Tp {
             let q = args.join(" ");
             match crate::teleports::parse_coords(&q) {
                 Some(p) => Tp::Coords(p),
-                None => best_match(&crate::teleports::PLACES, &q).map_or(Tp::Unknown, Tp::Place),
+                None => strict_match(&crate::teleports::PLACES, &q).map_or_else(Tp::Unknown, Tp::Place),
             }
         }
     }
@@ -448,7 +477,7 @@ fn teleport(g: &Game, args: &[&str]) -> String {
         Tp::Objective => row(g, "To mission objective"),
         Tp::Coords(p) => crate::teleports::to_point(g, p, &format!("{:.1}, {:.1}, {:.1}", p[0], p[1], p[2])),
         Tp::Place(i) => crate::teleports::go(g, crate::teleports::IDS[i]),
-        Tp::Unknown => format!("no landmark like {}: {}", args.join(" "), crate::teleports::PLACES.join(", ")),
+        Tp::Unknown(c) => tr("no landmark like {query}; closest: {names}").replacen("{query}", &args.join(" "), 1).replacen("{names}", &c.iter().map(|&i| crate::teleports::PLACES[i]).collect::<Vec<_>>().join(", "), 1),
     }
 }
 
@@ -1126,8 +1155,13 @@ mod tests {
         assert_eq!(tp_target(&["100,", "-200.5,", "30"]), Tp::Coords([100.0, -200.5, 30.0]));
         assert_eq!(tp_target(&["100,-200.5", "30"]), Tp::Coords([100.0, -200.5, 30.0]));
         assert_eq!(tp_target(&["strip", "club"]), Tp::Place(crate::teleports::PLACES.iter().position(|p| *p == "Strip club").unwrap()));
-        assert_eq!(tp_target(&["1,2"]), Tp::Unknown);
-        assert_eq!(tp_target(&["zzzzzz"]), Tp::Unknown);
+        assert!(matches!(tp_target(&["1,2"]), Tp::Unknown(_)));
+        assert!(matches!(tp_target(&["zzzzzz"]), Tp::Unknown(c) if c.len() == 3));
+        // a typo no longer teleports: letters in order or a near miss used to pick a place
+        assert!(matches!(tp_target(&["strp", "clb"]), Tp::Unknown(_)));
+        assert!(matches!(tp_target(&["stirp"]), Tp::Unknown(c) if c.contains(&crate::teleports::PLACES.iter().position(|p| *p == "Strip club").unwrap())));
+        assert!(matches!(tp_target(&["safehouse"]), Tp::Unknown(c) if c.len() == 3), "three safehouses: ask which");
+        assert_eq!(tp_target(&["airport"]), Tp::Place(crate::teleports::PLACES.iter().position(|p| *p == "Vice City airport").unwrap()));
     }
 
     #[test]
