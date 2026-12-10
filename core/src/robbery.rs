@@ -398,12 +398,15 @@ fn choose(at: u64) -> Option<usize> {
 
 /// Scheduler fire: loads and starts the chosen robbery off the worker (loading takes seconds).
 fn fire(g: &Game, at: u64) -> String {
+    if let Err(e) = crate::randevents::mission_guard(tr("scheduler"), false) {
+        return e;
+    }
     let Some(i) = choose(at) else { return format!("{}: {}", tr("scheduler"), tr("nothing ready (running, on cooldown or missing)")) };
     let Some(c) = crate::randevents::claim(hash(i)) else { return format!("{}: {}", tr("scheduler"), tr("{name} already starting").replacen("{name}", TARGETS[i].1, 1)) };
     let g = *g;
     let queued = crate::background(move || {
         let _c = c;
-        log!("robbery: scheduled: {}", start(Some(&g), i, DEFAULT_STACK));
+        log!("robbery: scheduled: {}", start(Some(&g), i, DEFAULT_STACK, false));
     });
     if queued { format!("{}: {}", tr("scheduler"), tr("starting {name}").replacen("{name}", TARGETS[i].1, 1)) } else { format!("{}: {}", tr("scheduler"), tr("unloading")) }
 }
@@ -460,8 +463,12 @@ pub fn index(name: &str) -> Option<usize> {
 
 /// With a Game, loads the program first through the events loader (pinned async request);
 /// without one (the keep-running tick) it only starts programs that are already resident.
-pub fn start(g: Option<&Game>, i: usize, stack: u64) -> String {
+pub fn start(g: Option<&Game>, i: usize, stack: u64, force: bool) -> String {
     let (kind, name) = (kind_name(TARGETS[i].0), TARGETS[i].1);
+    // the same mission check as the events: menu rows, scheduler, keep running and rob start
+    if let Err(e) = crate::randevents::mission_guard(name, force) {
+        return format!("{kind} {e}");
+    }
     let h = hash(i);
     if crate::stopping() {
         return format!("{kind} {name}: {}", tr("unloading, not started"));
@@ -600,11 +607,14 @@ pub fn activate(g: &Game, t: usize) -> String {
         RESET_CD => reset_cooldown(None),
         STATUS => refresh(),
         t @ FIRST..END => {
+            if let Err(e) = crate::randevents::mission_guard(TARGETS[t - FIRST].1, false) {
+                return e;
+            }
             let Some(c) = crate::randevents::claim(hash(t - FIRST)) else { return tr("{name} is already starting").replacen("{name}", TARGETS[t - FIRST].1, 1) };
             let g = *g;
             crate::background(move || {
                 let _c = c;
-                log!("robbery: {}", start(Some(&g), t - FIRST, DEFAULT_STACK));
+                log!("robbery: {}", start(Some(&g), t - FIRST, DEFAULT_STACK, false));
             });
             tr("starting {name}...").replacen("{name}", TARGETS[t - FIRST].1, 1)
         }
@@ -622,7 +632,8 @@ pub fn tick(g: &Game) {
 
 fn keep_tick() {
     let want = KEEP_N.load(Ordering::Relaxed);
-    if want == 0 || crate::stopping() {
+    // nothing is restarted while a mission runs (start would refuse each one anyway)
+    if want == 0 || crate::stopping() || crate::mission::running() {
         return;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
@@ -640,7 +651,7 @@ fn keep_tick() {
         if started().iter().any(|s| s.0 == i) {
             continue;
         }
-        if crate::lang::english(|| start(None, i, DEFAULT_STACK)).contains("started (") {
+        if crate::lang::english(|| start(None, i, DEFAULT_STACK, false)).contains("started (") {
             have += 1;
         }
     }
@@ -663,6 +674,20 @@ pub fn devcmd_file(g: &Game) {
         let out = run_line(g, line);
         log!("robcmd: {line} -> {out}");
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// What follows `rob start <program>`: an optional stack number, then an optional `force`.
+/// Anything else is refused (a mistyped stack used to start with the default one).
+fn start_args(w: &[&str]) -> Option<(u64, bool)> {
+    let (w, force) = match w.split_last() {
+        Some((&"force", rest)) => (rest, true),
+        _ => (w, false),
+    };
+    match w {
+        [] => Some((DEFAULT_STACK, force)),
+        [s] => s.parse().ok().map(|s| (s, force)),
+        _ => None,
     }
 }
 
@@ -718,10 +743,14 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             }
             _ => "minutes 0 to 1440".into(),
         },
-        ["rob", "tp", name] => match index(name) {
-            Some(i) => match crate::randevents::spots(TARGETS[i].1).first() {
-                Some(&p) => crate::teleports::to_point(g, p, TARGETS[i].1),
-                None => format!("{}: no spot in eventspots.txt", TARGETS[i].1),
+        ["rob", "tp", name, f @ ..] if matches!(f, [] | ["force"]) => match index(name) {
+            Some(i) => match (crate::randevents::mission_guard(TARGETS[i].1, !f.is_empty()), crate::randevents::spots(TARGETS[i].1).first()) {
+                (Err(e), _) => e,
+                (Ok(()), Some(&p)) => {
+                    crate::randevents::remember_here(g);
+                    format!("{}; {}", crate::teleports::to_point(g, p, TARGETS[i].1), crate::randevents::back_note())
+                }
+                (Ok(()), None) => format!("{}: no spot in eventspots.txt", TARGETS[i].1),
             },
             None => format!("no robbery program {name}"),
         },
@@ -730,11 +759,12 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             Some(i) => reset_cooldown(Some(i)),
             None => format!("no robbery program {name}"),
         },
-        ["rob", "start", name, rest @ ..] => match index(name) {
-            Some(i) => start(Some(g), i, rest.first().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_STACK)),
-            None => format!("no robbery program {name}"),
+        ["rob", "start", name, rest @ ..] => match (index(name), start_args(rest)) {
+            (Some(i), Some((stack, force))) => start(Some(g), i, stack, force),
+            (Some(_), None) => "rob start <program> [stack] [force]".into(),
+            (None, _) => format!("no robbery program {name}"),
         },
-        _ => "usage: rob list|check|status|stop|keep <n>|start <program> [stack]|sched off|sched every <min>|sched hour <h>|sched now|pick rotate|random|<program>|cooldown <min>|reset [program]|tp <program>".into(),
+        _ => "usage: rob list|check|status|stop|keep <n>|start <program> [stack] [force]|sched off|sched every <min>|sched hour <h>|sched now|pick rotate|random|<program>|cooldown <min>|reset [program]|tp <program> [force]".into(),
     }
 }
 
@@ -797,6 +827,24 @@ mod tests {
         assert_eq!(super::cycle(5, &super::EVERYS, false), 120);
         assert_eq!(super::cycle(7, &super::EVERYS, true), 10);
         assert_eq!(super::cycle(7, &super::EVERYS, false), 5);
+    }
+
+    #[test]
+    fn robberies_have_the_mission_check_and_strict_arguments() {
+        use super::start_args;
+        assert_eq!(start_args(&[]), Some((super::DEFAULT_STACK, false)));
+        assert_eq!(start_args(&["force"]), Some((super::DEFAULT_STACK, true)));
+        assert_eq!(start_args(&["7", "force"]), Some((7, true)));
+        assert_eq!(start_args(&["7x"]), None, "a typo starts nothing");
+        assert_eq!(start_args(&["7", "8"]), None);
+        // start (menu rows, scheduler, keep running, rob start), the scheduler and rob tp check
+        let src = include_str!("robbery.rs");
+        for f in ["pub fn start(", "fn fire(", "pub fn activate("] {
+            let at = src.find(f).unwrap();
+            let body = &src[at..at + src[at..].find("\n}").unwrap()];
+            assert!(body.contains("mission_guard("), "{f}");
+        }
+        assert!(src.contains("[\"rob\", \"tp\", name, f @ ..]"));
     }
 
     #[test]
