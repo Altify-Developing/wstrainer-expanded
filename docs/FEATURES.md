@@ -48,7 +48,7 @@ A row ending in `: on` or `: off` is a switch. A row with a value is a slider: L
 | Reset every menu choice | Menu > Reset everything (press twice). It also stops events and robberies, dismisses guards and puts back handling, paint and player extras. Saved positions and cars stay. |
 | Unload the trainer for this session | Menu > Unload worldsmith (press twice). |
 | Undo skin, walk, mood or criminal profile | Clear skin; set `game`; pick Natural. |
-| Let frozen people go | People > Nearby people > Release. |
+| Let frozen people go | People > Nearby people: pick Release with Left / Right, then press the row. |
 | Stop actions, poses, scenes, events, robberies | Stop actions; Stop workout / pose; Stop event (`/event stop`); Stop robberies I started (`/rob stop`). |
 | Go back after an event or robbery teleport | `/event back` (with the vehicle you are in). |
 | Remove saved files | Delete `saved-vehicles.txt`, `landmarks.txt`, `director-quick.txt` / `.xml` and `handling-*.toml` beside `worldsmith.log`. |
@@ -88,7 +88,7 @@ Cannot be undone: Empty the bank, Remove an owned car, what Delete gun hits, Kil
 
 ## Handling and gears
 
-- **Use:** Vehicles > Handling (values of the car you are in, presets, reset), plus Engine power, Top speed boost, Speed limit, Car gravity, Top gear, Livery, Gearbox and drive info, Save handling to file, Load handling file. Chat: `/gears`, `/gears set <i> <r>`, `/gears preset close|long|stock`, `/handling ...`.
+- **Use:** Vehicles > Handling: the values of the car you are in, presets and reset, and on the same page Engine power, Top speed boost, Speed limit, Car gravity, Top gear, Livery, Gearbox and drive info, Save handling to file, Load handling file. Chat: `/gears`, `/gears set <i> <r>`, `/gears preset close|long|stock`, `/handling ...`.
 - **Status:** reading values is log only (checked on three cars). Writing handling and gears is switched off in this build: those rows and `/gears set` only write a plan to the log. The engine power, top speed, speed limit, gravity, top gear, livery and file rows are untested.
 - **Limits:** handling is shared by every car of the same model. A livery change cannot be undone. Stock values are taken the first time a car is seen.
 
@@ -167,8 +167,8 @@ All untested in game unless noted.
 - **Player:** Force field (`/forcefield`), Kill yourself (`/kill`), Ragdoll me.
 - **Weapons:** Weapon loadout slot, Save my weapons to the loadout slot, Give me the loadout in the slot (`/loadout save|load <1-3>`), Airstrike gun (`/airstrike`), give weapons to people near you (`/giveall`).
 - **World:** Time scale (`/timescale`), Snow (`/snow`; may do nothing in this map), Lightning flash (`/lightning`), Screen filter, Screen effect, Waves.
-- **Vehicle tuning:** Auto flip (`/flip auto`), Stop the car dead (`/stop` in a car), Car hop (`/hop`), Vehicle guns, Vehicle gun type.
-- **Vehicle controls:** Windows down or up (`/windows`), Car radio on or off, Radio next track.
+- **Vehicles > Vehicle tuning:** Auto-flip (`/flip auto`), Stop the car dead (`/stop` in a car), Car hop (`/hop`), Vehicle guns, Vehicle gun type.
+- **Vehicles > Controls:** Windows down / Windows up (`/windows`), Car radio on / off, Radio: next track.
 - **Teleport:** Get into the nearest vehicle (`/getin`). Seen working in the log.
 
 ## Other additions

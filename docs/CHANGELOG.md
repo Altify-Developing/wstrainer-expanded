@@ -26,6 +26,8 @@ The biggest day: every side branch was merged into main.
 
 **New menus and features.** People > Actions (the game's own scenarios and animations), anim scenes and paired scenes, workouts, custom poses and group activities; the Director (place, move, attach, group, undo, Menyoo XML import and export); height; skin states; Story > Robberies; World > Random events with 218 event programs; street racers; player, vehicle and weapon extras; weapon attachments; licence plate text; walk styles and facial moods; a large handling editor (reading only; writes stay switched off until checked live); trainer extras (force field, loadouts, time scale, airstrike gun and more); Story actions (pass mission, reveal map, max skills) behind the save guard.
 
+**Ported from upstream.** Upstream worldsmith's game event hooks, weapons module, vehicle customise, flying car, My music, weather, time, speed and camera tools, body shape, number values and people pages were ported into the fork, and every language was filled in again.
+
 **Chat and plugins.** The chat box with slash commands. A plugin API for loadable DLLs; the map and the Lua console moved out of the core into the Altify M.A.P and Altify Lua Executor plugins. Spawned cars count as your own and can be called back. Freeroam mode and the `perf` counters.
 
 **Save guard.** Block game saves is saved in settings and on by default, and blocked saves are reported as done so no error dialog shows.
