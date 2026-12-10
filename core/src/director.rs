@@ -1732,6 +1732,10 @@ fn save(name: &str) -> String {
 
 fn load(g: &Game, name: &str) -> String {
     let Some(path) = file(name) else { return tr("bad name").into() };
+    // a scene of MAX_ITEMS lines is a few KB: a huge file is not read into memory whole
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > director_xml::MAX_BYTES) {
+        return tr("{path}: larger than {n} MB").replacen("{path}", &path.display().to_string(), 1).replacen("{n}", &(director_xml::MAX_BYTES >> 20).to_string(), 1);
+    }
     let Ok(text) = std::fs::read_to_string(&path) else { return tr("no {name}").replacen("{name}", &path.display().to_string(), 1) };
     clear(g);
     let (recs, atts, bad) = parse_scene(&text);
