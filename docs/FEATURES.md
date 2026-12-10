@@ -204,6 +204,12 @@ All untested in game. Built only from game commands and memory the trainer alrea
 
 - **Help pages and search:** `/help` now shows the command list a page at a time (`/help 2`, `/help 3` ...; each page fits the chat), and `/help search <word>` (or `/help find`) lists every command whose name, alias or usage text holds the words typed. `/help <command>` is unchanged. Status: untested in game (unit tested).
 
+## Trainer parity (part 5)
+
+All untested in game. Built only from game commands and memory the trainer already uses elsewhere.
+
+- **Named outfits:** Character & body > Clothes > Named outfits (Save what I wear as a named outfit, which picks the name Outfit 1, Outfit 2 and so on, then one row per saved outfit, the first 12 by name; Enter wears it), or `/outfit save <name>`, `/outfit load <name>`, `/outfit list`, `/outfit del <name>`, `/outfit rename <old> <new>`. An outfit keeps the pieces you wear (read the way the plugin API's player look reads them, body parts left out) and the character model it was saved on. Wearing it puts its pieces on, then takes off what you wear that is not in it, so you are never bare in between; nothing else about your body changes. It is refused on another character (the answer names both) and while your clothes are off. Kept in `named-outfits.txt` beside the settings (up to 40); Reset everything keeps them. Load, delete and rename take the exact name; a typo lists the closest names. Status: untested in game.
+
 ## Other additions
 
 These are described as additions in the notes. Status from the same notes:

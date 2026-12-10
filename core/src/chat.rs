@@ -49,12 +49,12 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 110] = [
+const COMMANDS: [&str; 111] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "callcar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "face", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
     "passmission", "skipobj", "unlock", "maxskills", "nosave", "freeroam", "perf",
     // dev verbs (bodyscale::run_line, director, moves, ...)
-    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds", "spawnopt", "runspeed", "swimspeed", "pos", "fav", "macro", "panic",
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds", "spawnopt", "runspeed", "swimspeed", "pos", "fav", "macro", "panic", "outfit",
 ];
 
 const HELP: [&str; 10] = [
@@ -62,7 +62,7 @@ const HELP: [&str; 10] = [
     "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /fav add|spawn|del|list, /spawnopt, /callcar [list|n], /dv, /fix, /clean, /flip",
     "/panic (stops every trainer effect now), /heal, /armor, /god, /revive, /wanted <0-5> [hold], /noclip, /freeze, /weather <type>, /time <hh[:mm]>|+1h|-1h|freeze on|off, /giveweapon, /ammo, /runspeed <1.1-2>, /swimspeed <1.2-2.4>",
-    "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
+    "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /outfit save|load|del <name>, /outfit rename <old> <new>, /outfit list, /spawnped <model>, /event, /rob, /combat",
     "/bind <key> <command>, /unbind <key>, /binds, /macro <name> = cmd ; wait 500 ; cmd, /macro run|del <name>, /macro list, /me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
     "/flip auto, /loadout save|load|name <n>, /loadout list, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /seat [n], /door <door>, /cruise [km/h], /speedo both|kmh|mph, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
     "/sky, /skyv (300 m up; in vehicle), /tpv [x y z [heading]] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /lastcar, /pos save|go|del <name>, /pos rename <old> <new>, /pos list, /map (Altify M.A.P)",
@@ -798,6 +798,7 @@ fn run(g: &Game, line: &str) -> String {
         ("fav" | "favs" | "favourite" | "favorite", _) => crate::trainerq::fav_cmd(g, rest),
         ("macro" | "macros", _) => crate::trainerq::macro_cmd(rest),
         ("panic", _) => crate::trainerq::panic(g),
+        ("outfit" | "outfits", _) => crate::trainerp::outfit_cmd(g, rest),
         ("runspeed", _) => crate::trainerq::speed_cmd(false, rest),
         ("swimspeed", _) => crate::trainerq::speed_cmd(true, rest),
         ("attach", [] | ["list"]) => crate::weaponmods::devcmd(&["attach", "list"]),
@@ -904,6 +905,7 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["height"], "/height <k> | partner <k> | selected <k> | near <k> | off"),
     (&["undress"], "/undress"),
     (&["dress"], "/dress: back into your clothes"),
+    (&["outfit", "outfits"], "/outfit save|load|del <name>, /outfit rename <old> <new>, /outfit list: named outfits, kept per character (quote names with spaces; one saved on another character is not put on)"),
     (&["walk"], "/walk <style>: no style lists them"),
     (&["mood"], "/mood <mood>: no mood lists them"),
     (&["event"], "/event list | start <name> | stop ..."),
