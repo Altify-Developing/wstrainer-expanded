@@ -14,7 +14,7 @@ See [FEATURES.md](FEATURES.md) for what has been tested.
 
 ## Installing a plugin
 
-1. Find the folder that holds `worldsmith.log`. With CNF Larp that is `mods\worldsmith` in the launcher's data folder. Other launchers use the trainer's data folder (by default `%LOCALAPPDATA%\worldsmith`).
+1. Find the folder that holds `worldsmith.log`: the trainer's data folder, the same for every launcher. It is `%WORLDSMITH_DATA_DIR%` if that variable is set, else `%LOCALAPPDATA%\worldsmith` (the usual case), else `%USERPROFILE%\AppData\LocalLow\worldsmith`, else a `worldsmith` folder next to the trainer's DLL. See [INSTALL.md](../INSTALL.md#the-trainers-data-folder).
 2. Make a `plugins` folder in it if there is none.
 3. Copy the plugin's `.dll` into `plugins`.
 4. Start the game, or reload the trainer core.
