@@ -75,6 +75,7 @@ mod puppetclips;
 mod people;
 mod perf;
 mod freeroam;
+mod frontend;
 mod player;
 mod positions;
 mod props;
