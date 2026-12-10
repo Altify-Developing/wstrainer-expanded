@@ -633,11 +633,16 @@ pub fn tick(g: &Game) {
 fn keep_tick() {
     let want = KEEP_N.load(Ordering::Relaxed);
     // nothing is restarted while a mission runs (start would refuse each one anyway)
-    if want == 0 || crate::stopping() || crate::mission::running() {
+    if want == 0 || crate::stopping() {
         return;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     if now.saturating_sub(LAST.load(Ordering::Relaxed)) < 30 {
+        return;
+    }
+    // after the 30 s check: off the script thread the mission check asks the script threads
+    // and may wait half a second
+    if crate::mission::running() {
         return;
     }
     LAST.store(now, Ordering::Relaxed);
