@@ -509,6 +509,7 @@ pub fn reset_auto() {
 
 /// Worker tick: the auto random event.
 pub fn tick(g: &Game) {
+    crate::eventlaunch::tick(g);
     let m = AUTO_MIN.load(Ordering::Relaxed);
     if m == 0 || crate::stopping() {
         return;
@@ -673,6 +674,8 @@ pub fn start(g: &Game, i: usize, stack: u64) -> String {
 /// Menu Stop, Reset everything and unload. The list is taken on the script thread; if the job
 /// does not run, the list is kept for the next try.
 pub fn stop_all() -> String {
+    // an event the game launched for `event start` ends by the game's own hand once it is let go
+    let let_go = crate::eventlaunch::release("event stop");
     let r = st::call_for(WAIT, || {
         let ids = std::mem::take(&mut *started());
         let mut n = 0;
@@ -685,7 +688,7 @@ pub fn stop_all() -> String {
         n
     });
     match r {
-        Some(n) => tr("stopped {n} event(s)").replacen("{n}", &n.to_string(), 1),
+        Some(n) => tr("stopped {n} event(s)").replacen("{n}", &(n + usize::from(let_go && n == 0)).to_string(), 1),
         None => tr("events not stopped, script thread busy ({n} kept)").replacen("{n}", &started().len().to_string(), 1),
     }
 }
@@ -808,6 +811,28 @@ pub(crate) fn threads_of(g: &Game, h: u64) -> Option<Vec<u32>> {
     }).collect())
 }
 
+/// Read-only: (thread id, program hash) of every live script thread. None: build not recognised.
+pub(crate) fn all_threads(g: &Game) -> Option<Vec<(u32, u32)>> {
+    use crate::mem::read;
+    let b = g.base;
+    if !store_ok(b) {
+        return None;
+    }
+    let (arr, n) = (read::<u64>(b + THREAD_TABLE)?, read::<u16>(b + THREAD_TABLE + 8)?);
+    if n == 0 || n > 256 {
+        return None;
+    }
+    Some((0..u64::from(n)).filter_map(|i| {
+        let t = read::<u64>(arr + i * 8)?;
+        let id = read::<u32>(t + 0x348)?;
+        (id != 0 && read::<u8>(t + 0x344)? != 0).then_some((id, read::<u32>(t + 0x2B8)?))
+    }).collect())
+}
+
+fn program_name(h: u32) -> String {
+    EVENTS.iter().find(|e| program_hash(e.1) == h).map_or_else(|| format!("{h:#x}"), |e| format!("{} {h:#x}", e.1))
+}
+
 /// `event go <name>`: the game starts these programs itself (from world-point data, with a context
 /// object we cannot build) when the player reaches the event's point. So: request the program,
 /// teleport to its spot (eventspots.txt, else a locations.json name match; repeats go to the
@@ -859,8 +884,9 @@ pub fn go(g: &Game, i: usize) -> String {
 
 /// `event start`: the game's own trigger loop launches one definition of the program (see
 /// eventlaunch.rs), then the same read-only thread watch as `go`. `i` is the event's row when the
-/// target was given by name: its threads then go on the started list, so Stop event ends them.
+/// target was given by name.
 fn launch(g: &Game, i: Option<usize>, label: &str, h: u32, nth: usize) -> String {
+    let before = all_threads(g).unwrap_or_default();
     let made = match crate::eventlaunch::start(g, label, h, nth) {
         Ok(s) => s,
         Err(e) => {
@@ -868,26 +894,75 @@ fn launch(g: &Game, i: Option<usize>, label: &str, h: u32, nth: usize) -> String
             return e;
         }
     };
-    log!("events: start: {made}");
+    log!("events: start: {made}; context flags {:#x}", crate::eventlaunch::context_flags(g).unwrap_or(0));
     let (h, t0) = (u64::from(h), Instant::now());
     let mut seen = None;
+    // what else the game did with the instance: threads that were not there before, and the
+    // instance's own bytes whenever they change (read only, for the log)
+    let mut fresh: Vec<(u32, u32)> = Vec::new();
+    let (mut bytes, mut gone) = (Vec::new(), None);
     while t0.elapsed() < Duration::from_secs(20) {
+        for t in all_threads(g).unwrap_or_default() {
+            if !before.contains(&t) && !fresh.contains(&t) {
+                log!("events: start: new thread {} runs {} at {:.1} s", t.0, program_name(t.1), t0.elapsed().as_secs_f32());
+                fresh.push(t);
+            }
+        }
+        if let Some((at, live, b)) = crate::eventlaunch::last_instance(g) {
+            if b != bytes {
+                log!("events: start: instance {at:#x} at {:.1} s: {}", t0.elapsed().as_secs_f32(), b.chunks(4).map(|c| c.iter().rev().map(|x| format!("{x:02x}")).collect::<String>()).collect::<Vec<_>>().join(" "));
+                bytes = b;
+            }
+            if !live && gone.is_none() {
+                gone = Some(t0.elapsed().as_secs_f32());
+                log!("events: start: instance {at:#x} left the live table at {:.1} s, failed test {:?}, context flags {:#x}", t0.elapsed().as_secs_f32(), crate::eventlaunch::last_reason(), crate::eventlaunch::context_flags(g).unwrap_or(0));
+            }
+        }
         if let Some(v) = threads_of(g, h).filter(|v| !v.is_empty()) {
             seen = Some(v);
             break;
         }
-        if !crate::nap(Duration::from_millis(250)) {
+        if !crate::nap(Duration::from_millis(100)) {
             break;
         }
     }
     let out = match seen {
         Some(v) => {
-            if let Some(i) = i {
-                started().extend(v.iter().map(|&t| (i, u64::from(t))));
-            }
+            // not put on the started list: Stop event and unload let go of the hold, and the
+            // game then ends the event itself, cleaning up what its program made. Ending the
+            // thread from here would leave that behind.
+            let _ = i;
+            // for the log: how long the program stays (an event that ends at once did not find
+            // what it needs), read only, at most 3 minutes
+            let (g2, v2, name) = (*g, v.clone(), label.to_string());
+            crate::background(move || {
+                let t1 = Instant::now();
+                let (mut bytes, mut gone) = (Vec::new(), false);
+                while t1.elapsed() < Duration::from_secs(180) && crate::nap(Duration::from_millis(250)) {
+                    if let Some((at, live, b)) = crate::eventlaunch::last_instance(&g2) {
+                        if b != bytes {
+                            log!("events: watch {name}: instance {at:#x} at {:.1} s: {}", t1.elapsed().as_secs_f32(), b.chunks(4).map(|c| c.iter().rev().map(|x| format!("{x:02x}")).collect::<String>()).collect::<Vec<_>>().join(" "));
+                            bytes = b;
+                        }
+                        if !live && !gone {
+                            gone = true;
+                            log!("events: watch {name}: the instance left the live table after {:.1} s (failed test {:?})", t1.elapsed().as_secs_f32(), crate::eventlaunch::last_reason());
+                        }
+                    }
+                    if threads_of(&g2, h).is_some_and(|now| !v2.iter().any(|t| now.contains(t))) {
+                        log!("events: watch {name}: the program ended after {:.1} s", t1.elapsed().as_secs_f32());
+                        return;
+                    }
+                }
+                log!("events: watch {name}: the program still runs after {:.0} s", t1.elapsed().as_secs_f32());
+            });
             format!("{made}; program running (thread {v:?}) after {:.1} s", t0.elapsed().as_secs_f32())
         }
-        None => format!("{made}; no thread of the program within 20 s"),
+        None => format!(
+            "{made}; no thread of the program within 20 s{}{}",
+            gone.map(|s| format!("; the instance ended after {s:.1} s (failed test {})", crate::eventlaunch::last_reason().unwrap_or(0))).unwrap_or_default(),
+            if fresh.is_empty() { String::new() } else { format!("; new threads: {}", fresh.iter().map(|t| program_name(t.1)).collect::<Vec<_>>().join(", ")) },
+        ),
     };
     log!("events: start: {out}");
     out
@@ -952,6 +1027,17 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             },
             None => format!("no event {name}"),
         },
+        ["event", "dump", h] => match h.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) {
+            Some(h) => crate::eventlaunch::dump(g, h),
+            None => "event dump 0x<definition name hash>".into(),
+        },
+        ["event", "running"] => match all_threads(g) {
+            Some(v) => {
+                let ours: Vec<String> = v.iter().filter(|t| EVENTS.iter().any(|e| program_hash(e.1) == t.1)).map(|t| format!("{} (thread {})", program_name(t.1), t.0)).collect();
+                format!("{} script threads, {} of events{}{}", v.len(), ours.len(), if ours.is_empty() { "" } else { ": " }, ours.join(", "))
+            }
+            None => "cannot read the threads in this game build".into(),
+        },
         ["event", "defs", rest @ ..] => match crate::eventlaunch::parse_pick(rest) {
             Ok(p) => {
                 let h = match &p {
@@ -984,7 +1070,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             Some(i) => start(g, i, rest.first().and_then(|s| parse_entry(s)).unwrap_or(DEFAULT_STACK)),
             None => format!("no event {name}"),
         },
-        _ => "usage: event list|stop|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|go <name>|entries <name>|defs [name|0x hash|near [m]]|start <name|0x hash> [which]|<name> [entry, decimal or 0x hex]".into(),
+        _ => "usage: event list|stop|running|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|go <name>|entries <name>|defs [name|0x hash|near [m]]|start <name|0x hash> [which]|<name> [entry, decimal or 0x hex]".into(),
     }
 }
 
