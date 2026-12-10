@@ -1259,7 +1259,6 @@ fn land(ped: [u64; 2]) {
 const PED_COMPONENT_51: u64 = 0x04DA_6540;
 const PED_COMPONENT_51_CODE: [u8; 8] = [0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d];
 const RUN_MULTIPLIER: u64 = 0x1C0;
-const FAST_RUN_MULT: f32 = 1.5;
 static RUN_HELD: std::sync::Mutex<Option<(u64, f32)>> = std::sync::Mutex::new(None);
 static RUN_NEXT: AtomicU64 = AtomicU64::new(0);
 static RUN_GAME: std::sync::Mutex<Option<crate::locate::Game>> = std::sync::Mutex::new(None);
@@ -1300,8 +1299,10 @@ pub fn run_tick(g: &crate::locate::Game) {
     if held.is_none_or(|(a, _)| a != at) {
         *held = Some((at, cur));
     }
-    if cur != FAST_RUN_MULT {
-        put_run(at, FAST_RUN_MULT);
+    // the speed is the Fast run speed slider's (trainerq.rs), 1.1 to 2.0
+    let want = crate::trainerq::run_mult();
+    if cur != want {
+        put_run(at, want);
     }
 }
 

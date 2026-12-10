@@ -116,6 +116,7 @@ mod posetune;
 mod trainerx;
 mod trainerfx;
 mod trainerz;
+mod trainerq;
 mod tpx;
 mod racers;
 mod locations;

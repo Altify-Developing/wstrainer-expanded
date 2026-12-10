@@ -56,6 +56,7 @@ fn current() -> String {
 ", u8::from(crate::nosave::held()))
         + &crate::freeroam::to_settings()
         + &crate::trainerz::to_settings()
+        + &crate::trainerq::to_settings()
 }
 
 fn reputation() -> String {
@@ -164,6 +165,7 @@ pub fn load(g: &Game) {
     crate::nosave::set_hold(get("nosave") != Some("0"));
     crate::freeroam::from_settings(g, get("freeroam"));
     crate::trainerz::from_settings(&|k| get(k).map(str::to_string));
+    crate::trainerq::from_settings(&|k| get(k).map(str::to_string));
     let fkey = |k: &str| get(k).and_then(|v| u16::from_str_radix(v, 16).ok()).filter(|v| (0x70..=0x7b).contains(v));
     if let (Some(o), Some(a)) = (fkey("key_open"), fkey("key_act"))
         && o != a

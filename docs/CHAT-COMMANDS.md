@@ -93,6 +93,8 @@ Notes:
 | `/god` | | `/god` | God mode on or off. |
 | `/wanted` | | `/wanted [<0-5> [hold]\|off]` | Shows your wanted level, or sets it (0 clears it). `hold` puts it back to that level every second until `/wanted off`; the hold is saved. Never wanted wins over a hold. |
 | `/noclip` | `/fly` | `/noclip` | Noclip on or off. |
+| `/runspeed` | | `/runspeed [1.1-2]` | Sets how fast the Fast run switch makes you run, 1.1x to 2x (the nearest of 1.1, 1.25, 1.5, 1.75, 2). Saved. Nothing shows the speed. |
+| `/swimspeed` | | `/swimspeed [1.2-2.4]` | Sets how fast the Fast swim switch makes you swim, 1.2x to 2.4x (the nearest of 1.2, 1.5, 1.8, 2.1, 2.4). Saved. Nothing shows the speed. |
 | `/kill` | | `/kill` | You die and respawn. |
 | `/forcefield` | | `/forcefield` | Pushes people and cars away from you, on or off. |
 | `/size` | | `/size <part> <k>` | Sets the size of one body part (name or number; `face_<part>` for the face). |
