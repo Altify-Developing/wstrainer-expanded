@@ -51,13 +51,16 @@ static HOLD: AtomicBool = AtomicBool::new(false);
 /// Freeroam mode's own hold (freeroam.rs): separate from the menu switch, so leaving freeroam
 /// never drops a hold the player set, and the player's switch never drops freeroam's.
 static HOLD_FREEROAM: AtomicBool = AtomicBool::new(false);
-/// Events' own holds, one bit each (EVENT_INSTANCE, EVENT_PROGRAMS): saves stay blocked while an
-/// event we forced or hold is alive, so a half finished event is never written into the save.
+/// Events' and robberies' own holds, one bit each (EVENT_INSTANCE, EVENT_PROGRAMS,
+/// ROBBERY_PROGRAMS): saves stay blocked while an event or robbery we forced or hold is alive, so
+/// a half finished one is never written into the save.
 static HOLD_EVENT: AtomicU8 = AtomicU8::new(0);
 /// eventlaunch.rs: an `event start` arming or holding an instance.
 pub const EVENT_INSTANCE: u8 = 1;
 /// events.rs: event programs we started that still run.
 pub const EVENT_PROGRAMS: u8 = 2;
+/// robbery.rs: robbery programs we started that still run (the same kind of hold as events).
+pub const ROBBERY_PROGRAMS: u8 = 4;
 static UNTIL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
 fn stub(back: u64) -> Vec<u8> {
