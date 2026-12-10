@@ -255,8 +255,22 @@ fn shown() -> Vec<String> {
 pub fn tick(g: &Game) {
     let Some(line) = chat().pending.pop_front() else { return };
     let out = crate::guard("chat command", || run(g, &line));
-    log!("chat: {line} -> {}", out.replace('\n', " | "));
+    let (l, o) = loggable(&line, &out);
+    log!("chat: {l} -> {}", o.replace('\n', " | "));
     say(&out);
+}
+
+/// What the log may keep of a command line and its answer: a multiplayer /host or /join carries a
+/// pass, and a bare /host answers with the pass it made, so neither reaches the log in clear.
+pub fn loggable(line: &str, out: &str) -> (String, String) {
+    let t = line.trim_start();
+    let t = t.strip_prefix("chat ").unwrap_or(t).trim_start();
+    let t = t.strip_prefix('/').unwrap_or(t);
+    let verb = t.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    if verb == "host" || verb == "join" {
+        return (format!("/{verb} (pass not logged)"), "(answer not logged: it can hold the pass)".into());
+    }
+    (line.to_string(), out.to_string())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1267,6 +1281,17 @@ mod tests {
         assert_eq!(KEY.load(Ordering::Relaxed), SLASH);
         from_settings(Some("5"));
         assert_eq!(KEY.load(Ordering::Relaxed), SLASH, "out of range ignored");
+    }
+
+    #[test]
+    fn passes_stay_out_of_the_log() {
+        for l in ["/host", "/host tall quiet river", "host secret words", "chat /join abc def 127.0.0.1", "/JOIN x"] {
+            let (line, out) = loggable(l, "opening your world with the pass tall quiet river");
+            assert!(!line.contains("tall") && !line.contains("secret") && !line.contains("abc") && !line.contains(" x"), "{l}: {line}");
+            assert!(!out.contains("tall"), "{l}: {out}");
+        }
+        assert_eq!(loggable("/players", "1 player"), ("/players".to_string(), "1 player".to_string()));
+        assert_eq!(loggable("racers status", "none").0, "racers status");
     }
 
     #[test]
