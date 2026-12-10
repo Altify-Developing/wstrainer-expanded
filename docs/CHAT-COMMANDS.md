@@ -60,7 +60,7 @@ Notes:
 | `/car` | `/spawn`, `/veh` | `/car <model>` | Spawns a car in front of you. |
 | `/givecar` | | `/givecar <model>` | Spawns a car and seats you in it. |
 | `/callcar` | | `/callcar [list\|n]` | Your newest (or nth) spawned car drives to you. |
-| `/dv` | `/delveh` | `/dv` | Deletes the car you are in, or the nearest within 6 m. |
+| `/dv` | `/delveh` | `/dv [force]` | Deletes the car you are in, or the nearest within 6 m. Refused during a mission unless you add `force`. |
 | `/fix` | `/repair` | `/fix` | Repairs your vehicle. |
 | `/clean` | | `/clean` | Turns "always clean vehicle" on or off. |
 | `/dirty` | | `/dirty` | Makes your vehicle filthy. |
