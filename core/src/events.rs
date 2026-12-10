@@ -1056,6 +1056,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             }
             None => format!("no event {name}"),
         },
+        ["event", "scene", rest @ ..] => crate::eventlaunch::scene(g, rest.first().and_then(|r| r.parse::<f32>().ok()).filter(|r| (5.0..=400.0).contains(r)).unwrap_or(60.0), match rest { [_, x, y] => x.parse::<f32>().ok().zip(y.parse::<f32>().ok()).map(|(x, y)| [x, y]), _ => None }),
         ["event", "stop"] => stop_all(),
         ["event", "spots"] => format!("{} programs with spots", load_spots()),
         ["event", "random"] => start_bg(g, random_event(g), Duration::ZERO, false),
@@ -1092,6 +1093,10 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
         ["event", "dump", h] => match h.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) {
             Some(h) => crate::eventlaunch::dump(g, h),
             None => "event dump 0x<definition name hash>".into(),
+        },
+        ["event", "running", "all"] => match all_threads(g) {
+            Some(v) => format!("{} script threads: {}", v.len(), v.iter().map(|t| format!("{} ({})", program_name(t.1), t.0)).collect::<Vec<_>>().join(", ")),
+            None => "cannot read the threads in this game build".into(),
         },
         ["event", "running"] => match all_threads(g) {
             Some(v) => {
@@ -1134,7 +1139,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             Some(i) => start(g, i, rest.first().and_then(|s| parse_entry(s)).unwrap_or(DEFAULT_STACK)),
             None => format!("no event {name}"),
         },
-        _ => "usage: event list|stop|running|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|go <name>|entries <name>|defs [name|0x hash|near [m]]|map <name>|start <name|0x hash> [which] [force]|<name> [entry, decimal or 0x hex]".into(),
+        _ => "usage: event list|stop|running [all]|scene [m [x y]]|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|go <name>|entries <name>|defs [name|0x hash|near [m]]|map <name>|start <name|0x hash> [which] [force]|<name> [entry, decimal or 0x hex]".into(),
     }
 }
 
