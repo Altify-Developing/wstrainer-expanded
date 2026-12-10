@@ -8,6 +8,7 @@
 //! Scene entries play anim scenes (strip club dances, robots) through scene.rs.
 
 use crate::lang::tr;
+use crate::log;
 use crate::locate::Game;
 use crate::scriptthread::{self as st, PLAYER_PED_ID, native};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -912,8 +913,14 @@ fn puppet_kind(g: &Game, kind: Kind, ped: u64) -> Kind {
     .flatten()
     .unwrap_or(false);
     match crate::puppetclips::clip_dict(h, male) {
-        Some(d) => Anim(joaat(d), joaat("base"), LOOP | if crate::puppetclips::on_ground(d) { GROUND } else { 0 }),
-        None => kind,
+        Some(d) => {
+            log!("actions: puppet scenario {h:#x} as the clip {d} base (male {male})");
+            Anim(joaat(d), joaat("base"), LOOP | if crate::puppetclips::on_ground(d) { GROUND } else { 0 })
+        }
+        None => {
+            log!("actions: puppet scenario {h:#x} has no clip, started as a scenario");
+            kind
+        }
     }
 }
 
