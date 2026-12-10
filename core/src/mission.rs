@@ -60,25 +60,25 @@ pub fn skip_unguarded() -> String {
     send(SKIP_STAGE)
 }
 
-/// Whether some running script takes the mission event (a mission is on).
+/// Whether a mission is running. Always false for now, with what the scripts say logged.
+///
+/// The old check (does the calling thread's program take the mission event) ran on the worker,
+/// where it read the worker's own thread storage and once called through a stray pointer: the
+/// round 20 crash on `event start`. Asked of the script threads instead, it is no signal either:
+/// the story flow, random events, robberies and ambient area programs all take the mission event
+/// (round 20: 0x33CD097C at home, 0xAB25EE93 by the strip club), so every event start, `event tp`
+/// and `event back` was refused in free roam. Until a real mission signal is found this answers
+/// "no mission", as the old check did in practice, and logs when a program outside those lists
+/// takes the event, to find one.
 pub fn running() -> bool {
-    if st::on_script_thread() {
-        return mission_thread();
-    }
-    // owns_event reads the calling thread's script context: on the worker (event, robbery and
-    // freeroam guards) it took a stray pointer from the worker's own thread storage and called
-    // through it, which crashed the game (round 20, `event start`). The script threads answer
-    // instead: one that takes the mission event runs this empty job within a few frames.
-    let t = st::call_in(0, mission_thread, MISSION_ASK, || ()).map_or(0, |(_, t)| t);
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    if LAST.swap(t, Ordering::Relaxed) != t {
-        if t == 0 {
-            log!("mission: no script thread takes the mission event");
-        } else {
-            log!("mission: script thread {t} takes the mission event (a mission is running)");
+    if !st::on_script_thread() {
+        let t = st::call_in(0, mission_thread, MISSION_ASK, || ()).map_or(0, |(_, t)| t);
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        if t != 0 && LAST.swap(t, Ordering::Relaxed) != t {
+            log!("mission: script thread {t} takes the mission event (not treated as a mission: no reliable signal yet)");
         }
     }
-    t != 0
+    false
 }
 
 /// The story flow program (`story000`): it runs all the time and takes the mission event too,

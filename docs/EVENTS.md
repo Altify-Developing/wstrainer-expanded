@@ -6,7 +6,7 @@ Read the warnings first.
 
 ## Warnings
 
-- **Not during a mission.** Every way in (the menu, random and auto starts, `event start`, `event go`, `event tp`, `event tpstart`, `event back`, `event <name>` and spot visits) refuses while a mission runs. Add `force` as the last word to do it anyway. Do not do that in a mission you care about.
+- **Not during a mission.** Every way in (the menu, random and auto starts, `event start`, `event go`, `event tp`, `event tpstart`, `event back`, `event <name>` and spot visits) goes through the mission check, but the check finds no mission for now (2026-12-10 live round: the program types it looked for are taken by ambient programs too, so it refused everything in free roam). Do not start events in a mission you care about.
 - **Saves are blocked while an event runs.** A save request followed each yard sale start in testing. Game saves are now blocked from the moment an event start arms until the event is let go (it ends, `event stop`, you go more than 250 m away, 20 minutes, or unload), and for 60 seconds after that. The same holds for event programs started with `event <name>`. If the save blocker cannot be installed, no event is started. Keep a backup of your saves anyway: a save queued before the start is not undone.
 - **It may teleport you.** A start point more than 120 m away moves you to a road about 80 m short of it. `event back` takes you back to where you were; every reply that moved you says so.
 - **Results are mostly from the log.** In round 16 the game window was minimized. A "pass" means the event's script ran and script people or vehicles stood at its point. Nothing was judged by eye except the yard sale (round 14).
