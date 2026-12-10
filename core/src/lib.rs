@@ -115,6 +115,7 @@ mod phone;
 mod posetune;
 mod trainerx;
 mod trainerfx;
+mod trainerz;
 mod tpx;
 mod racers;
 mod locations;
