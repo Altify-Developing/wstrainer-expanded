@@ -6,7 +6,7 @@ Read the warnings first.
 
 ## Warnings
 
-- **Not during a mission.** `event start` and the menu refuse while a mission runs. `event start <name> force` starts it anyway. Do not do that in a mission you care about. Some ways in (`event go`, `event tpstart`, `event <name>`, and events reached by a spot visit) have no mission check at all.
+- **Not during a mission.** Every way in (the menu, random and auto starts, `event start`, `event go`, `event tp`, `event tpstart`, `event back`, `event <name>` and spot visits) refuses while a mission runs. Add `force` as the last word to do it anyway. Do not do that in a mission you care about.
 - **Keep game saves blocked.** A save request followed each yard sale start in testing. Turn on Story > Block game saves (or `/nosave`) before you play with events, and keep a backup of your saves. The events code does not block saves by itself.
 - **It may teleport you.** A start point more than 120 m away moves you to a road about 80 m short of it.
 - **Results are mostly from the log.** In round 16 the game window was minimized. A "pass" means the event's script ran and script people or vehicles stood at its point. Nothing was judged by eye except the yard sale (round 14).
