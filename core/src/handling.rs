@@ -123,6 +123,7 @@ const EXTRA_NAMES: [&str; 7] = ["Gravity", "Power multiplier", "Top-speed overri
 // natives (the native table)
 const GET_VEHICLE_PED_IS_USING: u64 = 0xE5D1_5782_9F6B_52FE;
 const SET_VEHICLE_GRAVITY: u64 = 0x588A_DBCC_60B3_3179;
+const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
 const SET_VEHICLE_CHEAT_POWER_INCREASE: u64 = 0xAD41_E5E7_3182_066B;
 const SET_OVERRIDE_VEHICLE_MAX_SPEED: u64 = 0xA647_5879_07CC_C565;
 const SET_VEHICLE_REDUCE_GRIP: u64 = 0x1196_3553_6CC8_6D8E;
@@ -197,7 +198,15 @@ struct State {
     page: usize,
     preset: usize,
     x: Extra,
+    /// Cars an Extras row changed, with a bit per physics row (gravity, power, top speed, grip,
+    /// tyres) that differs from the game's; put back by `restore_all` on the cars still there.
+    cars: Vec<([u64; 2], u8)>,
 }
+
+/// What the game gives a car; the Extras rows start here and go back here on reset and unload.
+const STOCK_X: Extra = Extra { gravity: true, power: 1.0, vmax: 0.0, grip: false, burst: true, livery: -1, colour: 0 };
+/// Cars remembered for the Extras undo; the oldest is dropped past this.
+const MAX_CARS: usize = 16;
 
 static S: Mutex<State> = Mutex::new(State {
     game: None,
@@ -209,7 +218,8 @@ static S: Mutex<State> = Mutex::new(State {
     guards: Vec::new(),
     page: 0,
     preset: 0,
-    x: Extra { gravity: true, power: 1.0, vmax: 0.0, grip: false, burst: true, livery: -1, colour: 0 },
+    x: STOCK_X,
+    cars: Vec::new(),
 });
 
 fn f32_at(b: &[u8], o: usize) -> f32 {
@@ -686,22 +696,93 @@ fn extra_label(x: &Extra, r: usize) -> String {
     format!("{} ?: {v}", tr(n))
 }
 
-fn car_native(id: u64, rest: Vec<u64>) -> bool {
+/// The native on the car you are using; the car's handle when it ran.
+fn car_native(id: u64, rest: Vec<u64>) -> Option<[u64; 2]> {
     crate::scriptthread::call(move || {
         let p = native(PLAYER_PED_ID, &[])?;
         let v = native(GET_VEHICLE_PED_IS_USING, &[p[0], p[1], 0]).filter(|r| r[0] != 0)?;
-        native(id, &[&[v[0], v[1]][..], &rest].concat())
+        native(id, &[&[v[0], v[1]][..], &rest].concat())?;
+        Some([v[0], v[1]])
     })
     .flatten()
-    .is_some()
+}
+
+/// Bits of the physics rows (gravity, power, top speed, grip, tyres) that differ from the game's.
+fn changed_bits(x: &Extra) -> u8 {
+    let d = [x.gravity != STOCK_X.gravity, x.power != STOCK_X.power, x.vmax != STOCK_X.vmax, x.grip != STOCK_X.grip, x.burst != STOCK_X.burst];
+    d.iter().enumerate().fold(0, |m, (i, &b)| m | (u8::from(b) << i))
+}
+
+/// Remember that `car` now has the rows in `bits` changed (a row back at the game's value is
+/// forgotten). A car with nothing left changed is dropped; the list never grows past MAX_CARS.
+fn note_car(cars: &mut Vec<([u64; 2], u8)>, car: [u64; 2], bits: u8, row: usize) {
+    let row_bit = if row < 5 { 1u8 << row } else { 0 };
+    let i = match cars.iter().position(|c| c.0 == car) {
+        Some(i) => i,
+        None => {
+            cars.push((car, 0));
+            cars.len() - 1
+        }
+    };
+    cars[i].1 = (cars[i].1 & !row_bit) | (bits & row_bit);
+    if cars[i].1 == 0 {
+        cars.remove(i);
+    }
+    while cars.len() > MAX_CARS {
+        cars.remove(0);
+    }
+}
+
+/// The natives that put the rows in `bits` back to the game's values.
+fn undo_calls(bits: u8) -> Vec<(u64, Vec<u64>)> {
+    let all = [
+        (SET_VEHICLE_GRAVITY, vec![u64::from(STOCK_X.gravity)]),
+        (SET_VEHICLE_CHEAT_POWER_INCREASE, vec![fbits(STOCK_X.power)]),
+        (SET_OVERRIDE_VEHICLE_MAX_SPEED, vec![fbits(STOCK_X.vmax)]),
+        (SET_VEHICLE_REDUCE_GRIP, vec![u64::from(STOCK_X.grip)]),
+        (SET_VEHICLE_TYRES_CAN_BURST, vec![u64::from(STOCK_X.burst)]),
+    ];
+    all.into_iter().enumerate().filter(|(i, _)| bits & (1 << i) != 0).map(|(_, c)| c).collect()
+}
+
+/// Reset everything and unload: the Extras rows show the game's values again, and every car they
+/// changed that is still in the game gets the game's gravity, power, top speed, grip and tyres back.
+fn restore_extras() {
+    let cars = {
+        let mut s = S.lock().unwrap();
+        s.x = STOCK_X;
+        std::mem::take(&mut s.cars)
+    };
+    if cars.is_empty() {
+        return;
+    }
+    let n = crate::scriptthread::call(move || {
+        let mut n = 0;
+        for (car, bits) in cars {
+            if car[0] == 0 || native(DOES_ENTITY_EXIST, &car).is_none_or(|r| r[0] & 0xff == 0) {
+                continue;
+            }
+            for (id, rest) in undo_calls(bits) {
+                native(id, &[&car[..], &rest].concat());
+            }
+            n += 1;
+        }
+        n
+    });
+    log!("handling: extras put back on {} car(s)", n.map_or("no (script thread closed)".to_string(), |n| n.to_string()));
 }
 
 fn fbits(v: f32) -> u64 {
     u64::from(v.to_bits())
 }
 
-fn step_extra(x: &mut Extra, r: usize, up: bool) -> String {
-    step_extra_with(x, r, up, car_native)
+fn step_extra(x: &mut Extra, r: usize, up: bool) -> (String, Option<[u64; 2]>) {
+    let mut car = None;
+    let out = step_extra_with(x, r, up, |id, rest| {
+        car = car_native(id, rest);
+        car.is_some()
+    });
+    (out, car)
 }
 
 /// One Extras row step: the next value goes to the car through `send`, and is kept in `x` only
@@ -816,8 +897,12 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
     };
     if let Some(mut x) = extra {
         // script-thread commands: run without S held, store the new values after
-        let out = step_extra(&mut x, k - 1, up);
-        S.lock().unwrap().x = x;
+        let (out, car) = step_extra(&mut x, k - 1, up);
+        let mut s = S.lock().unwrap();
+        s.x = x;
+        if let Some(car) = car {
+            note_car(&mut s.cars, car, changed_bits(&x), k - 1);
+        }
         return out;
     }
     // ask the script thread for your car before taking S: the overlay thread's labels wait on S
@@ -885,6 +970,7 @@ pub fn step(g: &Game, i: usize, up: bool) -> String {
 /// same checks as any write. A block that changed outside the editor is left as it is (logged).
 pub fn restore_all() {
     crate::handling_gears::restore_all();
+    restore_extras();
     let mut s = S.lock().unwrap();
     for g in s.guards.iter_mut() {
         let p = diff_patches(&g.expect, &g.stock, g.pair, &g.locked);
@@ -981,8 +1067,7 @@ mod tests {
 
     #[test]
     fn extras_change_only_when_the_car_takes_them() {
-        let start = Extra { gravity: true, power: 1.0, vmax: 0.0, grip: false, burst: true, livery: -1, colour: 0 };
-        let mut x = start;
+        let mut x = STOCK_X;
         // on foot: every row says so and nothing moves, so the next press in a car is not a no-op
         for r in 0..7 {
             assert_eq!(step_extra_with(&mut x, r, true, |_, _| false), tr("get in a car first"));
@@ -1003,6 +1088,41 @@ mod tests {
         step_extra_with(&mut x, 6, false, |_, _| true);
         assert_eq!(x.colour, COLOURS.len() - 1);
         assert_eq!(step_extra_with(&mut x, 7, true, |_, _| panic!("no row 7")), "");
+    }
+
+    #[test]
+    fn extras_undo_only_what_each_car_still_has_changed() {
+        let (a, b) = ([0x100, 0], [0x200, 0]);
+        let mut cars = Vec::new();
+        let mut x = STOCK_X;
+        x.gravity = false;
+        note_car(&mut cars, a, changed_bits(&x), 0);
+        x.power = 2.0;
+        note_car(&mut cars, a, changed_bits(&x), 1);
+        assert_eq!(cars, [(a, 0b11)]);
+        // the same rows on another car: that car only has power changed by its own press
+        note_car(&mut cars, b, changed_bits(&x), 1);
+        assert_eq!(cars, [(a, 0b11), (b, 0b10)]);
+        // gravity back on in car a: only power is left to undo there
+        x.gravity = true;
+        note_car(&mut cars, a, changed_bits(&x), 0);
+        assert_eq!(cars, [(a, 0b10), (b, 0b10)]);
+        // livery and colour are not undone, and do not add a car
+        note_car(&mut cars, [0x300, 0], changed_bits(&x) & 0, 5);
+        assert_eq!(cars.len(), 2);
+        // power back to 1x in car b: nothing left there
+        x.power = 1.0;
+        note_car(&mut cars, b, changed_bits(&x), 1);
+        assert_eq!(cars, [(a, 0b10)]);
+        let calls = undo_calls(0b10);
+        assert_eq!(calls, [(SET_VEHICLE_CHEAT_POWER_INCREASE, vec![u64::from(1.0f32.to_bits())])]);
+        assert_eq!(undo_calls(0b1_1111).len(), 5);
+        assert!(undo_calls(0b1_1111).contains(&(SET_VEHICLE_TYRES_CAN_BURST, vec![1])));
+        for i in 0..40 {
+            note_car(&mut cars, [0x1000 + i, 0], 1, 0);
+        }
+        assert_eq!(cars.len(), MAX_CARS);
+        assert_eq!(cars.last().unwrap().0, [0x1000 + 39, 0]);
     }
 
     /// A synthetic the previous game-layout CHandlingData (every field mid-range, V-like core values) that should pass.
