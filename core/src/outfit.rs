@@ -218,6 +218,11 @@ pub fn note_player(g: &Game) {
     }
 }
 
+/// Your model as the menu last saw it (0 before it has).
+pub fn noted_player_model() -> u64 {
+    PLAYER_MODEL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn active() -> bool {
     my_file().is_some_and(|p| p.exists())
 }
@@ -235,6 +240,38 @@ pub fn worn_kits(g: &Game, e: u64) -> Vec<(u32, u32)> {
 /// Puts kits on a ped, the last first (as put_back does). How many went on.
 pub fn wear_kits(g: &Game, ped: [u64; 2], kits: &[(u32, u32)]) -> usize {
     kits.iter().rev().filter(|&&(kit, var)| put_on(g, ped, REQUEST_OUTFIT_FOR_PED_FROM_KIT, 1, move |t| vec![ped[0], ped[1], u64::from(kit), u64::from(var), 0, u64::from(t)])).count()
+}
+
+/// You: your ped's address and script handle (as /undress finds you).
+pub fn me(g: &Game) -> Option<(u64, [u64; 2])> {
+    target(g, true).map(|(e, h, _)| (e, h))
+}
+
+/// The model key clothes are kept by (the clothes-off file's, swap-aware).
+pub fn model_key(e: u64) -> u64 {
+    model_of(e)
+}
+
+/// Changes the ped at `e` into exactly `kits`: they go on first (each replaces what its slot
+/// held), then the worn pieces not among them come off, so the ped is never bare in between.
+/// Body parts are left alone and no detail is added. (pieces put on, pieces taken off)
+pub fn change_into(g: &Game, e: u64, ped: [u64; 2], kits: &[(u32, u32)]) -> (usize, usize) {
+    let on = wear_kits(g, ped, kits);
+    crate::nap(std::time::Duration::from_millis(300));
+    let extra = not_in(&garments(g, e), kits);
+    let off: Vec<u32> = extra.iter().map(|x| x.0).collect();
+    let n = off.len();
+    crate::scriptthread::call(move || off.iter().for_each(|&k| {
+        native(REMOVE_OUTFIT_KIT_FROM_PED, &[ped[0], ped[1], u64::from(k)]);
+    }));
+    crate::bodyscale::outfit_changed(e);
+    (on, n)
+}
+
+/// The worn pieces whose kit is not in `keep` (a kit worn in another variant stays: it went on
+/// from the list).
+fn not_in(worn: &[(u32, u32)], keep: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    worn.iter().copied().filter(|w| !keep.iter().any(|k| k.0 == w.0)).collect()
 }
 
 pub fn undress(g: &Game, e: u64, ped: [u64; 2]) -> usize {
@@ -1135,6 +1172,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn change_into_takes_off_only_kits_not_saved() {
+        let worn = [(1, 10), (2, 20), (3, 30)];
+        assert_eq!(super::not_in(&worn, &[(1, 11), (3, 30)]), [(2, 20)], "kit 1 in another variant stays: it went on from the list");
+        assert!(super::not_in(&worn, &worn).is_empty());
+        assert_eq!(super::not_in(&worn, &[]), worn);
     }
 
     #[test]

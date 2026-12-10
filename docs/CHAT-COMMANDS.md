@@ -106,6 +106,7 @@ Notes:
 | `/height` | | `/height <k> \| partner <k> \| selected <k> \| near <k> \| off` | Sets a height factor for you, your partner, the selected or nearest person, or turns it off. |
 | `/undress` | | `/undress` | Takes your clothes off. |
 | `/dress` | | `/dress` | Puts your clothes back on. |
+| `/outfit` | `/outfits` | `/outfit save\|load\|del <name>`, `/outfit rename <old> <new>`, `/outfit list` | Named outfits, kept in `named-outfits.txt` beside the settings (up to 40; Reset everything keeps them). `save` keeps every piece you wear now (body parts left out) with the character you are; the same name again replaces it. `load` puts the pieces on and then takes off whatever you wear that is not in the outfit; it is refused on another character than the one it was saved on, and while your clothes are off (`/dress` first). `load`, `del` and `rename` take the exact name only; a typo lists the closest names. `list` marks outfits saved on another character. Quote names with spaces. Names: 1 to 24 letters, digits, spaces, `_`, `-`, `.`. Also Character & body > Clothes > Named outfits. |
 | `/restore` | | `/restore` | Puts every changed outfit back. |
 | `/playas` | | `/playas <model hex> <name>` | Plays as another character model. |
 | `/spawnped` | `/ped` | `/spawnped <model>` | Spawns a person (names from ped-models.tsv). |

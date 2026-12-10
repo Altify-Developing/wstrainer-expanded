@@ -97,6 +97,7 @@ mod trainerx;
 mod trainerfx;
 mod trainerz;
 mod trainerq;
+mod trainerp;
 mod tpx;
 mod racers;
 mod locations;
