@@ -7,7 +7,7 @@ Read the warnings first.
 ## Warnings
 
 - **Not during a mission.** Every way in (the menu, random and auto starts, `event start`, `event go`, `event tp`, `event tpstart`, `event back`, `event <name>` and spot visits) refuses while a mission runs. Add `force` as the last word to do it anyway. Do not do that in a mission you care about.
-- **Keep game saves blocked.** A save request followed each yard sale start in testing. Turn on Story > Block game saves (or `/nosave`) before you play with events, and keep a backup of your saves. The events code does not block saves by itself.
+- **Saves are blocked while an event runs.** A save request followed each yard sale start in testing. Game saves are now blocked from the moment an event start arms until the event is let go (it ends, `event stop`, you go more than 250 m away, 20 minutes, or unload), and for 60 seconds after that. The same holds for event programs started with `event <name>`. If the save blocker cannot be installed, no event is started. Keep a backup of your saves anyway: a save queued before the start is not undone.
 - **It may teleport you.** A start point more than 120 m away moves you to a road about 80 m short of it.
 - **Results are mostly from the log.** In round 16 the game window was minimized. A "pass" means the event's script ran and script people or vehicles stood at its point. Nothing was judged by eye except the yard sale (round 14).
 - **`force` is not tested in game.** Its cooldown lift and restore never ran live.

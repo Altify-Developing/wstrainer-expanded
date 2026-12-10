@@ -123,6 +123,9 @@ const END_TEST: u8 = 15;
 /// How long `event stop` waits for the game to take the instance down.
 const END_WAIT: Duration = Duration::from_secs(15);
 const HOLD_FOR: Duration = Duration::from_secs(20 * 60);
+/// How long saves stay blocked after a held event is let go (stop, timeout, the player left):
+/// the game takes the event down over the next seconds (END_WAIT), and its leftovers with it.
+pub(crate) const SAVE_GRACE: u64 = 60;
 const HOLD_RANGE: f32 = 250.0;
 
 struct Held {
@@ -749,6 +752,7 @@ static EPOCH: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn release(why: &str) -> bool {
     HOLD.store(0, Ordering::SeqCst);
     restore_cooldowns();
+    let _ = crate::nosave::hold_for_event(crate::nosave::EVENT_INSTANCE, false, SAVE_GRACE);
     let h = HELD.lock().unwrap_or_else(|p| p.into_inner()).take();
     if let Some(h) = &h {
         log!("events: hold on instance {:#x} released after {:.1} s: {why}", h.inst, h.since.elapsed().as_secs_f32());
@@ -1103,8 +1107,13 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
             // any way out without a held instance (an error, a stop, a panic in between) lets go
             // of the hold and puts lifted cooldowns back: a hold set before the instance existed
             // was left behind by a panic, with nothing to end it
-            if HELD.lock().unwrap_or_else(|p| p.into_inner()).is_none() && HOLD.swap(0, Ordering::SeqCst) != 0 {
+            let held = HELD.lock().unwrap_or_else(|p| p.into_inner()).is_some();
+            if !held && HOLD.swap(0, Ordering::SeqCst) != 0 {
                 restore_cooldowns();
+            }
+            // no instance held: the save guard this start put up goes down after the grace
+            if !held {
+                let _ = crate::nosave::hold_for_event(crate::nosave::EVENT_INSTANCE, false, SAVE_GRACE);
             }
             BUSY.store(false, Ordering::SeqCst);
         }
@@ -1126,6 +1135,10 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
     };
     if let Some(i) = active(&Live, g.base, &d).map_err(|e| e.to_string())? {
         return Err(format!("{name}: already active (instance {i:#x})"));
+    }
+    // saves are blocked while the event is held: without the save hooks nothing is started
+    if !crate::nosave::install() {
+        return Err(format!("{name}: {}", crate::lang::tr("not done: the save blocker could not be installed, so nothing was changed")));
     }
     let mut moved = String::new();
     if let Some(reach) = travel {
@@ -1153,6 +1166,8 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
     if called_off() {
         return Err(format!("{moved}{name}: stopped before it was armed"));
     }
+    // game saves blocked from before the instance exists until it is let go (release)
+    crate::nosave::hold_for_event(crate::nosave::EVENT_INSTANCE, true, 0).map_err(|e| format!("{moved}{name}: {e}"))?;
     // an `event stop` of this definition still waiting for its last instance to go must not end
     // the new one
     let _ = END.compare_exchange(now.at, 0, Ordering::SeqCst, Ordering::SeqCst);
