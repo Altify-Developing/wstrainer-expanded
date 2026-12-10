@@ -70,6 +70,16 @@ pub fn skip_unguarded() -> String {
 /// and `event back` was refused in free roam. Until a real mission signal is found this answers
 /// "no mission", as the old check did in practice, and logs when a program outside those lists
 /// takes the event, to find one.
+///
+/// Round 21 (live, `event mission` probe, sampled in free roam, during a started yard sale, with
+/// the ambient atmmugging robbery running, and at all 32 blipped mission starts): no candidate
+/// tells a mission apart yet. SET_MISSION_FLAG has no getter and its handler only locks and calls
+/// on (no flag byte in reach); the mission HUD bytes (+0x192 31, +0x197 0, +0x1B8 1, +0x1BC 0),
+/// the two mission HUD getters (0) and the GPS route slots (only slot 4) read the same in all
+/// those states; and programs from the mission start list (survivalcompoundtrap, motelrecoverrent,
+/// syntheticslab, dealercontact, mechaniccontact, aftermathkeysstash) run in free roam, so a
+/// program list would refuse events there. No mission could be started by script to sample the
+/// inside of one, so this stays "no mission".
 pub fn running() -> bool {
     if !st::on_script_thread() {
         let t = st::call_in(0, mission_thread, MISSION_ASK, || ()).map_or(0, |(_, t)| t);
