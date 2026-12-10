@@ -428,6 +428,10 @@ pub fn reset() {
     ON.store(0, Ordering::Relaxed);
     SCALE_K.store(0, Ordering::Relaxed);
     SNOW_K.store(0, Ordering::Relaxed);
+    // airstrike explosions still queued would go off after the reset
+    let mut s = STATE.lock().unwrap();
+    s.strikes.clear();
+    (s.strike_left, s.strike_seen) = (0, None);
 }
 
 /// Unload: put back time scale and snow now.
@@ -623,7 +627,9 @@ mod tests {
         assert_eq!(slider(TIME_SCALE), Some((Some(3), SCALES.len())));
         set_snow(SNOWS.len() + 1);
         assert_eq!(SNOW_K.load(Ordering::Relaxed), 1);
+        STATE.lock().unwrap().strikes.push((Instant::now() + Duration::from_secs(1), [1.0, 2.0, 3.0]));
         reset();
+        assert!(STATE.lock().unwrap().strikes.is_empty(), "no queued airstrike goes off after Reset everything");
         assert_eq!(ON.load(Ordering::Relaxed), 0);
         assert_eq!(SCALE_K.load(Ordering::Relaxed), 0);
         assert!(IDS.iter().all(|&i| !label(i).is_empty() && !help(i).is_empty()));
