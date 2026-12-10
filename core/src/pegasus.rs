@@ -162,7 +162,8 @@ pub fn call_back(g: &Game, arg: &str) -> String {
     let car = cars[k].clone();
     let Ok(ped) = crate::game::player_ped(g) else { return tr("no player").into() };
     let (Some(p), Some(rot)) = (crate::game::world_position(ped), crate::mem::read::<[[f32; 4]; 3]>(ped + 0x40)) else { return tr("no player").into() };
-    let f = [rot[1][0], rot[1][1]];
+    // read from game memory: made a unit vector, or north, so a bad matrix cannot send the car to NaN
+    let f = crate::racers::flat_forward(Some([rot[1][0], rot[1][1]]));
     if crate::game::world_position(car.veh).is_some_and(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < HERE) {
         return tr("your spawned car is right here").into();
     }
@@ -220,5 +221,18 @@ mod tests {
     fn first_spot_is_behind() {
         let s = spots([0.0, 0.0, 0.0], [0.0, 1.0]);
         assert!(s[0][1] < 0.0 && s[0][0].abs() < 1e-3);
+    }
+
+    #[test]
+    fn spots_stay_finite_and_away_for_a_bad_matrix() {
+        // what call_back now does with a forward vector read from a broken or tilted matrix
+        for raw in [[f32::NAN, f32::NAN], [0.0, 0.0], [0.0, 0.2], [3.0, 4.0]] {
+            let f = crate::racers::flat_forward(Some(raw));
+            for s in spots([10.0, 20.0, 5.0], f) {
+                assert!(s.iter().all(|c| c.is_finite()), "{raw:?}");
+                let d = (s[0] - 10.0).hypot(s[1] - 20.0);
+                assert!((AWAY - 0.01..=AWAY * 1.7 + 0.01).contains(&d), "{raw:?}: {d}");
+            }
+        }
     }
 }

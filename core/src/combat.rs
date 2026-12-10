@@ -374,10 +374,20 @@ fn ai_damage_send(want: Option<f32>, set: Option<f32>, orig: Option<f32>, frame:
 
 /// Unload: the frame no longer runs, so put the damage modifiers back now.
 pub fn shutdown() {
-    let ai = {
+    let (ai, calmed) = {
         let mut s = STATE.lock().unwrap();
-        s.ai_set.take().map(|_| s.ai_orig.filter(|o| (0.0..=1.0).contains(o)).unwrap_or(1.0))
+        (s.ai_set.take().map(|_| s.ai_orig.filter(|o| (0.0..=1.0).contains(o)).unwrap_or(1.0)), std::mem::take(&mut s.calmed))
     };
+    // Enemies miss: the frame that would give them their accuracy back no longer runs
+    if !calmed.is_empty() {
+        crate::scriptthread::call(move || {
+            for (p, acc) in calmed {
+                if yes(DOES_ENTITY_EXIST, &p) {
+                    native(SET_PED_ACCURACY, &[p[0], p[1], acc]);
+                }
+            }
+        });
+    }
     if let Some(v) = ai {
         crate::scriptthread::call(move || {
             native(SET_AI_WEAPON_DAMAGE_MODIFIER, &[f(v)]);
@@ -851,6 +861,14 @@ mod tests {
     }
 
     #[test]
+    fn unload_takes_the_calmed_peds_to_restore() {
+        STATE.lock().unwrap().calmed = vec![([7, 0], 55)];
+        // no script thread in tests: the restore job is not run, but the list is handed over
+        shutdown();
+        assert!(STATE.lock().unwrap().calmed.is_empty(), "the peds go to the restore job, not left for a frame that never comes");
+    }
+
+    #[test]
     fn fresh_skips_done() {
         let (a, b, c) = ([1, 0], [2, 0], [3, 0]);
         assert_eq!(fresh(&[a, b, c], &[b]), vec![a, c]);
@@ -862,6 +880,29 @@ mod tests {
         assert_eq!(INPUT_ATTACK, 0x07CE_1E61);
         assert_eq!(joaat("INPUT_SKIP_CUTSCENE"), 0xCDC4_E4E9);
         assert_eq!(BONES[0].1, 0x34C5_3E77);
+    }
+
+    #[test]
+    fn aim_math_round_trips() {
+        for a in [-720.0f32, -540.0, -180.0, -0.5, 0.0, 179.9, 180.0, 359.0, 1e4] {
+            let w = wrap(a);
+            assert!((-180.0..180.0).contains(&w), "{a} -> {w}");
+            assert!(((w - a).rem_euclid(360.0)).min((a - w).rem_euclid(360.0)) < 1e-2, "{a} -> {w}: same direction");
+        }
+        // a direction and its angles agree both ways (heading -170..170, pitch -80..80)
+        for h in (-170..=170).step_by(34) {
+            for p in (-80..=80).step_by(20) {
+                let (h2, p2) = angles(dir_of(h as f32, p as f32));
+                assert!(wrap(h2 - h as f32).abs() < 1e-2 && (p2 - p as f32).abs() < 1e-2, "{h} {p}: {h2} {p2}");
+            }
+        }
+        // the rows' tables: every step has a label, the multipliers grow, the AI ones stay in 0..1
+        assert!(DAMAGES.windows(2).all(|w| w[0].0 < w[1].0) && DAMAGES[1..].iter().all(|d| !d.1.is_empty()));
+        assert!(AI_DAMAGES.windows(2).all(|w| w[0].0 > w[1].0) && AI_DAMAGES[1..].iter().all(|d| !d.1.is_empty()));
+        assert!(FOVS.windows(2).all(|w| w[0] < w[1]) && SMOOTHS.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(IDS.len(), END - BASE - 1, "every row but the damage slider is a listed id");
+        assert!(!IDS.contains(&DAMAGE) && IDS.iter().all(|&i| (BASE..END).contains(&i)));
+        assert!(NAMES.iter().all(|n| switch_name(n.1).is_some()));
     }
 
     #[test]

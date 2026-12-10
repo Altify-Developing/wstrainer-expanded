@@ -353,6 +353,25 @@ mod tests {
     }
 
     #[test]
+    fn effect_tables_and_labels() {
+        crate::lang::english(|| {
+            assert_eq!(pick(0, &["a"]), "off");
+            assert_eq!(pick(1, &["a", "b"]), "a");
+        });
+        // the Off step plus every effect, with no hash twice
+        for list in [&TIMECYCLES[..], &POSTFXS[..], &VEH_WEAPONS[..]] {
+            for (i, a) in list.iter().enumerate() {
+                assert!(list[..i].iter().all(|b| b.0 != a.0 && b.1 != a.1), "{a:?}");
+            }
+        }
+        assert_eq!(WAVES[0].0, 1.0, "index 0 is the game's scaler");
+        assert!(WAVES[1..].iter().all(|w| w.0.is_finite() && w.0 >= 0.0 && !w.1.is_empty()));
+        assert_eq!(slider(VEH_GUN_WEAPON).map(|x| x.1), Some(VEH_WEAPONS.len()));
+        assert_eq!(slider(RAGDOLL), None);
+        assert_eq!(activate(RAGDOLL, false), "", "Left on a button row does nothing");
+    }
+
+    #[test]
     fn gun_rays_point_ahead() {
         // heading 0 faces north (+y)
         let [(a, b), (c, _)] = gun_rays([0.0; 3], 0.0);

@@ -701,40 +701,51 @@ fn fbits(v: f32) -> u64 {
 }
 
 fn step_extra(x: &mut Extra, r: usize, up: bool) -> String {
+    step_extra_with(x, r, up, car_native)
+}
+
+/// One Extras row step: the next value goes to the car through `send`, and is kept in `x` only
+/// when the car took it. On foot nothing changes, so the row keeps showing what the car has.
+fn step_extra_with(x: &mut Extra, r: usize, up: bool, send: impl FnOnce(u64, Vec<u64>) -> bool) -> String {
+    let mut n = *x;
     let ok = match r {
         0 => {
-            x.gravity = !x.gravity;
-            car_native(SET_VEHICLE_GRAVITY, vec![u64::from(x.gravity)])
+            n.gravity = !n.gravity;
+            send(SET_VEHICLE_GRAVITY, vec![u64::from(n.gravity)])
         }
         1 => {
-            x.power = (x.power + if up { 0.5 } else { -0.5 }).clamp(1.0, 50.0);
-            car_native(SET_VEHICLE_CHEAT_POWER_INCREASE, vec![fbits(x.power)])
+            n.power = (n.power + if up { 0.5 } else { -0.5 }).clamp(1.0, 50.0);
+            send(SET_VEHICLE_CHEAT_POWER_INCREASE, vec![fbits(n.power)])
         }
         2 => {
-            x.vmax = (x.vmax + if up { 20.0 } else { -20.0 }).clamp(0.0, 1000.0);
+            n.vmax = (n.vmax + if up { 20.0 } else { -20.0 }).clamp(0.0, 1000.0);
             // 0 hands the limit back to the game
-            car_native(SET_OVERRIDE_VEHICLE_MAX_SPEED, vec![fbits(x.vmax / 3.6)])
+            send(SET_OVERRIDE_VEHICLE_MAX_SPEED, vec![fbits(n.vmax / 3.6)])
         }
         3 => {
-            x.grip = !x.grip;
-            car_native(SET_VEHICLE_REDUCE_GRIP, vec![u64::from(x.grip)])
+            n.grip = !n.grip;
+            send(SET_VEHICLE_REDUCE_GRIP, vec![u64::from(n.grip)])
         }
         4 => {
-            x.burst = !x.burst;
-            car_native(SET_VEHICLE_TYRES_CAN_BURST, vec![u64::from(x.burst)])
+            n.burst = !n.burst;
+            send(SET_VEHICLE_TYRES_CAN_BURST, vec![u64::from(n.burst)])
         }
         5 => {
-            x.livery = (x.livery + if up { 1 } else { -1 }).clamp(0, 31);
-            car_native(SET_VEHICLE_LIVERY, vec![x.livery as u64])
+            n.livery = (n.livery + if up { 1 } else { -1 }).clamp(0, 31);
+            send(SET_VEHICLE_LIVERY, vec![n.livery as u64])
         }
         6 => {
-            x.colour = (x.colour + if up { 1 } else { COLOURS.len() - 1 }) % COLOURS.len();
-            let c = COLOURS[x.colour].1;
-            car_native(crate::scriptthread::SET_VEHICLE_TINT_RGB, vec![c[0], c[1], c[2]])
+            n.colour = (n.colour + if up { 1 } else { COLOURS.len() - 1 }) % COLOURS.len();
+            let c = COLOURS[n.colour].1;
+            send(crate::scriptthread::SET_VEHICLE_TINT_RGB, vec![c[0], c[1], c[2]])
         }
         _ => return String::new(),
     };
-    if ok { extra_label(x, r) } else { tr("get in a car first").into() }
+    if !ok {
+        return tr("get in a car first").into();
+    }
+    *x = n;
+    extra_label(x, r)
 }
 
 /// A saved model preset, once per block per process, the first time the block is edited.
@@ -966,6 +977,32 @@ mod tests {
 
     fn field(off: i64) -> &'static Field {
         FIELDS.iter().find(|f| f.off == off).unwrap()
+    }
+
+    #[test]
+    fn extras_change_only_when_the_car_takes_them() {
+        let start = Extra { gravity: true, power: 1.0, vmax: 0.0, grip: false, burst: true, livery: -1, colour: 0 };
+        let mut x = start;
+        // on foot: every row says so and nothing moves, so the next press in a car is not a no-op
+        for r in 0..7 {
+            assert_eq!(step_extra_with(&mut x, r, true, |_, _| false), tr("get in a car first"));
+        }
+        assert_eq!((x.gravity, x.power, x.vmax, x.grip, x.burst, x.livery, x.colour), (true, 1.0, 0.0, false, true, -1, 0));
+        // in a car: the value sent is the one kept
+        let mut sent = Vec::new();
+        step_extra_with(&mut x, 0, true, |id, a| {
+            sent.push((id, a));
+            true
+        });
+        assert_eq!(sent, [(SET_VEHICLE_GRAVITY, vec![0])]);
+        assert!(!x.gravity);
+        step_extra_with(&mut x, 1, false, |_, _| true);
+        assert_eq!(x.power, 1.0, "power never goes under 1x");
+        step_extra_with(&mut x, 5, false, |_, _| true);
+        assert_eq!(x.livery, 0, "from the game's livery, Left picks the first");
+        step_extra_with(&mut x, 6, false, |_, _| true);
+        assert_eq!(x.colour, COLOURS.len() - 1);
+        assert_eq!(step_extra_with(&mut x, 7, true, |_, _| panic!("no row 7")), "");
     }
 
     /// A synthetic GTA V-layout CHandlingData (every field mid-range, V-like core values) that should pass.

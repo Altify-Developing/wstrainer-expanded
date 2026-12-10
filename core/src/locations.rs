@@ -229,6 +229,28 @@ mod tests {
     }
 
     #[test]
+    fn odd_values_are_skipped_not_guessed() {
+        let l = parse_locations(
+            r#"{"locations": [
+                {"cat": "a", "name": "string coords", "x": "1", "y": "2"},
+                {"cat": "a", "name": "no x", "y": 2},
+                {"cat": 5, "name": "number cat", "x": 1, "y": 2},
+                {"cat": "a", "name": "huge", "x": 1e60, "y": 2},
+                {"cat": "a", "name": "bad z", "x": 1, "y": 2, "z": 1e60, "hidden": "true"},
+                "not an object",
+                {"cat": "b", "name": "été", "x": -0.5, "y": 2e1, "extra": {"deep": [1, 2]}}
+            ], "locations_old": 3}"#,
+        );
+        let got: Vec<(&str, &str, [f32; 3], bool)> = l.iter().map(|x| (x.cat.as_str(), x.name.as_str(), x.p, x.hidden)).collect();
+        assert_eq!(got, [("a", "bad z", [1.0, 2.0, 0.0], false), ("b", "\u{e9}t\u{e9}", [-0.5, 20.0, 0.0], false)]);
+        // no "locations" key, or not a list there
+        assert!(parse_locations(r#"{"places": []}"#).is_empty());
+        assert!(parse_locations(r#"{"locations": {}}"#).is_empty());
+        assert!(parse_locations("").is_empty());
+        assert!(parse_locations("[]").is_empty());
+    }
+
+    #[test]
     fn an_empty_list_is_read_again_later() {
         use std::time::Duration;
         assert!(!look_again(0, Duration::from_secs(1)), "not on every label drawn");
