@@ -130,7 +130,7 @@ Notes:
 | `/objective` | | `/objective ...` | Dev commands for the mission objective. |
 | `/unlock` | | `/unlock map\|skills` | Reveals the map or unlocks skills. |
 | `/maxskills` | | `/maxskills` | Sets every skill to the maximum. |
-| `/nosave` | | `/nosave` | Blocks game saves, or allows them again. |
+| `/nosave` | | `/nosave on\|off\|status` | `on` blocks game saves, `off` allows them again. `status`, or nothing, only shows the switch and whether saves are blocked right now; nothing also shows the usage. |
 | `/freeroam` | | `/freeroam [on\|off]` | Shows or sets freeroam mode. |
 
 ## Lua (Altify Lua plugin)

@@ -282,6 +282,43 @@ pub fn toggle_hold() -> String {
     status()
 }
 
+/// Sets the "Block game saves" switch to `on` and says how things stand. Already so, it changes
+/// nothing (`/nosave` used to toggle blindly: typed while saves were blocked, it allowed them).
+/// On without the hooks is refused; a switch already on (from settings) then stays on, as set_hold.
+pub fn set_switch(on: bool) -> String {
+    if on {
+        let was = HOLD.swap(true, Ordering::SeqCst);
+        if let Err(e) = guard(0) {
+            if !was {
+                HOLD.store(false, Ordering::SeqCst);
+            }
+            return e;
+        }
+    } else if HOLD.swap(false, Ordering::SeqCst) {
+        settle();
+    }
+    report()
+}
+
+/// The switch and whether saves are blocked right now (a timed guard or an event can block them
+/// with the switch off).
+pub fn report() -> String {
+    format!("{}: {}; {}", crate::lang::tr("Block game saves"), if held() { crate::lang::tr("on") } else { crate::lang::tr("off") }, status())
+}
+
+pub const USAGE: &str = "usage: /nosave on|off|status";
+
+/// `/nosave [on|off|status]` (words in lower case). Nothing or `status` only reports.
+pub fn command(args: &[&str]) -> String {
+    match args {
+        [] => format!("{}\n{USAGE}", report()),
+        ["status"] => report(),
+        ["on" | "1"] => set_switch(true),
+        ["off" | "0"] => set_switch(false),
+        _ => USAGE.into(),
+    }
+}
+
 pub fn status() -> String {
     let up = BLOCK.load(Ordering::Relaxed) != 0;
     format!(
@@ -341,6 +378,23 @@ mod tests {
         // by hand, without the hooks: refused and left off
         let said = super::toggle_hold();
         assert!(!super::held(), "{said}");
+
+        // `/nosave`: nothing, status and a stray word only answer; on and off set, never flip
+        use super::command;
+        let said = command(&[]);
+        assert!(said.contains("usage: /nosave on|off|status") && !super::held(), "{said}");
+        super::set_hold(true);
+        for args in [&[][..], &["status"], &["bogus"], &["on"]] {
+            let said = command(args);
+            assert!(super::held(), "/nosave {args:?} turned the switch off: {said}");
+        }
+        assert!(command(&["off"]).contains(crate::lang::tr("allowed")));
+        assert!(!super::held());
+        let _ = command(&["off"]);
+        assert!(!super::held(), "off twice stays off");
+        // on without the hooks: refused, left off
+        let said = command(&["on"]);
+        assert!(!super::held() && said.contains(crate::lang::tr("not done: the save blocker could not be installed, so nothing was changed")), "{said}");
     }
 
     #[test]
