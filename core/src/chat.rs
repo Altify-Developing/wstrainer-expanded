@@ -49,12 +49,12 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 94] = [
+const COMMANDS: [&str; 95] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "callcar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "face", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
     "passmission", "skipobj", "unlock", "maxskills", "nosave", "freeroam", "perf",
     // dev verbs (bodyscale::run_line, director, moves, ...)
-    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat",
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door",
 ];
 
 const HELP: [&str; 10] = [
@@ -64,7 +64,7 @@ const HELP: [&str; 10] = [
     "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
     "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
     "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
-    "/flip auto, /loadout save|load <n>, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /seat [n], /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
+    "/flip auto, /loadout save|load <n>, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /seat [n], /door <door>, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
     "/sky, /skyv (300 m up; in vehicle), /tpv [x y z [heading]] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /map (Altify M.A.P)",
     "/lua <code> (one line of Lua), /luarun <file> (scripts/<file>.lua), /luastop, /luaconsole (the Lua console window, F4)",
     "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
@@ -769,6 +769,7 @@ fn run(g: &Game, line: &str) -> String {
         ("windows", _) => crate::trainerx::toggle_windows(),
         ("hop", _) => crate::trainerx::car_hop(),
         ("seat", _) => crate::trainerz::seat_cmd(rest),
+        ("door", _) => crate::trainerz::door_cmd(rest),
         ("attach", [] | ["list"]) => crate::weaponmods::devcmd(&["attach", "list"]),
         ("attach", [n, ..]) => crate::weaponmods::devcmd(&["attach", n]),
         ("detach", [n, ..]) => crate::weaponmods::devcmd(&["detach", n]),
@@ -921,6 +922,7 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["lightning"], "/lightning: a flash of lightning"),
     (&["windows"], "/windows: the car windows down or up"),
     (&["hop"], "/hop: the car jumps"),
+    (&["door"], "/door [fl|fr|rl|rr|hood|trunk|all]: opens that door of your car, or shuts it when open (nothing: the door picked in the menu)"),
     (&["seat"], "/seat [next|driver|<n>]: the next free seat, or seat n (1 driver, 2 front passenger, 3 and up the rear)"),
     (&["gears"], "/gears [list|set <i> <r>|preset close|long|stock]"),
     (&["plate"], "/plate [text]: shows or sets your car's plate"),
