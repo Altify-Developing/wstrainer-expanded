@@ -146,8 +146,15 @@ static RUN_GAME: Mutex<Option<locate::Game>> = Mutex::new(None);
 static START_STAMP: Mutex<Option<(std::time::SystemTime, u64)>> = Mutex::new(None);
 
 fn watched_core_stamp() -> Option<(std::time::SystemTime, u64)> {
-    let dev = std::fs::read_to_string(log::beside("worldsmith.dev")?).ok()?;
-    let m = std::fs::metadata(dev.trim()).ok()?;
+    // a loader with an embedded core watches its copy in %TEMP%\worldsmith-live (worldsmith.dev
+    // may then hold anything, "none" on the test install); else the path worldsmith.dev names
+    let embedded = std::env::temp_dir().join("worldsmith-live").join(format!("core-{}-embedded.dll", std::process::id()));
+    let path = if embedded.is_file() {
+        embedded
+    } else {
+        std::path::PathBuf::from(std::fs::read_to_string(log::beside("worldsmith.dev")?).ok()?.trim())
+    };
+    let m = std::fs::metadata(path).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
 
