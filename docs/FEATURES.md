@@ -176,6 +176,7 @@ All untested in game unless noted.
 All untested in game. Built only from game commands the trainer already uses elsewhere.
 
 - **Seat switch:** Vehicles > Controls > Move to the next free seat, or `/seat [next|driver|<n>]` (1 is the driver's seat, 2 the front passenger seat, 3 and up the rear seats). Taken seats are skipped; a car you leave the wheel of rolls on.
+- **Each door on its own:** Vehicles > Controls > Door (Left / Right picks front left, front right, rear left, rear right, hood or trunk) and Open / shut that door, or `/door fl|fr|rl|rr|hood|trunk|all`. The game only shuts all doors at once, so shutting one shuts all and opens the others again at once.
 
 ## Other additions
 
