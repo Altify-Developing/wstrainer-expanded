@@ -638,7 +638,8 @@ pub(crate) fn capture(g: &Game) -> Option<(u64, Preset)> {
         model,
         paint: crate::spawn::paint_now(g, v, 0x38).unwrap_or(0),
         finish: crate::spawn::paint_now(g, v, 0x20).unwrap_or(0),
-        name: crate::garage::model_name(v).unwrap_or_else(|| format!("{model:016x}")),
+        // vehicle-names.txt knows few cars; the menu's catalog knows every one it can spawn
+        name: crate::garage::model_name(v).or_else(|| crate::menu::vehicle_name_of(model)).unwrap_or_else(|| format!("{model:016x}")),
         items: crate::garage::look_of(g, v),
     };
     Some((v, p))

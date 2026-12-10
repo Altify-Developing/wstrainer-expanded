@@ -693,6 +693,15 @@ pub(crate) fn find_vehicle(query: &str) -> Option<(String, u64, f32)> {
     Some((e.name.clone(), e.hash, e.size))
 }
 
+/// The vehicle catalog's name for a model hash (a car captured from the world has only its hash).
+pub(crate) fn vehicle_name_of(hash: u64) -> Option<String> {
+    let mut m = MENU.lock().unwrap();
+    if m.cats[2].is_empty() {
+        load_all(&mut m);
+    }
+    m.cats[2].iter().find(|e| e.hash == hash).map(|e| e.name.clone())
+}
+
 /// Street racers: (name, hash) of every Sports and Super car in the vehicle catalog.
 pub(crate) fn sports_cars() -> Vec<(String, u64)> {
     let mut m = MENU.lock().unwrap();
