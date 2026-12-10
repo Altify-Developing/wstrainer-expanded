@@ -19,6 +19,9 @@ Notes:
 | `/help` | `/?`, `/commands` | `/help [command]` | Lists every command, or shows how to use one. |
 | `/clear` | | `/clear` | Empties the chat log. |
 | `/chatkey` | | `/chatkey slash\|t\|<vk hex>` | Sets the key that opens the chat. |
+| `/bind` | | `/bind <key> <command>` | Binds a chat command to a key: F1 to F12, Num0 to Num9, Num*, Num/, Insert, Delete, Pause. The key runs the command while the menu and the chat are closed. The trainer's own keys (menu, prompt, chat, first person, map and Lua keys, and the menu's navigation keys Num8, Num2, Num4, Num6, Num5, Num0, Home, End, Page Up, Page Down) are refused. Up to 12, saved. |
+| `/unbind` | | `/unbind <key>\|all` | Removes a key binding, or all of them. |
+| `/binds` | | `/binds` | Lists the key bindings. |
 | `/me` | | `/me <text>` | Shows an action line. |
 | `/ooc` | | `/ooc <text>` | Shows an out of character line. |
 | `/report` | | `/report <text>` | Writes the text to the worldsmith log. Nobody else reads it in single player. |

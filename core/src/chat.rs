@@ -49,12 +49,12 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 100] = [
+const COMMANDS: [&str; 103] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "callcar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "face", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
     "passmission", "skipobj", "unlock", "maxskills", "nosave", "freeroam", "perf",
     // dev verbs (bodyscale::run_line, director, moves, ...)
-    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo",
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds",
 ];
 
 const HELP: [&str; 10] = [
@@ -63,7 +63,7 @@ const HELP: [&str; 10] = [
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /callcar [list|n], /dv, /fix, /clean, /flip",
     "/heal, /armor, /god, /revive, /wanted <0-5> [hold], /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon, /ammo",
     "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
-    "/me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
+    "/bind <key> <command>, /unbind <key>, /binds, /me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
     "/flip auto, /loadout save|load|name <n>, /loadout list, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /seat [n], /door <door>, /cruise [km/h], /speedo both|kmh|mph, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
     "/sky, /skyv (300 m up; in vehicle), /tpv [x y z [heading]] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /lastcar, /map (Altify M.A.P)",
     "/lua <code> (one line of Lua), /luarun <file> (scripts/<file>.lua), /luastop, /luaconsole (the Lua console window, F4)",
@@ -249,6 +249,14 @@ fn shown() -> Vec<String> {
         v.push(format!("> {}_", c.buf));
     }
     v
+}
+
+/// A line to run as if typed (a key binding, trainerz.rs).
+pub fn queue(line: &str) {
+    let mut c = chat();
+    if c.pending.len() < 8 {
+        c.pending.push_back(line.to_string());
+    }
 }
 
 /// Worker tick: runs one typed line.
@@ -773,6 +781,9 @@ fn run(g: &Game, line: &str) -> String {
         ("seat", _) => crate::trainerz::seat_cmd(rest),
         ("door", _) => crate::trainerz::door_cmd(rest),
         ("cruise", _) => crate::trainerz::cruise_cmd(rest),
+        ("bind", _) => crate::trainerz::bind_cmd(rest),
+        ("unbind", _) => crate::trainerz::unbind_cmd(rest),
+        ("binds", _) => crate::trainerz::list_binds(),
         ("speedo", _) => crate::trainerz::units_cmd(rest),
         ("lastcar", _) => crate::trainerz::into_last_vehicle(),
         ("ammo", _) => crate::trainerz::refill_ammo(),
@@ -937,6 +948,9 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["lightning"], "/lightning: a flash of lightning"),
     (&["windows"], "/windows: the car windows down or up"),
     (&["hop"], "/hop: the car jumps"),
+    (&["bind"], "/bind <key> <command>: the key (F1-F12, Num0-Num9, Insert, Delete, Pause...) runs the chat command; not the trainer's own keys"),
+    (&["unbind"], "/unbind <key>|all: removes a key binding"),
+    (&["binds"], "/binds: lists the key bindings"),
     (&["speedo"], "/speedo [both|kmh|mph]: what the speedometer shows (saved)"),
     (&["lastcar"], "/lastcar: back into the vehicle you used last, wherever it is"),
     (&["ammo"], "/ammo: fills the ammo of the weapon in your hand"),
