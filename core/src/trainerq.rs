@@ -3,7 +3,8 @@
 //! Trainer extras, part 4 (ids 4440..4480, its own block; menu.rs dispatch): run and swim speed
 //! sliders for the existing Fast run and Fast swim switches; the clock set to the minute, stepped
 //! by the hour and frozen from chat; named saved positions (`named-positions.txt`); favourite
-//! vehicles with their look (`favourite-vehicles.txt`); chat command macros (`chat-macros.txt`).
+//! vehicles with their look (`favourite-vehicles.txt`); chat command macros (`chat-macros.txt`);
+//! /panic, which stops the trainer's running effects at once.
 //! Experimental: not tested in game.
 //!
 //! Each feature is also a plain `pub fn` so chat commands can call it.
@@ -44,7 +45,9 @@ pub const FAV0: usize = FAV_ADD + 1;
 pub const FAV_ROWS: usize = 12;
 /// Chat macros: lists them (they are made with /macro).
 pub const MACROS_ROW: usize = FAV0 + FAV_ROWS;
-pub const END: usize = MACROS_ROW + 1;
+/// Stop every trainer effect now (/panic).
+pub const PANIC: usize = MACROS_ROW + 1;
+pub const END: usize = PANIC + 1;
 pub const IDS: [usize; END - BASE] = {
     let mut v = [0; END - BASE];
     let mut i = 0;
@@ -983,6 +986,51 @@ pub fn macro_cmd(rest: &str) -> String {
     }
 }
 
+// ---------- panic ----------
+
+/// `/panic`: stops what the trainer has running in the world and on you, in one go, without
+/// touching a saved setting. Built from the unload path's stop steps (lib.rs ws_stop), not from
+/// Reset everything: no switch, slider, body size, outfit, god mode or wanted hold is changed,
+/// and nothing spawned is removed except the street racers. The list is in docs/FEATURES.md.
+pub fn panic(g: &Game) -> String {
+    let mut done: Vec<String> = Vec::new();
+    let mut note = |what: &str| done.push(what.to_string());
+    if let Some(n) = macro_stop() {
+        note(&format!("{} {n}", tr("macro")));
+    }
+    // actions and scenes on you and on the people they were played on
+    crate::actions::reset(g);
+    // poses, moves, group activities and workouts (unload: moves::stop_all)
+    let posed = crate::moves::stop_all(g);
+    if posed > 0 {
+        note(&format!("{} {posed}", tr("poses")));
+    }
+    // random events and robberies the trainer started (unload: stop_started_at_unload)
+    crate::log!("trainerq: panic: {}; {}", crate::robbery::stop_all(), crate::events::stop_all(Some(g)));
+    crate::racers::clear(g);
+    if crate::trainerz::set_cruise(false, None) == tr("Cruise control off") {
+        note(tr("Cruise control"));
+    }
+    if crate::car::AUTOPILOT.load(Ordering::Relaxed) {
+        crate::car::autopilot(g);
+        note(tr("autopilot"));
+    }
+    // the effects no setting keeps: player and vehicle extras, the trainer's world effects
+    crate::playerx::shutdown();
+    crate::vehx::shutdown();
+    crate::vehtune::shutdown();
+    crate::trainerx::shutdown();
+    crate::trainerfx::shutdown();
+    crate::cheats::reset();
+    crate::worldx::reset_world();
+    crate::log!("trainerq: panic done ({})", done.join(", "));
+    let mut out = tr("Stopped: actions, poses, events and robberies the trainer started, racers, cruise control, autopilot, player and vehicle extras, world effects").to_string();
+    if !done.is_empty() {
+        out += &format!(" ({})", done.join(", "));
+    }
+    out
+}
+
 fn pos_row(i: usize) -> Option<(String, Spot)> {
     (POS0..POS0 + POS_ROWS).contains(&i).then(|| with_positions(|v| v.get(i - POS0).cloned())).flatten()
 }
@@ -1020,6 +1068,7 @@ pub fn label(i: usize) -> String {
         t if (POS0..POS0 + POS_ROWS).contains(&t) => pos_row(t).map_or_else(String::new, |(n, s)| if s.car { format!("{n} {}", tr("(car)")) } else { n }),
         FAV_ADD => format!("{} ({})", tr("Add this car to my favourites"), with_favs(|v| v.len())),
         MACROS_ROW => format!("{}: {}", tr("Chat macros"), with_macros(|v| v.len())),
+        PANIC => tr("Stop all trainer effects (panic)").into(),
         t if (FAV0..FAV0 + FAV_ROWS).contains(&t) => fav_row(t).map_or_else(String::new, |(n, f)| if crate::chat::norm(&n) == crate::chat::norm(&f.look.name) { n } else { format!("{n} ({})", f.look.name) }),
         _ => String::new(),
     }
@@ -1033,6 +1082,7 @@ pub fn help(i: usize) -> &'static str {
         CLOCK_BACK => tr("Moves the time of day one hour back, to the minute (/time -1h)"),
         POS_SAVE => tr("Saves where you stand (or your car) as Spot 1, Spot 2...; /pos save <name>, /pos rename, /pos del, /pos list"),
         t if (POS0..POS0 + POS_ROWS).contains(&t) => tr("Enter: go there, with your car when you are in one (/pos go <name>)"),
+        PANIC => tr("Stops actions, poses, events, racers, cruise control and the unsaved effects at once; switches, god mode and body sizes stay (/panic)"),
         MACROS_ROW => tr("Enter lists them. /macro <name> = cmd1 ; wait 500 ; cmd2 makes one, /macro run <name> runs it; bind it with /bind"),
         FAV_ADD => tr("Keeps the car you are in or next to: model, paint, parts and plate; /fav add <name>, /fav del, /fav list"),
         t if (FAV0..FAV0 + FAV_ROWS).contains(&t) => tr("Enter: spawns this favourite in front of you with its paint, parts and plate (/fav spawn <n|name>)"),
@@ -1077,6 +1127,7 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
         },
         FAV_ADD => fav_add(g, ""),
         MACROS_ROW => macro_list(),
+        PANIC => panic(g),
         t if (FAV0..FAV0 + FAV_ROWS).contains(&t) => match fav_row(t) {
             Some((n, f)) => spawn_fav(g, &n, &f),
             None => tr("no favourite there").into(),
@@ -1325,6 +1376,20 @@ mod tests {
         IN_STEP.store(true, Ordering::Relaxed);
         assert_eq!(macro_run("anything"), tr("a macro cannot run /macro"), "no recursion");
         IN_STEP.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn panic_stops_effects_and_keeps_settings() {
+        // panic() needs the game, so its body is checked in the source
+        let src = include_str!("trainerq.rs");
+        let body = &src[src.find("pub fn panic(g: &Game)").unwrap()..];
+        let body = &body[..body.find("\n}").unwrap()];
+        for step in ["macro_stop()", "actions::reset(g)", "moves::stop_all(g)", "robbery::stop_all()", "events::stop_all(Some(g))", "racers::clear(g)", "set_cruise(false, None)", "playerx::shutdown()", "vehx::shutdown()", "trainerx::shutdown()", "trainerfx::shutdown()", "worldx::reset_world()"] {
+            assert!(body.contains(step), "panic does not run {step}");
+        }
+        for kept in ["reset_all", "settings::", "toggles::set", "bodyscale", "height::", "player::set_god", "GOD", "trainerz::reset", "set_hold", "outfit::", "director::", "save()"] {
+            assert!(!body.contains(kept), "panic must not touch {kept}");
+        }
     }
 
     #[test]

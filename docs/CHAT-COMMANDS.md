@@ -90,6 +90,7 @@ Notes:
 
 | Command | Aliases | Usage | What it does |
 |---|---|---|---|
+| `/panic` | | `/panic` | Stops every trainer effect that is running in the world or on you, in one go, without changing a saved setting. The full list of what it stops and what it leaves is in [FEATURES.md](FEATURES.md) (Trainer parity, part 4). Also Menu > Stop all trainer effects (panic); bindable with `/bind`. |
 | `/heal` | | `/heal` | Full health. |
 | `/armor` | `/armour` | `/armor` | Full armor. |
 | `/revive` | | `/revive` | Back to full health. |
