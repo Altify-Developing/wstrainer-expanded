@@ -64,7 +64,7 @@ Cannot be undone: Empty the bank, Remove an owned car, what Delete gun hits, Kil
 ## Events on demand
 
 - **Use:** World > Random events, or `/event list`, `/event start <name>`, `/event stop`, `/event back`. Details in [EVENTS.md](EVENTS.md).
-- **Status:** yard sale verified in game. About 12 other events pass by log only, 3 are weak, 5 fail. The rest are untested. The mission check on every way in, the strict name matching, the save hold and `event back` (all 2026-12-10) are unit tested only.
+- **Status:** yard sale verified in game. About 12 other events pass by log only, 3 are weak, 5 fail. The rest are untested. Those round 16 results were taken with the event table, which this build does not carry (see [EVENTS.md](EVENTS.md#the-event-table)). The mission check on every way in, the strict name matching, the save hold and `event back` (all 2026-12-10) are unit tested only.
 - **Limits:** every start and event teleport refuses during a mission unless `force` is the last word. A name must be exact, the start of one event's name, or a `0x` hash; a typo starts nothing and names the three closest events. Game saves are blocked while an event the trainer started or holds is alive and for 60 seconds after; with no save blocker, no event starts. Some events need a freeway, water, or your own car.
 
 ## Street racers

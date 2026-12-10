@@ -14,7 +14,7 @@ What changed in this fork, by date, grouped by feature. Built from `git log`; th
 
 ## 2026-12-09
 
-**Events.** `event start` asks the game's own trigger loop to launch an event, keeps it alive past the game's condition test, has the game end it on stop, and puts the player on a road about 80 m before a far start point. Thirty three more events were tied to their start points. `event scene` counts the people and vehicles around an event.
+**Events.** `event start` asks the game's own trigger loop to launch an event, keeps it alive past the game's condition test, has the game end it on stop, and puts the player on a road about 80 m before a far start point. Event start finds a definition by the event it launches; the table that ties thirty three more events to their start points is not part of this build. `event scene` counts the people and vehicles around an event.
 
 **Plugins.** Plugin API up to 1.9: plugin peds can be dressed, walk, hold weapons, aim, fire, emote, use car doors and have their own body sizes; plugins can read and set car paint.
 

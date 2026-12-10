@@ -37,7 +37,7 @@ Type these in the chat box (`/event ...`) or as a line in `devcmd.txt`. Write `s
 | `event stop` | Cancels a start that is still being set up, then makes the game end the event you started. Prints how many it stopped. |
 | `event defs [name \| 0x hash \| near [m]]` | Read only. With nothing: how many event definitions the game has. With a name or hash: its definitions, nearest first. `near` lists those within 150 m (or the metres given). |
 | `event scene [m [x y]]` | Read only. Counts people and vehicles around the event you started (or the point given, or you): script owned, dead, burning, models, health, speed. Radius 5 to 400 m, 60 by default. |
-| `event map <name>` | Read only. Shows the game ids tied to an event's program. |
+| `event map <name>` | Read only. Shows the game ids tied to an event's program. In this build it says "no event table" (see below). |
 | `event running [all]` | Lists the event scripts running now, or every script with `all`. |
 | `event random` | Starts a random event near you, like the menu row. |
 | `event auto <minutes>` | Starts a random event every N minutes. 0 turns it off. |
@@ -53,6 +53,10 @@ When an event has no start point loaded but has known spots, `event start` takes
 A started event is kept until it ends, you go more than 250 m away, you run `event stop`, you start another, the trainer unloads, or 20 minutes pass.
 
 `event start` gives up with a message when: the game build is not known, a mission runs (without `force`), another start is still waiting, you are not in free roam yet, no definition of that event is loaded near you, it already runs, or the game did not create it within 12 s.
+
+## The event table
+
+Some events are not named like their program (a gang or place variant, or only a hash). A table read from the game ties them to their program. This build does not carry that table: such an event is found by its name, a cooldown id or a component value instead, as before the table existed (that is how round 14 found the yard sale), and `event map` and a start that finds nothing say "no event table". Of the events below, these were tied by the table in round 16, so their results are not confirmed for this build: `yardsale`, `coppatdown`, `swatraid`, `fightchallenge`, `nakedjohn`, `stuntinfluencer`, `bridgejumpers`, `runawaycow`, `carcrash`, `freewaychallenge`, `hopoutambush`, `drivebyplayer`, `vehiclehitsquad`, `freewayprotests`.
 
 ## Which events start
 
