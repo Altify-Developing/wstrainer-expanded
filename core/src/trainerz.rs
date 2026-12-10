@@ -797,15 +797,29 @@ fn replace_target(prev: u64, live: bool, mine: Option<u64>) -> Option<u64> {
     (prev != 0 && live && mine != Some(prev)).then_some(prev)
 }
 
+/// The car spawned before that you sat in when the new one was spawned with "sit in the new
+/// vehicle" on: it goes once you sit in the new one (0 = none). With both options on you always
+/// sit in the car spawned before, so it was never replaced (round 26).
+static REPLACE_AFTER_SEAT: AtomicU64 = AtomicU64::new(0);
+
+/// The car you sit in is replaced only once the spawn seats you in the new one.
+fn replace_after_seat(prev: u64, live: bool, mine: Option<u64>, inside: bool) -> Option<u64> {
+    (prev != 0 && live && inside && mine == Some(prev)).then_some(prev)
+}
+
 pub(crate) fn before_vehicle_spawn(g: &Game) {
+    REPLACE_AFTER_SEAT.store(0, Ordering::Relaxed);
     if !spawn_opt(SPAWN_REPLACE) {
         return;
     }
     let prev = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
     let live = prev != 0 && crate::spawn::is_live_vehicle(g, prev);
-    if let Some(v) = replace_target(prev, live, live.then(|| crate::vehx::my_vehicle(g)).flatten()) {
+    let mine = live.then(|| crate::vehx::my_vehicle(g)).flatten();
+    if let Some(v) = replace_target(prev, live, mine) {
         crate::log!("trainerz: spawn replaces the car spawned before ({v:#x})");
         crate::spawn::delete_one(g, v);
+    } else if let Some(v) = replace_after_seat(prev, live, mine, spawn_opt(SPAWN_INSIDE)) {
+        REPLACE_AFTER_SEAT.store(v, Ordering::Relaxed);
     }
 }
 
@@ -813,8 +827,15 @@ pub(crate) fn before_vehicle_spawn(g: &Game) {
 /// text to add to the spawn's answer.
 pub(crate) fn after_vehicle_spawn(g: &Game, ped: u64, v: u64) -> String {
     let mut out = String::new();
+    let old = REPLACE_AFTER_SEAT.swap(0, Ordering::Relaxed);
     if spawn_opt(SPAWN_INSIDE) {
-        out += &format!(", {}", if crate::spawn::seat_driver(g, ped, v) { tr("in the driver's seat") } else { tr("could not seat you") });
+        let seated = crate::spawn::seat_driver(g, ped, v);
+        out += &format!(", {}", if seated { tr("in the driver's seat") } else { tr("could not seat you") });
+        // only once you sit in the new car: a failed seat keeps you in the old one
+        if seated && old != 0 && old != v && crate::spawn::is_live_vehicle(g, old) {
+            crate::log!("trainerz: spawn replaces the car spawned before ({old:#x}) after seating you in the new one");
+            crate::spawn::delete_one(g, old);
+        }
     }
     if spawn_opt(SPAWN_UPGRADED) {
         let r = crate::spawn::randomize(g, v, true);
@@ -1243,6 +1264,10 @@ mod tests {
         assert_eq!(replace_target(0x10, false, None), None, "already gone");
         assert_eq!(replace_target(0, true, None), None, "nothing spawned yet");
         assert_eq!(replace_target(0x10, true, Some(0x20)), Some(0x10));
+        assert_eq!(replace_after_seat(0x10, true, Some(0x10), true), Some(0x10), "sitting in it, seated in the new one: it goes after");
+        assert_eq!(replace_after_seat(0x10, true, Some(0x10), false), None, "not seated in the new one: kept");
+        assert_eq!(replace_after_seat(0x10, true, Some(0x20), true), None, "not the car you sit in: replaced before");
+        assert_eq!(replace_after_seat(0x10, false, Some(0x10), true), None);
         let _s = serial();
         SPAWN_OPTS.store(0, Ordering::Relaxed);
         spawn_opt_cmd(&["inside"]);
