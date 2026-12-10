@@ -1093,9 +1093,7 @@ pub(crate) fn scene(g: &Game, r: f32, around: Option<[f32; 2]>) -> String {
 /// it only a definition within `reach` metres is started.
 pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, travel: Option<f32>) -> Result<String, String> {
     validate(g)?;
-    if !force && crate::mission::running() {
-        return Err(format!("{name}: a mission is running, not started (`event start {name} force` starts it anyway)"));
-    }
+    crate::randevents::mission_guard(name, force)?;
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("another event start is still waiting".into());
     }

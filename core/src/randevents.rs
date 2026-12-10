@@ -434,11 +434,49 @@ pub fn to_spot(g: &Game, i: usize) -> Result<String, String> {
     Ok(crate::teleports::to_point(g, s[k], &format!("{name} {}", tr("spot {n} of {total}").replacen("{n}", &(k + 1).to_string(), 1).replacen("{total}", &s.len().to_string(), 1))))
 }
 
+/// The one mission check of every way an event is started or reached: menu rows, random and auto
+/// starts, `event start`, `go`, `tp`, `tpstart`, `back`, a bare `event <name>` and spot visits.
+/// Refused while a mission runs; `force` is the only way past it.
+pub(crate) fn mission_guard(name: &str, force: bool) -> Result<(), String> {
+    guard_with(crate::mission::running(), name, force)
+}
+
+fn guard_with(mission: bool, name: &str, force: bool) -> Result<(), String> {
+    if mission && !force {
+        return Err(tr("{name}: a mission is running, nothing done (add force as the last word to do it anyway)").replacen("{name}", name, 1));
+    }
+    Ok(())
+}
+
+/// A trailing `force` word: (the words before it, whether it was there).
+fn split_force<'a, 'b>(w: &'a [&'b str]) -> (&'a [&'b str], bool) {
+    match w.split_last() {
+        Some((&"force", rest)) => (rest, true),
+        _ => (w, false),
+    }
+}
+
+/// Nothing, or only `force`, after a command's name.
+fn is_force(w: &[&str]) -> bool {
+    matches!(w, [] | ["force"])
+}
+
+/// `event tp` and the menu's spot press: the mission check, then the next spot.
+fn tp(g: &Game, i: usize, force: bool) -> String {
+    match mission_guard(EVENTS[i].0, force) {
+        Ok(()) => to_spot(g, i).unwrap_or_else(|e| e),
+        Err(e) => e,
+    }
+}
+
 /// Starts event i off the calling thread; `wait` lets the world stream in after a teleport.
 /// An event the game has places for is launched by the game itself at the nearest one (the
 /// player is taken there when `travel`, else it has to be within AROUND metres); the others go
 /// the old way, a plain program start that most event programs refuse.
 fn start_bg(g: &Game, i: usize, wait: Duration, travel: bool) -> String {
+    if let Err(e) = mission_guard(EVENTS[i].0, false) {
+        return e;
+    }
     let Some(c) = claim(hash(i)) else { return tr("{name} is already starting").replacen("{name}", EVENTS[i].0, 1) };
     let g = *g;
     let queued = crate::background(move || {
@@ -447,7 +485,7 @@ fn start_bg(g: &Game, i: usize, wait: Duration, travel: bool) -> String {
             return;
         }
         refresh_places(&g);
-        let out = if places(i) != 0 { launch(&g, Some(i), EVENTS[i].1, program_hash(EVENTS[i].1), 0, false, (!travel).then_some(AROUND)) } else { start(&g, i, DEFAULT_STACK) };
+        let out = if places(i) != 0 { launch(&g, Some(i), EVENTS[i].1, program_hash(EVENTS[i].1), 0, false, (!travel).then_some(AROUND)) } else { start(&g, i, DEFAULT_STACK, false) };
         log!("events: {out}");
     });
     if queued { tr("starting {name}...").replacen("{name}", EVENTS[i].0, 1) } else { tr("unloading").into() }
@@ -691,8 +729,11 @@ pub(crate) fn request_and_start(g: &Game, h: u64, stack: u64, tag: &'static str,
     }
 }
 
-pub fn start(g: &Game, i: usize, stack: u64) -> String {
+pub fn start(g: &Game, i: usize, stack: u64, force: bool) -> String {
     let (name, prog) = EVENTS[i];
+    if let Err(e) = mission_guard(name, force) {
+        return e;
+    }
     let h = hash(i);
     match st::call_for(WAIT, move || native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0)).flatten() {
         Some(true) => {}
@@ -781,7 +822,7 @@ pub fn activate(g: &Game, t: usize) -> String {
         SPOTS => tr("{n} events and robberies with spots in eventspots.txt").replacen("{n}", &load_spots().to_string(), 1),
         // Loading can take seconds: starts run off the menu thread.
         t @ FIRST..END => match PRESS_I.load(Ordering::Relaxed) {
-            1 => to_spot(g, t - FIRST).unwrap_or_else(|e| e),
+            1 => tp(g, t - FIRST, false),
             // teleport, then let the game start it (event go), watched in the background
             2 if places(t - FIRST) == 0 => go_bg(g, t - FIRST),
             // the game has a place for it: taken there and launched by the game itself
@@ -888,8 +929,11 @@ fn program_name(h: u32) -> String {
 /// object we cannot build) when the player reaches the event's point. So: request the program,
 /// teleport to its spot (eventspots.txt, else a locations.json name match; repeats go to the
 /// next spot), then watch up to 20 s for a script thread running it. Read-only checks.
-pub fn go(g: &Game, i: usize) -> String {
+pub fn go(g: &Game, i: usize, force: bool) -> String {
     let (name, prog) = EVENTS[i];
+    if let Err(e) = mission_guard(name, force) {
+        return e;
+    }
     let h = hash(i);
     let Some(_c) = claim(h) else { return tr("{name} is already starting").replacen("{name}", name, 1) };
     if threads_of(g, h).is_some_and(|v| !v.is_empty()) {
@@ -947,8 +991,11 @@ const VISIT_SHORT: f32 = 40.0;
 /// `event start` for an event with no start point in the game's data but with known spots: the
 /// player is put a little before the next spot, facing it, and the game is watched for the
 /// event's script. Nothing is forced: the game starts these itself when the player is there.
-fn visit(g: &Game, i: usize) -> String {
+fn visit(g: &Game, i: usize, force: bool) -> String {
     let (name, prog) = EVENTS[i];
+    if let Err(e) = mission_guard(name, force) {
+        return e;
+    }
     let s = spots(prog);
     if s.is_empty() {
         return format!("{prog}: none of its definitions is loaded and no spot is known");
@@ -1057,8 +1104,11 @@ fn launch(g: &Game, i: Option<usize>, label: &str, h: u32, nth: usize, force: bo
 }
 
 fn go_bg(g: &Game, i: usize) -> String {
+    if let Err(e) = mission_guard(EVENTS[i].0, false) {
+        return e;
+    }
     let g = *g;
-    if crate::background(move || { let out = go(&g, i); log!("events: {out}"); }) { tr("starting {name}...").replacen("{name}", EVENTS[i].0, 1) } else { tr("unloading").into() }
+    if crate::background(move || { let out = go(&g, i, false); log!("events: {out}"); }) { tr("starting {name}...").replacen("{name}", EVENTS[i].0, 1) } else { tr("unloading").into() }
 }
 
 pub(crate) fn entries(g: &Game, h: u64) -> String {
@@ -1113,19 +1163,19 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             Some(i) => entries(g, hash(i)),
             None => format!("no event {name}"),
         },
-        ["event", "go", name] => match index(name) {
-            Some(i) => go(g, i),
+        ["event", "go", name, f @ ..] if is_force(f) => match index(name) {
+            Some(i) => go(g, i, !f.is_empty()),
             None => format!("no event {name}"),
         },
-        ["event", "tp", name] => match index(name) {
-            Some(i) => to_spot(g, i).unwrap_or_else(|e| e),
+        ["event", "tp", name, f @ ..] if is_force(f) => match index(name) {
+            Some(i) => tp(g, i, !f.is_empty()),
             None => format!("no event {name}"),
         },
-        ["event", "tpstart", name] => match index(name) {
-            Some(i) => match to_spot(g, i) {
+        ["event", "tpstart", name, f @ ..] if is_force(f) => match index(name) {
+            Some(i) => match mission_guard(EVENTS[i].0, !f.is_empty()).and_then(|()| to_spot(g, i)) {
                 Ok(s) => {
                     crate::nap(Duration::from_secs(3));
-                    format!("{s}; {}", start(g, i, DEFAULT_STACK))
+                    format!("{s}; {}", start(g, i, DEFAULT_STACK, !f.is_empty()))
                 }
                 Err(e) => e,
             },
@@ -1158,8 +1208,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             Err(e) => e.into(),
         },
         ["event", "start", name, rest @ ..] => {
-            let force = rest.last() == Some(&"force");
-            let rest = if force { &rest[..rest.len() - 1] } else { rest };
+            let (rest, force) = split_force(rest);
             let nth = match rest {
                 [] => Some(0),
                 [n] => n.parse::<usize>().ok().filter(|n| (1..=64).contains(n)).map(|n| n - 1),
@@ -1171,17 +1220,22 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
                 _ => None,
             };
             match (target, nth) {
-                (Some((Some(i), _, _)), Some(_)) if { refresh_places(g); places(i) == 0 } && !spots(EVENTS[i].1).is_empty() => visit(g, i),
+                (Some((Some(i), _, _)), Some(_)) if { refresh_places(g); places(i) == 0 } && !spots(EVENTS[i].1).is_empty() => visit(g, i, force),
                 (Some((i, label, h)), Some(nth)) => launch(g, i, &label, h, nth, force, None),
                 (None, _) => format!("no event {name}"),
                 (_, None) => "event start <name or 0x hash> [which definition, 1 = nearest] [force]".into(),
             }
         }
-        ["event", name, rest @ ..] => match index(name) {
-            Some(i) => start(g, i, rest.first().and_then(|s| parse_entry(s)).unwrap_or(DEFAULT_STACK)),
-            None => format!("no event {name}"),
+        ["event", name, rest @ ..] => match (index(name), split_force(rest)) {
+            (Some(i), ([], force)) => start(g, i, DEFAULT_STACK, force),
+            (Some(i), ([e], force)) => match parse_entry(e) {
+                Some(e) => start(g, i, e, force),
+                None => format!("event {name} [entry, decimal or 0x hex] [force]"),
+            },
+            (Some(_), _) => format!("event {name} [entry, decimal or 0x hex] [force]"),
+            (None, _) => format!("no event {name}"),
         },
-        _ => "usage: event list|stop|running [all]|scene [m [x y]]|spots|random|auto <min>|info <name>|tp <name>|tpstart <name>|go <name>|entries <name>|defs [name|0x hash|near [m]]|map <name>|start <name|0x hash> [which] [force]|<name> [entry, decimal or 0x hex]".into(),
+        _ => "usage: event list|stop|running [all]|scene [m [x y]]|spots|random|auto <min>|info <name>|tp <name> [force]|tpstart <name> [force]|go <name> [force]|entries <name>|defs [name|0x hash|near [m]]|map <name>|start <name|0x hash> [which] [force]|<name> [entry, decimal or 0x hex] [force]".into(),
     }
 }
 
@@ -1248,6 +1302,25 @@ mod tests {
         h.sort_unstable();
         h.dedup();
         assert_eq!(h.len(), super::EVENTS.len());
+    }
+
+    #[test]
+    fn every_way_in_has_the_mission_check() {
+        use super::{guard_with, is_force, split_force};
+        assert!(guard_with(true, "Yard sale", false).unwrap_err().contains("Yard sale"));
+        assert!(guard_with(true, "Yard sale", true).is_ok(), "force is the way past it");
+        assert!(guard_with(false, "Yard sale", false).is_ok());
+        assert_eq!(split_force(&["2", "force"]), (&["2"][..], true));
+        assert_eq!(split_force(&["2"]), (&["2"][..], false));
+        assert!(is_force(&[]) && is_force(&["force"]) && !is_force(&["now"]) && !is_force(&["force", "x"]));
+        // every start and teleport goes through mission_guard (a source check, as the game is not here)
+        let src = include_str!("randevents.rs");
+        for f in ["pub fn start(", "pub fn go(", "fn visit(", "fn tp(", "fn start_bg(", "fn go_bg("] {
+            let at = src.find(f).unwrap_or_else(|| panic!("{f}"));
+            let body = &src[at..at + src[at..].find("\n}").unwrap()];
+            assert!(body.contains("mission_guard("), "{f} has no mission check");
+        }
+        assert!(include_str!("eventlaunch.rs").contains("crate::randevents::mission_guard(name, force)?"));
     }
 
     #[test]
