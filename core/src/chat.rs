@@ -61,7 +61,7 @@ const HELP: [&str; 10] = [
     "/passmission confirm, /skipobj confirm, /unlock map|skills, /maxskills, /nosave on|off|status (block game saves), /freeroam on|off, /perf [reset]",
     "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /spawnopt, /callcar [list|n], /dv, /fix, /clean, /flip",
-    "/heal, /armor, /god, /revive, /wanted <0-5> [hold], /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon, /ammo, /runspeed <1.1-2>, /swimspeed <1.2-2.4>",
+    "/heal, /armor, /god, /revive, /wanted <0-5> [hold], /noclip, /freeze, /weather <type>, /time <hh[:mm]>|+1h|-1h|freeze on|off, /giveweapon, /ammo, /runspeed <1.1-2>, /swimspeed <1.2-2.4>",
     "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
     "/bind <key> <command>, /unbind <key>, /binds, /me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
     "/flip auto, /loadout save|load|name <n>, /loadout list, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /seat [n], /door <door>, /cruise [km/h], /speedo both|kmh|mph, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
@@ -709,14 +709,7 @@ fn run(g: &Game, line: &str) -> String {
                 None => format!("no weather like {rest}: {}", names.join(", ")),
             }
         }
-        ("time", [h, ..]) => match h.split(':').next().and_then(|h| h.parse::<i32>().ok()).filter(|h| (0..24).contains(h)) {
-            Some(h) => {
-                crate::player::set_time(g, h);
-                format!("time {h:02}:00")
-            }
-            None => "usage: /time <0-23>".into(),
-        },
-        ("time", []) => "usage: /time <0-23>".into(),
+        ("time" | "clock", _) => crate::trainerq::time_cmd(g, &args),
         ("size", _) => body_size(g, &args),
         ("face", _) => crate::bodyscale::run_line(g, &format!("face {}", args.join(" "))),
         ("height", _) => crate::height::devcmd(g, &args),
@@ -888,7 +881,7 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["god"], "/god: god mode on or off"),
     (&["noclip", "fly"], "/noclip: noclip on or off"),
     (&["weather"], "/weather [type]: sets the weather; no type lists them"),
-    (&["time"], "/time <0-23> (7 or 7:30 sets 07:00)"),
+    (&["time", "clock"], "/time [<hh[:mm]>|+1h|-1h|+30m|freeze on|off]: shows or sets the time of day (7:30 sets 07:30), steps it, or freezes it"),
     (&["freeze"], "/freeze: freezes the time of day, or lets it run"),
     (&["size"], "/size <part> <k>: body size of one part (name or number; face_<part> for the face)"),
     (&["face"], "/face <part> <factor> (lips 1.5)"),

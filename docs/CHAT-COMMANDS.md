@@ -125,7 +125,7 @@ Notes:
 | Command | Aliases | Usage | What it does |
 |---|---|---|---|
 | `/weather` | | `/weather [type]` | Sets the weather. No type lists them. |
-| `/time` | | `/time <0-23>` | Sets the hour (7 or 7:30 sets 07:00). |
+| `/time` | `/clock` | `/time [<hh[:mm]>\|+1h\|-1h\|+30m\|freeze on\|off]` | Nothing shows the time and whether it is frozen. `7` or `7:30` sets the time to the minute. `+1h`, `-1h`, `+30m`, `-1h30m` step it from now (at most a day). `freeze on` and `freeze off` set Freeze time of day. While World > Lock time at holds an hour, the time is not set. |
 | `/freeze` | | `/freeze` | Freezes the time of day, or lets it run. |
 | `/timescale` | | `/timescale [1\|0.8\|0.6\|0.4\|0.2\|0.1]` | Sets the game speed. Nothing means normal speed. |
 | `/snow` | | `/snow off\|light\|medium\|heavy` | Sets snow from 0 to 3. |
