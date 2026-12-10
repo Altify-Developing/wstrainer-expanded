@@ -11,6 +11,7 @@ Notes:
 - A word the chat does not know is run as a dev command line (the same lines `devcmd.txt` takes). If nothing handles it, the chat answers `unknown command`.
 - Plugins add their own commands (for example `/host` and `/join` from Altify MP). `/help` lists them at the end.
 - Status of each feature (verified in game, by log only, or untested) is in [FEATURES.md](FEATURES.md).
+- The first time the menu opens after an update, a three line tip points at `/help`, `/help search` and these docs. It shows once per version.
 
 ## Chat and help
 

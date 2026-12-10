@@ -214,6 +214,8 @@ All untested in game. Built only from game commands and memory the trainer alrea
 
 - **Review fixes:** Reset everything, unload and `/panic` put back a posed person only when its pool slot still holds the model recorded when the pose started (as the running poses already checked), so a person the game put in that slot since is left alone. Director XML import refuses a placement with absurd numbers: a position outside the map's plausible bounds (more than 20000 m out, or below -500 m or above 5000 m), an angle beyond 100 turns, or an attachment offset beyond 100 m; it counts as a bad placement. `/help <command>` for `/move`, `/menu`, `/handling`, `/pedtest`, `/stress`, `/combat`, `/event` and `/rob` now shows the exact syntax each parser takes, and `/objective`, which no parser handled (it answered unknown command), now teleports you to the mission objective like `/tp objective`. Status: untested in game (unit tested).
 
+- **First run tip:** the first time the menu opens after an update (or on a first run) it shows a three line note: that `/help` lists the chat commands a page at a time, that `/help search <word>` finds one, and that every feature is in docs/FEATURES.md. The version it was shown for is saved in settings.txt (`tip_seen`), so it does not come back until the next update. Status: untested in game (unit tested).
+
 ## Other additions
 
 These are described as additions in the notes. Status from the same notes:
