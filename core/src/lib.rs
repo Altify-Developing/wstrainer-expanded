@@ -201,7 +201,7 @@ fn stop_started_at_unload() {
         }
         return;
     }
-    let parts: [(&dyn Fn() -> usize, &dyn Fn() -> String); 2] = [(&robbery::pending, &robbery::stop_all), (&events::pending, &events::stop_all)];
+    let parts: [(&dyn Fn() -> usize, &dyn Fn() -> String); 2] = [(&robbery::pending, &robbery::stop_all), (&events::pending, &|| events::stop_all(None))];
     let (said, left, rounds) = retry_stop(UNLOAD_STOP_ROUNDS, scriptthread::reelect, &parts);
     log!("unload: {} (round {rounds} of {UNLOAD_STOP_ROUNDS})", said.join("; "));
     if left.iter().any(|&n| n > 0) {
