@@ -1333,9 +1333,9 @@ mod tests {
         assert!(parse_steps("/heal ; wait 0").is_err());
         assert!(parse_steps("/heal ; wait").is_err());
         assert!(parse_steps("/heal ; wait 5 s").is_err());
-        let seven = vec!["wait 9000"; 7].join(" ; ");
+        let seven = ["wait 9000"; 7].join(" ; ");
         assert!(parse_steps(&format!("/heal ; {seven}")).is_err(), "63 s in all");
-        assert!(parse_steps(&format!("/heal ; {}", vec!["wait 9000"; 6].join(" ; "))).is_ok(), "54 s");
+        assert!(parse_steps(&format!("/heal ; {}", ["wait 9000"; 6].join(" ; "))).is_ok(), "54 s");
         assert!(parse_steps(&vec!["/heal"; 21].join(";")).is_err(), "21 steps");
         assert!(parse_steps(&vec!["/heal"; 20].join(";")).is_ok());
         for bad in ["/macro run x", "macro x = /heal", "/MACROS", "/chat macro run x", "/passmission confirm", "skipobj confirm"] {
