@@ -124,3 +124,27 @@ pub fn shutdown() {
     K.store(0, Ordering::Relaxed);
     crate::scriptthread::call(|| release(true));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fov_row_wraps_and_resets() {
+        assert_eq!(FOVS[0], 0.0, "step 0 is the game's own");
+        assert!(FOVS[1..].windows(2).all(|w| w[0] < w[1]) && FOVS[1..].iter().all(|&f| (1.0..=130.0).contains(&f)));
+        assert_eq!(slider(SHAKE), None);
+        activate(FOV, false);
+        assert_eq!(K.load(Ordering::Relaxed), FOVS.len() - 1, "Left from game goes to the widest");
+        assert!(label(FOV).contains("110"));
+        activate(FOV, true);
+        assert_eq!(K.load(Ordering::Relaxed), 0);
+        activate(SHAKE, false);
+        assert!(!NO_SHAKE.load(Ordering::Relaxed), "Left does not flip the switch");
+        activate(SHAKE, true);
+        assert!(NO_SHAKE.load(Ordering::Relaxed));
+        reset();
+        assert!(!NO_SHAKE.load(Ordering::Relaxed) && K.load(Ordering::Relaxed) == 0);
+        assert!(IDS.iter().all(|&i| !help(i).is_empty()));
+    }
+}

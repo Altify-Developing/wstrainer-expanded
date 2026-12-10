@@ -883,6 +883,29 @@ mod tests {
     }
 
     #[test]
+    fn aim_math_round_trips() {
+        for a in [-720.0f32, -540.0, -180.0, -0.5, 0.0, 179.9, 180.0, 359.0, 1e4] {
+            let w = wrap(a);
+            assert!((-180.0..180.0).contains(&w), "{a} -> {w}");
+            assert!(((w - a).rem_euclid(360.0)).min((a - w).rem_euclid(360.0)) < 1e-2, "{a} -> {w}: same direction");
+        }
+        // a direction and its angles agree both ways (heading -170..170, pitch -80..80)
+        for h in (-170..=170).step_by(34) {
+            for p in (-80..=80).step_by(20) {
+                let (h2, p2) = angles(dir_of(h as f32, p as f32));
+                assert!(wrap(h2 - h as f32).abs() < 1e-2 && (p2 - p as f32).abs() < 1e-2, "{h} {p}: {h2} {p2}");
+            }
+        }
+        // the rows' tables: every step has a label, the multipliers grow, the AI ones stay in 0..1
+        assert!(DAMAGES.windows(2).all(|w| w[0].0 < w[1].0) && DAMAGES[1..].iter().all(|d| !d.1.is_empty()));
+        assert!(AI_DAMAGES.windows(2).all(|w| w[0].0 > w[1].0) && AI_DAMAGES[1..].iter().all(|d| !d.1.is_empty()));
+        assert!(FOVS.windows(2).all(|w| w[0] < w[1]) && SMOOTHS.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(IDS.len(), END - BASE - 1, "every row but the damage slider is a listed id");
+        assert!(!IDS.contains(&DAMAGE) && IDS.iter().all(|&i| (BASE..END).contains(&i)));
+        assert!(NAMES.iter().all(|n| switch_name(n.1).is_some()));
+    }
+
+    #[test]
     fn near3_is_3d() {
         assert!(near3([0.0, 0.0, 0.0], [100.0, 0.0, 0.0]));
         assert!(!near3([0.0, 0.0, 0.0], [100.0, 0.0, 100.0]));
