@@ -268,7 +268,12 @@ pub fn loggable(line: &str, out: &str) -> (String, String) {
     let t = t.strip_prefix('/').unwrap_or(t);
     let verb = t.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
     if verb == "host" || verb == "join" {
-        return (format!("/{verb} (pass not logged)"), "(answer not logged: it can hold the pass)".into());
+        // a bare /host answers with the pass it made; any other answer is kept (a refusal says
+        // why) unless a word of the typed pass is in it
+        let rest: Vec<&str> = t.split_whitespace().skip(1).collect();
+        let echoes = rest.is_empty() || rest.iter().any(|w| w.len() >= 4 && out.contains(w));
+        let out = if echoes { "(answer not logged: it can hold the pass)".to_string() } else { out.to_string() };
+        return (format!("/{verb} (pass not logged)"), out);
     }
     (line.to_string(), out.to_string())
 }
@@ -1286,11 +1291,14 @@ mod tests {
     #[test]
     fn passes_stay_out_of_the_log() {
         for l in ["/host", "/host tall quiet river", "host secret words", "chat /join abc def 127.0.0.1", "/JOIN x"] {
-            let (line, out) = loggable(l, "opening your world with the pass tall quiet river");
+            let (line, _) = loggable(l, "joining...");
             assert!(!line.contains("tall") && !line.contains("secret") && !line.contains("abc") && !line.contains(" x"), "{l}: {line}");
-            assert!(!out.contains("tall"), "{l}: {out}");
         }
-        assert_eq!(loggable("/players", "1 player"), ("/players".to_string(), "1 player".to_string()));
+        let refusal = "/host <pass>: that pass is too common";
+        assert_eq!(loggable("/host 12345678", refusal).1, refusal, "a refusal is kept");
+        assert!(!loggable("/host", "opening your world with the pass tall quiet river").1.contains("river"));
+        assert!(!loggable("/host quietriver", "joined quietriver").1.contains("quietriver"));
+        assert_eq!(loggable("/players", "1 player"),("/players".to_string(), "1 player".to_string()));
         assert_eq!(loggable("racers status", "none").0, "racers status");
     }
 
