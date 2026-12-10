@@ -182,6 +182,7 @@ All untested in game. Built only from game commands the trainer already uses els
 - **Ammo for the weapon in hand:** Weapons > Refill ammo of the weapon in hand, or `/ammo`. Fills it to the game's maximum for that weapon; melee weapons and bare hands answer that they take no ammo.
 - **Loadout names:** `/loadout name <1-3> <text>` names a weapon loadout slot (up to 24 characters; no text clears it), `/loadout list` shows every slot. The name shows on Weapons > Weapon loadout slot and is kept in `weapon-loadouts.txt`. Naming is chat only: the menu has no text input.
 - **Back into my last vehicle:** Teleport > Back into my last vehicle, or `/lastcar`. Puts you into the vehicle you used last, wherever it is, if the game still has it and it is not wrecked: the driver's seat if free, else a free passenger seat.
+- **Speedometer units:** Vehicles > Controls > Speedometer units (km/h and mph, km/h only, mph only; saved), or `/speedo both|kmh|mph`. In mph the dial is drawn in mph too.
 
 ## Other additions
 

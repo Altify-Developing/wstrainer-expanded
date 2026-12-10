@@ -3,7 +3,7 @@
 //! Trainer extras, part 3 (ids 4400..4440, its own block; menu.rs dispatch): the open gaps of
 //! TRAINER-GAPS.md that build on commands worldsmith already calls elsewhere: seat switch, each
 //! door on its own, cruise control, wanted level hold,
-//! ammo refill for the weapon in hand, back into your last vehicle.
+//! ammo refill for the weapon in hand, back into your last vehicle, speedometer units.
 //! Experimental: not tested in game.
 //!
 //! Each feature is also a plain `pub fn` so chat commands can call it.
@@ -63,8 +63,10 @@ pub const WANTED_HOLD: usize = BASE + 4;
 pub const AMMO: usize = BASE + 5;
 /// Back into the vehicle you used last.
 pub const LAST_CAR: usize = BASE + 6;
-pub const END: usize = BASE + 7;
-pub const IDS: [usize; 7] = [SEAT, DOOR, DOOR_GO, CRUISE, WANTED_HOLD, AMMO, LAST_CAR];
+/// Speedometer units: km/h and mph, km/h only, mph only (slider; saved).
+pub const SPEED_UNITS: usize = BASE + 7;
+pub const END: usize = BASE + 8;
+pub const IDS: [usize; 8] = [SEAT, DOOR, DOOR_GO, CRUISE, WANTED_HOLD, AMMO, LAST_CAR, SPEED_UNITS];
 
 /// Door indices as the natives number them: front left, front right, rear left, rear right,
 /// hood, trunk.
@@ -89,6 +91,12 @@ const HOLD_MAX: usize = 5;
 const HOLD_EVERY_MS: u64 = 1000;
 static HOLD: AtomicUsize = AtomicUsize::new(0);
 static HOLD_NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// Speedometer units (0 km/h with mph below, 1 km/h, 2 mph) and the mph dial ends.
+const UNITS: usize = 3;
+const KMH_PER_MPH: f32 = 1.609_344;
+const MPH_TOPS: [f32; 5] = [100.0, 120.0, 160.0, 200.0, 250.0];
+static UNITS_K: AtomicUsize = AtomicUsize::new(0);
 
 fn yes(id: u64, a: &[u64]) -> bool {
     native(id, a).is_some_and(|r| r[0] & 0xff != 0)
@@ -543,14 +551,56 @@ pub fn refill_ammo() -> String {
     }
 }
 
+// ---------- speedometer units ----------
+
+fn units_name(k: usize) -> &'static str {
+    match k {
+        1 => "km/h",
+        2 => "mph",
+        _ => tr("km/h and mph"),
+    }
+}
+
+/// What the speedometer draws for a speed and dial end in km/h: (speed, dial end, unit under the
+/// number, the small line under that). km/h and mph keeps the old look.
+pub(crate) fn dial(kmh: f32, top_kmh: f32) -> (f32, f32, &'static str, Option<String>) {
+    dial_in(UNITS_K.load(Ordering::Relaxed), kmh, top_kmh)
+}
+
+fn dial_in(units: usize, kmh: f32, top_kmh: f32) -> (f32, f32, &'static str, Option<String>) {
+    match units {
+        1 => (kmh, top_kmh, "km/h", None),
+        2 => {
+            let mph = kmh / KMH_PER_MPH;
+            let top = MPH_TOPS.into_iter().find(|&t| t >= top_kmh / KMH_PER_MPH - 0.5).unwrap_or(MPH_TOPS[MPH_TOPS.len() - 1]);
+            (mph, top.max(mph.min(MPH_TOPS[MPH_TOPS.len() - 1])), "mph", None)
+        }
+        _ => (kmh, top_kmh, "km/h", Some(format!("{:.0} mph", kmh / KMH_PER_MPH))),
+    }
+}
+
+/// `/speedo [both|kmh|mph]`.
+pub fn units_cmd(arg: &str) -> String {
+    let k = match arg.trim().to_ascii_lowercase().replace('/', "").as_str() {
+        "" => return format!("{}: {}", tr("Speedometer units"), units_name(UNITS_K.load(Ordering::Relaxed))),
+        "both" | "all" => 0,
+        "kmh" | "km" | "kph" => 1,
+        "mph" | "mi" => 2,
+        _ => return "usage: /speedo [both|kmh|mph]".into(),
+    };
+    UNITS_K.store(k, Ordering::Relaxed);
+    label(SPEED_UNITS)
+}
+
 // ---------- settings ----------
 
 pub fn to_settings() -> String {
-    format!("wanted_hold={}\n", HOLD.load(Ordering::Relaxed))
+    format!("wanted_hold={}\nspeedo_units={}\n", HOLD.load(Ordering::Relaxed), UNITS_K.load(Ordering::Relaxed))
 }
 
 pub fn from_settings(get: &dyn Fn(&str) -> Option<String>) {
     HOLD.store(get("wanted_hold").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&k| k <= HOLD_MAX).unwrap_or(0), Ordering::Relaxed);
+    UNITS_K.store(get("speedo_units").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&k| k < UNITS).unwrap_or(0), Ordering::Relaxed);
 }
 
 // ---------- menu glue ----------
@@ -567,6 +617,7 @@ pub fn label(i: usize) -> String {
         WANTED_HOLD => format!("{}: {}", tr("Hold wanted level at"), hold_label_value(HOLD.load(Ordering::Relaxed))),
         AMMO => tr("Refill ammo of the weapon in hand").into(),
         LAST_CAR => tr("Back into my last vehicle").into(),
+        SPEED_UNITS => format!("{}: {}", tr("Speedometer units"), units_name(UNITS_K.load(Ordering::Relaxed))),
         _ => String::new(),
     }
 }
@@ -580,6 +631,7 @@ pub fn help(i: usize) -> &'static str {
         WANTED_HOLD => tr("Left / Right: off or 1 to 5 stars; the wanted level is put back to it every second, saved (/wanted)"),
         AMMO => tr("Fills the ammo of the weapon you hold to the most it can carry (/ammo)"),
         LAST_CAR => tr("Puts you back into the vehicle you used last, wherever it is, if it still exists (/lastcar)"),
+        SPEED_UNITS => tr("Left / Right: what the speedometer shows: km/h with mph below, km/h only or mph only; saved (/speedo)"),
         _ => "",
     }
 }
@@ -588,6 +640,7 @@ pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
     match i {
         DOOR => Some((Some(DOOR_K.load(Ordering::Relaxed) % DOORS), DOORS)),
         WANTED_HOLD => Some((Some(HOLD.load(Ordering::Relaxed)), HOLD_MAX + 1)),
+        SPEED_UNITS => Some((Some(UNITS_K.load(Ordering::Relaxed) % UNITS), UNITS)),
         _ => None,
     }
 }
@@ -601,6 +654,10 @@ pub fn activate(_g: &Game, i: usize, fwd: bool) -> String {
     match i {
         DOOR => {
             step(&DOOR_K, DOORS, fwd);
+            label(i)
+        }
+        SPEED_UNITS => {
+            step(&UNITS_K, UNITS, fwd);
             label(i)
         }
         WANTED_HOLD => {
@@ -625,6 +682,7 @@ pub fn reset() {
     DOOR_K.store(0, Ordering::Relaxed);
     *CRUISE_ON.lock().unwrap() = None;
     HOLD.store(0, Ordering::Relaxed);
+    UNITS_K.store(0, Ordering::Relaxed);
 }
 
 /// Unload.
@@ -769,7 +827,7 @@ mod tests {
         crate::wanted::NEVER.store(false, Ordering::Relaxed);
         set_hold(3);
         assert_eq!(slider(WANTED_HOLD), Some((Some(3), HOLD_MAX + 1)));
-        assert_eq!(to_settings(), "wanted_hold=3\n");
+        assert!(to_settings().starts_with("wanted_hold=3\n"));
         let saved = to_settings();
         reset();
         assert_eq!(HOLD.load(Ordering::Relaxed), 0, "Reset everything stops the hold");
@@ -804,6 +862,30 @@ mod tests {
         assert_eq!(seat_to_take(3, |_| false), None);
         assert_eq!(seat_to_take(-1, |_| true), Some(DRIVER));
         assert_eq!(into_last_vehicle(), tr("no player"), "no script thread in tests");
+    }
+
+    #[test]
+    fn speedometer_units() {
+        let (v, top, unit, small) = dial_in(0, 100.0, 160.0);
+        assert_eq!((v, top, unit), (100.0, 160.0, "km/h"), "both: the old look");
+        assert_eq!(small.as_deref(), Some("62 mph"));
+        assert_eq!(dial_in(1, 100.0, 160.0), (100.0, 160.0, "km/h", None));
+        let (v, top, unit, small) = dial_in(2, 160.934_4, 160.0);
+        assert!((v - 100.0).abs() < 0.01 && unit == "mph" && small.is_none());
+        assert_eq!(top, 100.0, "a 160 km/h dial ends at 100 mph");
+        assert_eq!(dial_in(2, 0.0, 200.0).1, 160.0, "200 km/h is 124 mph: the next dial up");
+        assert_eq!(dial_in(2, 0.0, 190.0).1, 120.0);
+        assert_eq!(dial_in(2, 0.0, 400.0).1, 250.0);
+        assert_eq!(dial_in(2, 500.0, 400.0).1, 250.0, "never past the last dial");
+        let _s = serial();
+        assert_eq!(units_cmd("mph"), label(SPEED_UNITS));
+        assert_eq!(UNITS_K.load(Ordering::Relaxed), 2);
+        assert!(to_settings().contains("speedo_units=2"));
+        assert!(units_cmd("knots").starts_with("usage"));
+        units_cmd("km/h");
+        assert_eq!(UNITS_K.load(Ordering::Relaxed), 1);
+        reset();
+        assert_eq!(slider(SPEED_UNITS), Some((Some(0), UNITS)));
     }
 
     #[test]
