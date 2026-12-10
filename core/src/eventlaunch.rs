@@ -873,6 +873,69 @@ pub(crate) fn scripts_near(g: &Game, r: f32) -> Vec<u32> {
     v
 }
 
+/// `event scene [metres]`: what stands around the held event's point (or the player): people and
+/// vehicles, how many of them a script owns, and their state. For checking an event without a
+/// picture (the scripts own what an event places; traffic and passers by are not script owned).
+pub(crate) fn scene(g: &Game, r: f32, around: Option<[f32; 2]>) -> String {
+    use crate::scriptthread::{handle_of, native};
+    let Ok(ped) = crate::game::player_ped(g) else { return "no player".into() };
+    let Some(here) = crate::game::world_position(ped) else { return "no player".into() };
+    let held = HELD.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|h| h.pos);
+    let held = around.map(|a| [a[0], a[1], here[2]]).or(held);
+    let at = held.unwrap_or(here);
+    let peds = crate::people::peds_near(g, ped, at, r);
+    let cars = crate::spawn::vehicles_near(g, [at[0], at[1]], r);
+    let mine = crate::vehx::my_vehicle(g);
+    let base = g.base;
+    let rows = crate::scriptthread::call(move || {
+        let yes = |id: u64, h: [u64; 2]| native(id, &h).is_some_and(|v| v[0] & 0xff != 0);
+        let hp = |h: [u64; 2]| native(0x158C_3F08_7DC9_7878, &h).map_or(-1, |v| v[0] as u32 as i32);
+        let d = |e: u64| crate::game::world_position(e).map_or(-1.0, |q| (q[0] - at[0]).hypot(q[1] - at[1]));
+        let p: Vec<(f32, bool, bool, bool, bool, i32)> = peds
+            .iter()
+            .map(|&e| {
+                let h = handle_of(base, e);
+                (d(e), yes(0xB24B_442E_EC7E_6F09, h), yes(0x18AF_B445_82A4_E077, h), native(0xE2DA_35F4_6685_4298, &[h[0], h[1], 0, 0]).is_some_and(|v| v[0] & 0xff != 0), yes(0x31DA_83C1_E428_3C8E, h), hp(h))
+            })
+            .collect();
+        let c: Vec<(f32, bool, bool, f32, f32, String)> = cars
+            .iter()
+            .filter(|&&e| Some(e) != mine)
+            .map(|&e| {
+                let h = handle_of(base, e);
+                let model = crate::garage::model_name(e).unwrap_or_else(|| format!("{:#x}", crate::mem::read::<u64>(e + 0x20).and_then(|m| crate::mem::read::<u32>(m + 0x68)).unwrap_or(0)));
+                let speed = native(0x5ACC_207E_0494_5AEF, &h).map_or(-1.0, |v| f32::from_bits(v[0] as u32));
+                (d(e), yes(0xB24B_442E_EC7E_6F09, h), yes(0x31DA_83C1_E428_3C8E, h), hp(h) as f32, speed, model)
+            })
+            .collect();
+        (p, c)
+    });
+    let Some((p, c)) = rows else { return "script thread busy".into() };
+    let mut own: Vec<(f32, String)> = p.iter().filter(|x| x.1).map(|x| (x.0, format!("ped {:.0} m hp {}{}{}{}", x.0, x.5, if x.2 { " dead" } else { "" }, if x.3 { " in a vehicle" } else { "" }, if x.4 { " on fire" } else { "" }))).collect();
+    // every script owned vehicle, and any vehicle a third of the way in that is damaged or burning
+    own.extend(c.iter().filter(|x| x.1 || (x.0 < r / 3.0 && (x.3 < 900.0 || x.2))).map(|x| (x.0, format!("{}{} {:.0} m hp {:.0} speed {:.0}{}", if x.1 { "" } else { "(not owned) " }, x.5, x.0, x.3, x.4, if x.2 { " on fire" } else { "" }))));
+    own.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let out = format!(
+        "scene {:.0} m around {:.0}, {:.0} ({}, you {:.0} m away): people {} (script owned {}, dead {}, on fire {}), vehicles {} (script owned {}, hp under 900: {}, on fire {}); script owned or damaged near the point: {}",
+        r,
+        at[0],
+        at[1],
+        if around.is_some() { "the point given" } else if held.is_some() { "the held event's point" } else { "you" },
+        dist(here, at),
+        p.len(),
+        p.iter().filter(|x| x.1).count(),
+        p.iter().filter(|x| x.2).count(),
+        p.iter().filter(|x| x.4).count(),
+        c.len(),
+        c.iter().filter(|x| x.1).count(),
+        c.iter().filter(|x| (0.0..900.0).contains(&x.3)).count(),
+        c.iter().filter(|x| x.2).count(),
+        if own.is_empty() { "none".into() } else { own.iter().take(24).map(|o| o.1.clone()).collect::<Vec<_>>().join("; ") }
+    );
+    log!("events: {out}");
+    out
+}
+
 /// `travel`: whether the player may be moved to a definition that is further than NEAR; without
 /// it only a definition within `reach` metres is started.
 pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, travel: Option<f32>) -> Result<String, String> {
