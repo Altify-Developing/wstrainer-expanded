@@ -2,7 +2,7 @@
 
 //! Trainer extras, part 3 (ids 4400..4440, its own block; menu.rs dispatch): the open gaps of
 //! TRAINER-GAPS.md that build on commands worldsmith already calls elsewhere: seat switch, each
-//! door on its own, cruise control.
+//! door on its own, cruise control, wanted level hold.
 //! Experimental: not tested in game.
 //!
 //! Each feature is also a plain `pub fn` so chat commands can call it.
@@ -11,7 +11,7 @@ use crate::lang::tr;
 use crate::locate::Game;
 use crate::scriptthread::{PLAYER_PED_ID, native, to_v3};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 // natives (natives-gta6-merged.json; entity = 2 cells), all already used in people.rs / vehx.rs
 const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
@@ -46,8 +46,10 @@ pub const DOOR: usize = BASE + 1;
 pub const DOOR_GO: usize = BASE + 2;
 /// Cruise control on / off (holds the speed you drive at when it goes on).
 pub const CRUISE: usize = BASE + 3;
-pub const END: usize = BASE + 4;
-pub const IDS: [usize; 4] = [SEAT, DOOR, DOOR_GO, CRUISE];
+/// Hold the wanted level at: off, 1..=5 stars (slider; saved).
+pub const WANTED_HOLD: usize = BASE + 4;
+pub const END: usize = BASE + 5;
+pub const IDS: [usize; 5] = [SEAT, DOOR, DOOR_GO, CRUISE, WANTED_HOLD];
 
 /// Door indices as the natives number them: front left, front right, rear left, rear right,
 /// hood, trunk.
@@ -66,6 +68,12 @@ const CRUISE_STEP: f32 = 0.5;
 const CRUISE_DROP: f32 = 0.5;
 /// The car cruise control holds and the speed (m/s), or None when off.
 static CRUISE_ON: Mutex<Option<([u64; 2], f32)>> = Mutex::new(None);
+
+/// Wanted level hold: 0 off, else the stars held (1..=HOLD_MAX); checked every HOLD_EVERY_MS.
+const HOLD_MAX: usize = 5;
+const HOLD_EVERY_MS: u64 = 1000;
+static HOLD: AtomicUsize = AtomicUsize::new(0);
+static HOLD_NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn yes(id: u64, a: &[u64]) -> bool {
     native(id, a).is_some_and(|r| r[0] & 0xff != 0)
@@ -352,6 +360,113 @@ fn cruise_frame() {
     }
 }
 
+// ---------- wanted level set and hold ----------
+
+#[derive(Debug, PartialEq)]
+enum Wanted {
+    Show,
+    /// set once (0 clears)
+    Set(usize),
+    /// hold at these stars
+    Hold(usize),
+    Release,
+}
+
+/// `/wanted` words: nothing shows; `<0-5>` sets once; `<1-5> hold` holds; `off` or `hold off`
+/// stops holding.
+fn parse_wanted(args: &[&str]) -> Option<Wanted> {
+    let n = |w: &str| w.parse::<usize>().ok().filter(|&n| n <= HOLD_MAX);
+    match args {
+        [] => Some(Wanted::Show),
+        ["off" | "release"] | ["hold" | "lock", "off"] => Some(Wanted::Release),
+        [w] => n(w).map(Wanted::Set),
+        [w, "hold" | "lock"] | ["hold" | "lock", w] => match n(w)? {
+            0 => Some(Wanted::Release),
+            k => Some(Wanted::Hold(k)),
+        },
+        _ => None,
+    }
+}
+
+fn hold_label_value(k: usize) -> String {
+    if k == 0 { tr("off").into() } else { k.to_string() }
+}
+
+/// Hold the wanted level at k stars (0 = stop holding). Never wanted wins: no hold while it is on.
+pub fn set_hold(k: usize) -> String {
+    let k = k.min(HOLD_MAX);
+    if k != 0 && crate::wanted::NEVER.load(Ordering::Relaxed) {
+        return tr("never wanted is on").into();
+    }
+    HOLD.store(k, Ordering::Relaxed);
+    HOLD_NEXT.store(0, Ordering::Relaxed);
+    format!("{}: {}", tr("Hold wanted level at"), hold_label_value(k))
+}
+
+/// `/wanted [<0-5> [hold]|off]`.
+pub fn wanted_cmd(g: &Game, args: &[&str]) -> String {
+    let Some(w) = parse_wanted(args) else { return "usage: /wanted [<0-5> [hold]|off] (hold keeps the stars until /wanted off)".into() };
+    let Ok(ped) = crate::game::player_ped(g) else { return tr("no player").into() };
+    match w {
+        Wanted::Show => {
+            let now = crate::wanted::level(g, ped).map_or_else(|| "?".into(), |n| n.to_string());
+            format!("{} {now}; {}: {}", tr("wanted level"), tr("Hold wanted level at"), hold_label_value(HOLD.load(Ordering::Relaxed)))
+        }
+        Wanted::Release => set_hold(0),
+        Wanted::Hold(k) => set_hold(k),
+        Wanted::Set(0) => {
+            HOLD.store(0, Ordering::Relaxed);
+            if crate::wanted::clear(g, ped) { tr("wanted level cleared").into() } else { tr("could not set the wanted level").into() }
+        }
+        Wanted::Set(k) => {
+            if crate::wanted::NEVER.load(Ordering::Relaxed) {
+                return tr("never wanted is on").into();
+            }
+            // a hold moves to the new level instead of putting the old one back a second later
+            if HOLD.load(Ordering::Relaxed) != 0 {
+                HOLD.store(k, Ordering::Relaxed);
+            }
+            if crate::wanted::set_level(g, ped, k as i32) { format!("{} {k}", tr("wanted level")) } else { tr("could not set the wanted level").into() }
+        }
+    }
+}
+
+/// Worker tick: put the held level back once a second when it changed.
+fn hold_tick(g: &Game) {
+    let k = HOLD.load(Ordering::Relaxed);
+    if k == 0 {
+        return;
+    }
+    let now = now_ms();
+    if now < HOLD_NEXT.load(Ordering::Relaxed) {
+        return;
+    }
+    HOLD_NEXT.store(now + HOLD_EVERY_MS, Ordering::Relaxed);
+    if crate::wanted::NEVER.load(Ordering::Relaxed) {
+        HOLD.store(0, Ordering::Relaxed);
+        crate::log!("trainerz: wanted level hold off: never wanted is on");
+        return;
+    }
+    let Ok(ped) = crate::game::player_ped(g) else { return };
+    if crate::wanted::level(g, ped).is_some_and(|n| n != k as i32) {
+        crate::wanted::set_level(g, ped, k as i32);
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+// ---------- settings ----------
+
+pub fn to_settings() -> String {
+    format!("wanted_hold={}\n", HOLD.load(Ordering::Relaxed))
+}
+
+pub fn from_settings(get: &dyn Fn(&str) -> Option<String>) {
+    HOLD.store(get("wanted_hold").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&k| k <= HOLD_MAX).unwrap_or(0), Ordering::Relaxed);
+}
+
 // ---------- menu glue ----------
 
 pub fn label(i: usize) -> String {
@@ -363,6 +478,7 @@ pub fn label(i: usize) -> String {
             Some((_, s)) => format!("{}: {}", tr("Cruise control"), kmh(s)),
             None => format!("{}: {}", tr("Cruise control"), tr("off")),
         },
+        WANTED_HOLD => format!("{}: {}", tr("Hold wanted level at"), hold_label_value(HOLD.load(Ordering::Relaxed))),
         _ => String::new(),
     }
 }
@@ -373,6 +489,7 @@ pub fn help(i: usize) -> &'static str {
         DOOR => tr("Left / Right: the door the next row opens or shuts: front left, front right, rear left, rear right, hood, trunk"),
         DOOR_GO => tr("Opens the picked door of the car you are in, or shuts it when open (/door)"),
         CRUISE => tr("Holds the speed you drive at; accelerate to go faster, brake to let go (/cruise; experimental)"),
+        WANTED_HOLD => tr("Left / Right: off or 1 to 5 stars; the wanted level is put back to it every second, saved (/wanted)"),
         _ => "",
     }
 }
@@ -380,6 +497,7 @@ pub fn help(i: usize) -> &'static str {
 pub fn slider(i: usize) -> Option<(Option<usize>, usize)> {
     match i {
         DOOR => Some((Some(DOOR_K.load(Ordering::Relaxed) % DOORS), DOORS)),
+        WANTED_HOLD => Some((Some(HOLD.load(Ordering::Relaxed)), HOLD_MAX + 1)),
         _ => None,
     }
 }
@@ -394,6 +512,10 @@ pub fn activate(_g: &Game, i: usize, fwd: bool) -> String {
         DOOR => {
             step(&DOOR_K, DOORS, fwd);
             label(i)
+        }
+        WANTED_HOLD => {
+            let n = HOLD_MAX + 1;
+            set_hold((HOLD.load(Ordering::Relaxed) + if fwd { 1 } else { n - 1 }) % n)
         }
         _ if !fwd => String::new(),
         SEAT => switch_seat(None),
@@ -410,6 +532,7 @@ pub fn activate(_g: &Game, i: usize, fwd: bool) -> String {
 pub fn reset() {
     DOOR_K.store(0, Ordering::Relaxed);
     *CRUISE_ON.lock().unwrap() = None;
+    HOLD.store(0, Ordering::Relaxed);
 }
 
 /// Unload.
@@ -418,7 +541,9 @@ pub fn shutdown() {
 }
 
 /// Worker tick (worldx::tick).
-pub fn tick(_g: &Game) {}
+pub fn tick(g: &Game) {
+    hold_tick(g);
+}
 
 /// Every script frame (worldx::frame).
 pub fn frame() {
@@ -428,6 +553,13 @@ pub fn frame() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tests that change this module's switches (Reset everything clears them all) run one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|p| p.into_inner())
+    }
 
     #[test]
     fn next_seat_goes_round_and_skips_taken_ones() {
@@ -479,6 +611,7 @@ mod tests {
 
     #[test]
     fn door_picker_wraps_and_resets() {
+        let _s = serial();
         DOOR_K.store(0, Ordering::Relaxed);
         step(&DOOR_K, DOORS, false);
         assert_eq!(slider(DOOR), Some((Some(DOORS - 1), DOORS)));
@@ -510,6 +643,7 @@ mod tests {
 
     #[test]
     fn cruise_command_words() {
+        let _s = serial();
         // no script thread in tests: turning on answers that you are not driving
         assert_eq!(cruise_cmd("on"), tr("drive a car first"));
         assert_eq!(cruise_cmd("80"), tr("drive a car first"));
@@ -520,6 +654,43 @@ mod tests {
         assert!(label(CRUISE).ends_with("90 km/h"), "{}", label(CRUISE));
         reset();
         assert!(CRUISE_ON.lock().unwrap().is_none(), "Reset everything turns it off");
+    }
+
+    #[test]
+    fn wanted_words() {
+        assert_eq!(parse_wanted(&[]), Some(Wanted::Show));
+        assert_eq!(parse_wanted(&["3"]), Some(Wanted::Set(3)));
+        assert_eq!(parse_wanted(&["0"]), Some(Wanted::Set(0)));
+        assert_eq!(parse_wanted(&["6"]), None, "past the 5 stars");
+        assert_eq!(parse_wanted(&["2", "hold"]), Some(Wanted::Hold(2)));
+        assert_eq!(parse_wanted(&["lock", "4"]), Some(Wanted::Hold(4)));
+        assert_eq!(parse_wanted(&["0", "hold"]), Some(Wanted::Release));
+        assert_eq!(parse_wanted(&["off"]), Some(Wanted::Release));
+        assert_eq!(parse_wanted(&["hold", "off"]), Some(Wanted::Release));
+        assert_eq!(parse_wanted(&["two"]), None);
+        assert_eq!(parse_wanted(&["1", "2", "3"]), None);
+    }
+
+    #[test]
+    fn wanted_hold_slider_settings_and_reset() {
+        let _s = serial();
+        crate::wanted::NEVER.store(false, Ordering::Relaxed);
+        set_hold(3);
+        assert_eq!(slider(WANTED_HOLD), Some((Some(3), HOLD_MAX + 1)));
+        assert_eq!(to_settings(), "wanted_hold=3\n");
+        let saved = to_settings();
+        reset();
+        assert_eq!(HOLD.load(Ordering::Relaxed), 0, "Reset everything stops the hold");
+        from_settings(&|k| saved.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::to_string));
+        assert_eq!(HOLD.load(Ordering::Relaxed), 3, "restored from settings.txt");
+        from_settings(&|_| Some("9".into()));
+        assert_eq!(HOLD.load(Ordering::Relaxed), 0, "a bad saved value is off");
+        activate(&crate::locate::Game { base: 0, build: &crate::build::BUILDS[0] }, WANTED_HOLD, false);
+        assert_eq!(HOLD.load(Ordering::Relaxed), HOLD_MAX, "Left from off wraps to 5");
+        crate::wanted::NEVER.store(true, Ordering::Relaxed);
+        assert_eq!(set_hold(2), tr("never wanted is on"));
+        crate::wanted::NEVER.store(false, Ordering::Relaxed);
+        reset();
     }
 
     #[test]

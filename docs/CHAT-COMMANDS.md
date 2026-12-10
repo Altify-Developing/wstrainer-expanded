@@ -85,6 +85,7 @@ Notes:
 | `/armor` | `/armour` | `/armor` | Full armor. |
 | `/revive` | | `/revive` | Back to full health. |
 | `/god` | | `/god` | God mode on or off. |
+| `/wanted` | | `/wanted [<0-5> [hold]\|off]` | Shows your wanted level, or sets it (0 clears it). `hold` puts it back to that level every second until `/wanted off`; the hold is saved. Never wanted wins over a hold. |
 | `/noclip` | `/fly` | `/noclip` | Noclip on or off. |
 | `/kill` | | `/kill` | You die and respawn. |
 | `/forcefield` | | `/forcefield` | Pushes people and cars away from you, on or off. |
