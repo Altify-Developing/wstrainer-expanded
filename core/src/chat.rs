@@ -49,18 +49,18 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 103] = [
+const COMMANDS: [&str; 104] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "callcar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "face", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
     "passmission", "skipobj", "unlock", "maxskills", "nosave", "freeroam", "perf",
     // dev verbs (bodyscale::run_line, director, moves, ...)
-    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds",
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds", "spawnopt",
 ];
 
 const HELP: [&str; 10] = [
     "/passmission confirm, /skipobj confirm, /unlock map|skills, /maxskills, /nosave on|off|status (block game saves), /freeroam on|off, /perf [reset]",
     "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
-    "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /callcar [list|n], /dv, /fix, /clean, /flip",
+    "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /spawnopt, /callcar [list|n], /dv, /fix, /clean, /flip",
     "/heal, /armor, /god, /revive, /wanted <0-5> [hold], /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon, /ammo",
     "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
     "/bind <key> <command>, /unbind <key>, /binds, /me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
@@ -452,7 +452,7 @@ fn spawn_car(g: &Game, query: &str, seat: bool) -> String {
     }
     let Some((name, hash, size)) = crate::menu::find_vehicle(query) else { return tr("no vehicle like {query}").replacen("{query}", query, 1) };
     let before = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
-    let r = crate::menu::spawn_entry(g, crate::menu::Kind::Vehicle, &name, hash, size);
+    let r = crate::menu::spawn_vehicle_picked(g, &name, hash, size);
     if !seat {
         return r;
     }
@@ -781,6 +781,7 @@ fn run(g: &Game, line: &str) -> String {
         ("seat", _) => crate::trainerz::seat_cmd(rest),
         ("door", _) => crate::trainerz::door_cmd(rest),
         ("cruise", _) => crate::trainerz::cruise_cmd(rest),
+        ("spawnopt", _) => crate::trainerz::spawn_opt_cmd(&args),
         ("bind", _) => crate::trainerz::bind_cmd(rest),
         ("unbind", _) => crate::trainerz::unbind_cmd(rest),
         ("binds", _) => crate::trainerz::list_binds(),
@@ -948,6 +949,7 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["lightning"], "/lightning: a flash of lightning"),
     (&["windows"], "/windows: the car windows down or up"),
     (&["hop"], "/hop: the car jumps"),
+    (&["spawnopt"], "/spawnopt [inside|upgraded|replace [on|off]]: vehicle spawn options (saved); nothing shows them"),
     (&["bind"], "/bind <key> <command>: the key (F1-F12, Num0-Num9, Insert, Delete, Pause...) runs the chat command; not the trainer's own keys"),
     (&["unbind"], "/unbind <key>|all: removes a key binding"),
     (&["binds"], "/binds: lists the key bindings"),

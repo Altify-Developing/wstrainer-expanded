@@ -4,7 +4,7 @@
 //! TRAINER-GAPS.md that build on commands worldsmith already calls elsewhere: seat switch, each
 //! door on its own, cruise control, wanted level hold,
 //! ammo refill for the weapon in hand, back into your last vehicle, speedometer units,
-//! a key binder for chat commands.
+//! a key binder for chat commands, vehicle spawn options.
 //! Experimental: not tested in game.
 //!
 //! Each feature is also a plain `pub fn` so chat commands can call it.
@@ -68,8 +68,13 @@ pub const LAST_CAR: usize = BASE + 6;
 pub const SPEED_UNITS: usize = BASE + 7;
 /// Key bindings: lists them (they are made with /bind).
 pub const BINDS_ROW: usize = BASE + 8;
-pub const END: usize = BASE + 9;
-pub const IDS: [usize; 9] = [SEAT, DOOR, DOOR_GO, CRUISE, WANTED_HOLD, AMMO, LAST_CAR, SPEED_UNITS, BINDS_ROW];
+/// Vehicle spawn options (switches; saved): sit in the new car, give it every upgrade, remove the
+/// car spawned before.
+pub const SPAWN_INSIDE: usize = BASE + 9;
+pub const SPAWN_UPGRADED: usize = BASE + 10;
+pub const SPAWN_REPLACE: usize = BASE + 11;
+pub const END: usize = BASE + 12;
+pub const IDS: [usize; 12] = [SEAT, DOOR, DOOR_GO, CRUISE, WANTED_HOLD, AMMO, LAST_CAR, SPEED_UNITS, BINDS_ROW, SPAWN_INSIDE, SPAWN_UPGRADED, SPAWN_REPLACE];
 
 /// Door indices as the natives number them: front left, front right, rear left, rear right,
 /// hood, trunk.
@@ -117,6 +122,9 @@ const BIND_LINE_MAX: usize = 120;
 /// Bindings (key, chat line) and which of their keys were down at the last worker tick.
 static BINDS: Mutex<Vec<(u16, String)>> = Mutex::new(Vec::new());
 static BIND_DOWN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+
+/// Spawn option switches: bit (row - SPAWN_INSIDE).
+static SPAWN_OPTS: AtomicUsize = AtomicUsize::new(0);
 
 /// A lock that a panic elsewhere (a test, a game call) does not leave unusable: the menu draws
 /// these rows every frame.
@@ -742,16 +750,85 @@ fn binds_tick() {
     }
 }
 
+// ---------- vehicle spawn options ----------
+
+fn spawn_opt(row: usize) -> bool {
+    (SPAWN_INSIDE..=SPAWN_REPLACE).contains(&row) && SPAWN_OPTS.load(Ordering::Relaxed) >> (row - SPAWN_INSIDE) & 1 == 1
+}
+
+fn set_spawn_opt(row: usize, on: bool) -> String {
+    let bit = 1 << (row - SPAWN_INSIDE);
+    if on {
+        SPAWN_OPTS.fetch_or(bit, Ordering::Relaxed);
+    } else {
+        SPAWN_OPTS.fetch_and(!bit, Ordering::Relaxed);
+    }
+    label(row)
+}
+
+/// The car spawned before goes away first, unless you sit in it: the vehicle list and /car call
+/// this before a vehicle spawn (menu.rs spawn_vehicle_picked). `prev` is the last spawned car (0 = none).
+fn replace_target(prev: u64, live: bool, mine: Option<u64>) -> Option<u64> {
+    (prev != 0 && live && mine != Some(prev)).then_some(prev)
+}
+
+pub(crate) fn before_vehicle_spawn(g: &Game) {
+    if !spawn_opt(SPAWN_REPLACE) {
+        return;
+    }
+    let prev = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
+    let live = prev != 0 && crate::spawn::is_live_vehicle(g, prev);
+    if let Some(v) = replace_target(prev, live, live.then(|| crate::vehx::my_vehicle(g)).flatten()) {
+        crate::log!("trainerz: spawn replaces the car spawned before ({v:#x})");
+        crate::spawn::delete_one(g, v);
+    }
+}
+
+/// After a vehicle spawn worked: seat you and fit every upgrade when those options are on; the
+/// text to add to the spawn's answer.
+pub(crate) fn after_vehicle_spawn(g: &Game, ped: u64, v: u64) -> String {
+    let mut out = String::new();
+    if spawn_opt(SPAWN_INSIDE) {
+        out += &format!(", {}", if crate::spawn::seat_driver(g, ped, v) { tr("in the driver's seat") } else { tr("could not seat you") });
+    }
+    if spawn_opt(SPAWN_UPGRADED) {
+        let r = crate::spawn::randomize(g, v, true);
+        crate::log!("trainerz: spawn upgrade: {r}");
+        out += &format!(", {}", tr("upgraded"));
+    }
+    out
+}
+
+/// `/spawnopt [inside|upgraded|replace [on|off]]`.
+pub fn spawn_opt_cmd(args: &[&str]) -> String {
+    let row = |w: &str| match w {
+        "inside" | "seat" | "in" => Some(SPAWN_INSIDE),
+        "upgraded" | "upgrade" | "max" => Some(SPAWN_UPGRADED),
+        "replace" | "delete" | "delprev" => Some(SPAWN_REPLACE),
+        _ => None,
+    };
+    match args {
+        [] => [SPAWN_INSIDE, SPAWN_UPGRADED, SPAWN_REPLACE].map(label).join(", "),
+        [w] => match row(w) {
+            Some(r) => set_spawn_opt(r, !spawn_opt(r)),
+            None => "usage: /spawnopt [inside|upgraded|replace [on|off]]".into(),
+        },
+        [w, s @ ("on" | "off")] if row(w).is_some() => set_spawn_opt(row(w).unwrap_or(SPAWN_INSIDE), *s == "on"),
+        _ => "usage: /spawnopt [inside|upgraded|replace [on|off]]".into(),
+    }
+}
+
 // ---------- settings ----------
 
 pub fn to_settings() -> String {
     let binds: String = lock(&BINDS).iter().map(|(k, l)| format!("bind_{k:x}={l}\n")).collect();
-    format!("wanted_hold={}\nspeedo_units={}\n", HOLD.load(Ordering::Relaxed), UNITS_K.load(Ordering::Relaxed)) + &binds
+    format!("wanted_hold={}\nspeedo_units={}\nspawn_opts={}\n", HOLD.load(Ordering::Relaxed), UNITS_K.load(Ordering::Relaxed), SPAWN_OPTS.load(Ordering::Relaxed)) + &binds
 }
 
 pub fn from_settings(get: &dyn Fn(&str) -> Option<String>) {
     HOLD.store(get("wanted_hold").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&k| k <= HOLD_MAX).unwrap_or(0), Ordering::Relaxed);
     UNITS_K.store(get("speedo_units").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&k| k < UNITS).unwrap_or(0), Ordering::Relaxed);
+    SPAWN_OPTS.store(get("spawn_opts").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0) & 0b111, Ordering::Relaxed);
     let mut b: Vec<(u16, String)> = BIND_KEYS
         .iter()
         .filter_map(|&(k, _)| {
@@ -782,6 +859,9 @@ pub fn label(i: usize) -> String {
         LAST_CAR => tr("Back into my last vehicle").into(),
         SPEED_UNITS => format!("{}: {}", tr("Speedometer units"), units_name(UNITS_K.load(Ordering::Relaxed))),
         BINDS_ROW => format!("{}: {}", tr("Key bindings"), lock(&BINDS).len()),
+        SPAWN_INSIDE => format!("{}: {}", tr("Spawn: sit in the new vehicle"), crate::worldx::on_off(spawn_opt(i))),
+        SPAWN_UPGRADED => format!("{}: {}", tr("Spawn: every upgrade fitted"), crate::worldx::on_off(spawn_opt(i))),
+        SPAWN_REPLACE => format!("{}: {}", tr("Spawn: remove the car spawned before"), crate::worldx::on_off(spawn_opt(i))),
         _ => String::new(),
     }
 }
@@ -797,6 +877,9 @@ pub fn help(i: usize) -> &'static str {
         LAST_CAR => tr("Puts you back into the vehicle you used last, wherever it is, if it still exists (/lastcar)"),
         SPEED_UNITS => tr("Left / Right: what the speedometer shows: km/h with mph below, km/h only or mph only; saved (/speedo)"),
         BINDS_ROW => tr("Enter lists them. A free key runs any chat command: /bind F9 /heal, /unbind F9; saved"),
+        SPAWN_INSIDE => tr("A vehicle you spawn (menu or /car) puts you in the driver's seat; saved (/spawnopt)"),
+        SPAWN_UPGRADED => tr("A vehicle you spawn gets every part slot filled and new paint, as Max out upgrades; saved (/spawnopt)"),
+        SPAWN_REPLACE => tr("Spawning a vehicle first removes the one you spawned before, unless you sit in it; saved (/spawnopt)"),
         _ => "",
     }
 }
@@ -835,6 +918,7 @@ pub fn activate(_g: &Game, i: usize, fwd: bool) -> String {
         AMMO => refill_ammo(),
         LAST_CAR => into_last_vehicle(),
         BINDS_ROW => list_binds().replace('\n', ", "),
+        SPAWN_INSIDE..=SPAWN_REPLACE => set_spawn_opt(i, !spawn_opt(i)),
         CRUISE => {
             let on = lock(&CRUISE_ON).is_none();
             set_cruise(on, None)
@@ -849,6 +933,7 @@ pub fn reset() {
     *lock(&CRUISE_ON) = None;
     HOLD.store(0, Ordering::Relaxed);
     UNITS_K.store(0, Ordering::Relaxed);
+    SPAWN_OPTS.store(0, Ordering::Relaxed);
 }
 
 /// Unload.
@@ -1112,6 +1197,36 @@ mod tests {
         assert!(lock(&BINDS).is_empty(), "a bad saved binding is dropped");
         assert_eq!(unbind_cmd("all"), tr("{n} bindings removed").replacen("{n}", "0", 1));
         assert_eq!(list_binds(), tr("no key bindings (/bind F9 /heal)"));
+    }
+
+    #[test]
+    fn spawn_options() {
+        assert_eq!(replace_target(0x10, true, None), Some(0x10));
+        assert_eq!(replace_target(0x10, true, Some(0x10)), None, "never the car you sit in");
+        assert_eq!(replace_target(0x10, false, None), None, "already gone");
+        assert_eq!(replace_target(0, true, None), None, "nothing spawned yet");
+        assert_eq!(replace_target(0x10, true, Some(0x20)), Some(0x10));
+        let _s = serial();
+        SPAWN_OPTS.store(0, Ordering::Relaxed);
+        spawn_opt_cmd(&["inside"]);
+        assert!(spawn_opt(SPAWN_INSIDE) && !spawn_opt(SPAWN_UPGRADED));
+        spawn_opt_cmd(&["replace", "on"]);
+        spawn_opt_cmd(&["replace", "on"]);
+        assert!(spawn_opt(SPAWN_REPLACE), "on stays on");
+        spawn_opt_cmd(&["inside", "off"]);
+        assert!(!spawn_opt(SPAWN_INSIDE));
+        assert!(spawn_opt_cmd(&["wings"]).starts_with("usage"));
+        assert!(spawn_opt_cmd(&["replace", "maybe"]).starts_with("usage"));
+        assert!(to_settings().contains("spawn_opts=4\n"));
+        let saved = to_settings();
+        reset();
+        assert_eq!(SPAWN_OPTS.load(Ordering::Relaxed), 0, "Reset everything turns them off");
+        from_settings(&|k| saved.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::to_string));
+        assert!(spawn_opt(SPAWN_REPLACE) && !spawn_opt(SPAWN_INSIDE));
+        from_settings(&|k| (k == "spawn_opts").then(|| "255".to_string()));
+        assert_eq!(SPAWN_OPTS.load(Ordering::Relaxed), 0b111, "only the three switches");
+        reset();
+        assert!(!spawn_opt(SEAT), "other rows are not switches");
     }
 
     #[test]
