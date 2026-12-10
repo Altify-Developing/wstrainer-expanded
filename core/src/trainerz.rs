@@ -91,8 +91,10 @@ const CRUISE_MAX: f32 = 250.0 / 3.6;
 const PEDAL: f32 = 0.2;
 const CRUISE_STEP: f32 = 0.5;
 const CRUISE_DROP: f32 = 0.5;
-/// The car cruise control holds and the speed (m/s), or None when off.
-static CRUISE_ON: Mutex<Option<([u64; 2], f32)>> = Mutex::new(None);
+/// The car cruise control holds, the speed (m/s) and the fastest it went since cruise control
+/// went on, or None when off. A hard stop is measured from that fastest speed, not from the held
+/// one: `/cruise 80` at 16 km/h turned itself off on its first frame (round 26).
+static CRUISE_ON: Mutex<Option<([u64; 2], f32, f32)>> = Mutex::new(None);
 
 /// Wanted level hold: 0 off, else the stars held (1..=HOLD_MAX); checked every HOLD_EVERY_MS.
 const HOLD_MAX: usize = 5;
@@ -341,12 +343,12 @@ enum Cruise {
 }
 
 /// One frame of cruise control: `fwd` the speed along the car's nose, `target` the held speed,
-/// the pedals (0..1) and whether the car is off the ground.
-fn cruise_step(fwd: f32, target: f32, gas: f32, brake: f32, air: bool) -> Cruise {
+/// `peak` the fastest since it went on, the pedals (0..1) and whether the car is off the ground.
+fn cruise_step(fwd: f32, target: f32, peak: f32, gas: f32, brake: f32, air: bool) -> Cruise {
     if !fwd.is_finite() {
         return Cruise::Coast;
     }
-    if brake > PEDAL || fwd < target * CRUISE_DROP {
+    if brake > PEDAL || fwd < peak.min(target) * CRUISE_DROP {
         return Cruise::Off;
     }
     if gas > PEDAL {
@@ -384,15 +386,16 @@ pub fn set_cruise(on: bool, at: Option<f32>) -> String {
     }
     let r = crate::scriptthread::call(move || {
         let v = driving(me()?)?;
-        Some((v, at.unwrap_or_else(|| forward_speed(v))))
+        Some((v, forward_speed(v)))
     })
     .flatten();
-    let Some((v, speed)) = r else { return tr("drive a car first").into() };
-    if !speed.is_finite() || speed < CRUISE_MIN {
+    let Some((v, now)) = r else { return tr("drive a car first").into() };
+    // also for a set speed: from a standstill cruise control would launch the car
+    if !now.is_finite() || now < CRUISE_MIN {
         return tr("drive faster than 10 km/h first").into();
     }
-    let speed = speed.min(CRUISE_MAX);
-    *lock(&CRUISE_ON) = Some((v, speed));
+    let speed = at.unwrap_or(now).min(CRUISE_MAX);
+    *lock(&CRUISE_ON) = Some((v, speed, now.min(speed)));
     format!("{}: {}", tr("Cruise control"), kmh(speed))
 }
 
@@ -412,7 +415,7 @@ pub fn cruise_cmd(arg: &str) -> String {
 
 /// Script frame: hold the speed; let go on the brake, a crash, or when you leave the wheel.
 fn cruise_frame() {
-    let Some((v, target)) = *lock(&CRUISE_ON) else { return };
+    let Some((v, target, peak)) = *lock(&CRUISE_ON) else { return };
     let Some(me) = me() else { return };
     if driving(me) != Some(v) {
         *lock(&CRUISE_ON) = None;
@@ -420,13 +423,18 @@ fn cruise_frame() {
         return;
     }
     let ctl = |c: u64| native(GET_CONTROL_NORMAL, &[0, c]).map_or(0.0, |r| f32::from_bits(r[0] as u32)).clamp(0.0, 1.0);
-    let step = cruise_step(forward_speed(v), target, ctl(INPUT_VEH_ACCELERATE), ctl(INPUT_VEH_BRAKE), yes(IS_ENTITY_IN_AIR, &v));
+    let fwd = forward_speed(v);
+    let peak = if fwd.is_finite() { peak.max(fwd.min(target)) } else { peak };
+    if let Some(c) = lock(&CRUISE_ON).as_mut() {
+        c.2 = peak;
+    }
+    let step = cruise_step(fwd, target, peak, ctl(INPUT_VEH_ACCELERATE), ctl(INPUT_VEH_BRAKE), yes(IS_ENTITY_IN_AIR, &v));
     match step {
         Cruise::Coast => {}
         Cruise::Push(s) => {
             native(SET_VEHICLE_FORWARD_SPEED, &[v[0], v[1], u64::from(s.to_bits()), 0]);
         }
-        Cruise::Follow(s) => *lock(&CRUISE_ON) = Some((v, s)),
+        Cruise::Follow(s) => *lock(&CRUISE_ON) = Some((v, s, peak.max(s))),
         Cruise::Off => {
             *lock(&CRUISE_ON) = None;
             crate::chat::say(tr("Cruise control off"));
@@ -868,7 +876,7 @@ pub fn label(i: usize) -> String {
         DOOR => format!("{}: {}", tr("Door"), door_name(DOOR_K.load(Ordering::Relaxed))),
         DOOR_GO => tr("Open / shut that door").into(),
         CRUISE => match *lock(&CRUISE_ON) {
-            Some((_, s)) => format!("{}: {}", tr("Cruise control"), kmh(s)),
+            Some((_, s, _)) => format!("{}: {}", tr("Cruise control"), kmh(s)),
             None => format!("{}: {}", tr("Cruise control"), tr("off")),
         },
         WANTED_HOLD => format!("{}: {}", tr("Hold wanted level at"), hold_label_value(HOLD.load(Ordering::Relaxed))),
@@ -1054,20 +1062,22 @@ mod tests {
     #[test]
     fn cruise_holds_follows_and_lets_go() {
         let t = 20.0;
-        assert_eq!(cruise_step(20.0, t, 0.0, 0.0, false), Cruise::Coast, "at speed");
-        assert_eq!(cruise_step(19.0, t, 0.0, 0.0, false), Cruise::Push(19.5), "a little slow: a small push");
-        assert_eq!(cruise_step(19.9, t, 0.0, 0.0, false), Cruise::Coast, "close enough");
-        assert_eq!(cruise_step(19.0, t, 0.0, 0.0, true), Cruise::Coast, "no push in the air");
-        assert_eq!(cruise_step(19.7, t, 0.0, 0.0, false), Cruise::Push(20.0), "the last step stops at the held speed");
-        assert_eq!(cruise_step(15.0, t, 0.0, 0.0, false), Cruise::Push(15.5), "never more than one step a frame");
-        assert_eq!(cruise_step(25.0, t, 0.0, 0.0, false), Cruise::Coast, "downhill faster: the brake is yours");
-        assert_eq!(cruise_step(25.0, t, 1.0, 0.0, false), Cruise::Follow(25.0), "accelerating raises the held speed");
-        assert_eq!(cruise_step(18.0, t, 1.0, 0.0, false), Cruise::Coast);
-        assert_eq!(cruise_step(100.0, t, 1.0, 0.0, false), Cruise::Follow(CRUISE_MAX));
-        assert_eq!(cruise_step(20.0, t, 0.0, 0.5, false), Cruise::Off, "brake");
-        assert_eq!(cruise_step(5.0, t, 0.0, 0.0, false), Cruise::Off, "a crash");
-        assert_eq!(cruise_step(-3.0, t, 0.0, 0.0, false), Cruise::Off, "reversing");
-        assert_eq!(cruise_step(f32::NAN, t, 0.0, 1.0, false), Cruise::Coast, "unreadable speed: do nothing");
+        assert_eq!(cruise_step(20.0, t, t, 0.0, 0.0, false), Cruise::Coast, "at speed");
+        assert_eq!(cruise_step(19.0, t, t, 0.0, 0.0, false), Cruise::Push(19.5), "a little slow: a small push");
+        assert_eq!(cruise_step(19.9, t, t, 0.0, 0.0, false), Cruise::Coast, "close enough");
+        assert_eq!(cruise_step(19.0, t, t, 0.0, 0.0, true), Cruise::Coast, "no push in the air");
+        assert_eq!(cruise_step(19.7, t, t, 0.0, 0.0, false), Cruise::Push(20.0), "the last step stops at the held speed");
+        assert_eq!(cruise_step(15.0, t, t, 0.0, 0.0, false), Cruise::Push(15.5), "never more than one step a frame");
+        assert_eq!(cruise_step(25.0, t, t, 0.0, 0.0, false), Cruise::Coast, "downhill faster: the brake is yours");
+        assert_eq!(cruise_step(25.0, t, t, 1.0, 0.0, false), Cruise::Follow(25.0), "accelerating raises the held speed");
+        assert_eq!(cruise_step(18.0, t, t, 1.0, 0.0, false), Cruise::Coast);
+        assert_eq!(cruise_step(100.0, t, t, 1.0, 0.0, false), Cruise::Follow(CRUISE_MAX));
+        assert_eq!(cruise_step(20.0, t, t, 0.0, 0.5, false), Cruise::Off, "brake");
+        assert_eq!(cruise_step(5.0, t, t, 0.0, 0.0, false), Cruise::Off, "a crash");
+        assert_eq!(cruise_step(-3.0, t, t, 0.0, 0.0, false), Cruise::Off, "reversing");
+        assert_eq!(cruise_step(f32::NAN, t, t, 0.0, 1.0, false), Cruise::Coast, "unreadable speed: do nothing");
+        assert_eq!(cruise_step(4.5, 22.2, 4.5, 0.0, 0.0, false), Cruise::Push(5.0), "set above twice the speed you drive: it speeds up");
+        assert_eq!(cruise_step(2.0, 22.2, 4.5, 0.0, 0.0, false), Cruise::Off, "half the fastest it went since: a hard stop");
     }
 
     #[test]
@@ -1079,7 +1089,7 @@ mod tests {
         assert!(cruise_cmd("5").starts_with("usage"), "below 10 km/h");
         assert!(cruise_cmd("fast").starts_with("usage"));
         assert_eq!(cruise_cmd("off"), tr("cruise control is off"));
-        *lock(&CRUISE_ON) = Some(([1, 2], 25.0));
+        *lock(&CRUISE_ON) = Some(([1, 2], 25.0, 25.0));
         assert!(label(CRUISE).ends_with("90 km/h"), "{}", label(CRUISE));
         reset();
         assert!(lock(&CRUISE_ON).is_none(), "Reset everything turns it off");
