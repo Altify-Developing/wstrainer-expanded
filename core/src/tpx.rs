@@ -22,10 +22,12 @@ const SET_ENTITY_ROTATION: u64 = 0x0121_BBE1_6337_CEB2;
 const SET_ENTITY_VELOCITY: u64 = 0x9169_2E90_E366_4484;
 const SET_ENTITY_ANGULAR_VELOCITY: u64 = 0x6C02_4422_F1CA_C1EA;
 const GET_ENTITY_HEADING: u64 = 0x91D0_AAF8_3DCF_226A;
+const SET_ENTITY_HEADING: u64 = 0xBA3B_9AE4_30D4_63F9;
 const FREEZE_ENTITY_POSITION: u64 = 0x294E_68AB_8261_0485;
 const HAS_COLLISION_LOADED_AROUND_ENTITY: u64 = 0xAD46_30A3_414E_9FF6;
 const REQUEST_COLLISION_AT_COORD: u64 = 0x9D5F_CC36_F5C8_DF0E;
 const GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD: u64 = 0x9CE6_1954_D5D6_3565;
+const GET_ENTITY_ROTATION: u64 = 0x3CD3_4B70_1F63_5079;
 /// How far above the floor `tpv` puts the car before the game sets it on its wheels.
 const TPV_LIFT: f32 = 1.0;
 /// With no floor found the car goes this far above the asked point.
@@ -38,6 +40,16 @@ const TPV_BELOW: f32 = 3.0;
 /// How long `tpv` holds the car still while the place's collision loads, and how often it looks.
 const TPV_SETTLE: Duration = Duration::from_secs(3);
 const TPV_LOOK: Duration = Duration::from_millis(150);
+/// After the car is let go it is watched this long: a room too small for it pushes it over.
+const TPV_WATCH: Duration = Duration::from_millis(2500);
+/// Pitch or roll past which a car that was just set on its wheels counts as pushed over: 25
+/// degrees, in radians as the game's rotation commands give and take them (read live: a car
+/// seen standing on its nose read pitch -0.79, and headings only ever read 0 to 6.28).
+const TPV_TIPPED: f32 = 0.436;
+/// Counts vehicle teleports, so a hold from an earlier one ends when the next begins.
+static TPV_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The vehicle held upright in a tight place (0 = none).
+static TPV_HELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// How far `sky` and `skyv` lift you.
 pub const SKY_UP: f32 = 300.0;
 
@@ -192,10 +204,21 @@ pub(crate) fn settled(before: Option<f32>, now: Option<f32>, loaded: bool) -> bo
 }
 
 /// SET_ENTITY_ROTATION's cells after the entity for a car on its wheels facing `heading`
-/// (degrees): no pitch, no roll, rotation order 2.
+/// (radians, as the game reads and writes rotations): no pitch, no roll, rotation order 2.
 pub(crate) fn upright(heading: f32) -> [u64; 4] {
     let r = crate::scriptthread::v3([0.0, 0.0, heading]);
     [r[0], r[1], 2, 1]
+}
+
+/// How high a car's origin rides over the floor, from where it stood before the teleport (its
+/// height and the ground under it); a car that was in the air or under a roof gets a usual value.
+pub(crate) fn ride_height(car_z: Option<f32>, ground_z: Option<f32>) -> f32 {
+    car_z.zip(ground_z).map(|(c, g)| c - g).filter(|h| (0.15..=1.5).contains(h)).unwrap_or(0.6)
+}
+
+/// Whether a rotation (pitch, roll, yaw in radians) is a car pushed off its wheels.
+pub(crate) fn tipped(rot: [f32; 3]) -> bool {
+    !rot[0].is_finite() || !rot[1].is_finite() || rot[0].abs() > TPV_TIPPED || rot[1].abs() > TPV_TIPPED
 }
 
 /// `x y z` or `x y z heading` (commas or spaces): the point and the heading in 0..360.
@@ -216,13 +239,14 @@ fn stop(h: [u64; 2]) {
     native(SET_ENTITY_ANGULAR_VELOCITY, &[h[0], h[1], 0, 0]);
 }
 
-/// Script thread: the car at `at`, on its wheels, facing `heading`.
+/// Script thread: the car at `at`, on its wheels, facing `heading` (radians).
 fn put(h: [u64; 2], at: [f32; 3], heading: f32) {
     use crate::scriptthread::native;
     let p = crate::scriptthread::v3(at);
     native(crate::scriptthread::SET_ENTITY_COORDS, &[h[0], h[1], p[0], p[1], 0, 1, 1, 0, u64::from((-1.0f32).to_bits())]);
     let r = upright(heading);
     native(SET_ENTITY_ROTATION, &[h[0], h[1], r[0], r[1], r[2], r[3]]);
+    native(SET_ENTITY_HEADING, &[h[0], h[1], u64::from(heading.to_bits())]);
 }
 
 /// Moves a vehicle to a point and leaves it standing on its wheels there, also indoors.
@@ -239,6 +263,9 @@ pub(crate) fn move_vehicle(g: &Game, veh: u64, p: [f32; 3], heading: Option<f32>
     let base = g.base;
     let yes = |id: u64, a: &[u64]| native(id, a).is_some_and(|r| r[0] & 0xff != 0);
     let spot = crate::scriptthread::v3(p);
+    // a hold from an earlier teleport ends here without touching the car: this one takes over
+    let turn = TPV_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    TPV_HELD.store(0, Ordering::SeqCst);
     // dropped if the script thread does not start it in time: a late run would freeze the car
     // with nobody left to let it go
     let start = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
@@ -246,15 +273,23 @@ pub(crate) fn move_vehicle(g: &Game, veh: u64, p: [f32; 3], heading: Option<f32>
         if h[0] == 0 {
             return None;
         }
-        let head = heading.or_else(|| native(GET_ENTITY_HEADING, &h).map(|r| f32::from_bits(r[0] as u32)).filter(|x| x.is_finite())).unwrap_or(0.0);
+        // a typed heading is in degrees; the game's own is in radians, like what it is given back
+        let was = crate::game::world_position(veh);
+        let under = was.and_then(|w| {
+            let from = crate::scriptthread::v3([w[0], w[1], w[2] + 0.5]);
+            let (mut z, mut n) = (0u64, [0u64; 4]);
+            yes(GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD, &[from[0], from[1], &raw mut z as u64, n.as_mut_ptr() as u64]).then(|| f32::from_bits(z as u32))
+        });
+        let ride = ride_height(was.map(|w| w[2]), under);
+        let head = heading.map(f32::to_radians).or_else(|| native(GET_ENTITY_HEADING, &h).map(|r| f32::from_bits(r[0] as u32)).filter(|x| x.is_finite())).unwrap_or(0.0);
         stop(h);
         native(FREEZE_ENTITY_POSITION, &[h[0], h[1], 1]);
         native(REQUEST_COLLISION_AT_COORD, &spot);
         put(h, [p[0], p[1], p[2] + TPV_NO_FLOOR_LIFT], head);
-        Some(head)
+        Some((head, ride))
     })
     .flatten();
-    let Some(head) = start else { return false };
+    let Some((head, ride)) = start else { return false };
     let end = std::time::Instant::now() + TPV_SETTLE;
     let (mut floor, mut gone) = (None, false);
     loop {
@@ -304,8 +339,69 @@ pub(crate) fn move_vehicle(g: &Game, veh: u64, p: [f32; 3], heading: Option<f32>
         stop(h);
         true
     });
-    log!("tpx: vehicle {veh:#x} to {:.1}, {:.1}, {z:.1} heading {head:.0} (floor {floor:?}, asked z {:.1}, set down {done:?})", p[0], p[1], p[2]);
+    log!("tpx: vehicle {veh:#x} to {:.1}, {:.1}, {z:.1} heading {:.0} (floor {floor:?}, asked z {:.1}, set down {done:?})", p[0], p[1], head.to_degrees(), p[2]);
+    if done == Some(true) {
+        hold_if_tipped(g, veh, [p[0], p[1], floor.map_or(z, |f| f + ride)], head, turn);
+    }
     done != Some(false)
+}
+
+/// A room smaller than the car pushes it out of the walls and onto its nose or side within a
+/// moment of being let go. The car is watched for TPV_WATCH; if it tips it is put back on its
+/// wheels and held still (frozen) for as long as the player sits in it, or until the next
+/// vehicle teleport. Driving out of such a place is not possible anyway.
+fn hold_if_tipped(g: &Game, veh: u64, at: [f32; 3], head: f32, turn: u64) {
+    use crate::scriptthread::{handle_of, native};
+    let base = g.base;
+    let end = std::time::Instant::now() + TPV_WATCH;
+    let (mut over, mut last) = (false, None);
+    while !over && std::time::Instant::now() < end && crate::nap(TPV_LOOK) {
+        let rot = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
+            let h = handle_of(base, veh);
+            (h[0] != 0).then(|| native(GET_ENTITY_ROTATION, &[h[0], h[1], 2]).map(|r| crate::scriptthread::to_v3(&r))).flatten()
+        })
+        .flatten();
+        over = rot.is_some_and(tipped);
+        last = rot.or(last);
+    }
+    log!("tpx: vehicle {veh:#x} after the set down: pitch, roll, heading (degrees) {:?}", last.map(|r: [f32; 3]| r.map(|v| v.to_degrees().round())));
+    if !over || TPV_GEN.load(Ordering::SeqCst) != turn {
+        return;
+    }
+    let held = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
+        let h = handle_of(base, veh);
+        if h[0] == 0 {
+            return false;
+        }
+        // at its ride height over the floor, not by the game's own "on the ground" command: that
+        // one looks for room and put a car in a booth on the roof
+        stop(h);
+        native(FREEZE_ENTITY_POSITION, &[h[0], h[1], 1]);
+        put(h, at, head);
+        true
+    });
+    if held != Some(true) {
+        return;
+    }
+    TPV_HELD.store(veh, Ordering::SeqCst);
+    log!("tpx: vehicle {veh:#x} was pushed over (no room for it here): set upright again and held still while you sit in it");
+    let g = *g;
+    crate::background(move || {
+        // ends when the player gets out, the next vehicle teleport takes over, or at unload
+        while crate::nap(Duration::from_millis(400)) && TPV_GEN.load(Ordering::SeqCst) == turn && crate::vehx::my_vehicle(&g) == Some(veh) {}
+        if TPV_GEN.load(Ordering::SeqCst) != turn {
+            return;
+        }
+        TPV_HELD.store(0, Ordering::SeqCst);
+        let free = crate::scriptthread::call_for(crate::scriptthread::POLL, move || {
+            let h = handle_of(base, veh);
+            if h[0] != 0 {
+                native(FREEZE_ENTITY_POSITION, &[h[0], h[1], 0]);
+                stop(h);
+            }
+        });
+        log!("tpx: vehicle {veh:#x} let go ({})", if free.is_some() { "you got out" } else { "script thread busy" });
+    });
 }
 
 /// To a point in the vehicle you are in, keeping its heading (passengers stay seated).
@@ -318,6 +414,9 @@ pub fn tpv_facing(g: &Game, p: [f32; 3], heading: Option<f32>, what: &str) -> St
     let Some(veh) = crate::vehx::my_vehicle(g) else { return tr("not in a vehicle").into() };
     if !move_vehicle(g, veh, p, heading) {
         return tr("teleport failed").into();
+    }
+    if TPV_HELD.load(Ordering::SeqCst) == veh {
+        return format!("{} {what} ({})", tr("at"), tr("no room for the car here: it is held still until you get out"));
     }
     format!("{} {what}", tr("at"))
 }
@@ -451,9 +550,31 @@ mod tests {
     }
 
     #[test]
+    fn tpv_keeps_the_ride_height() {
+        use super::ride_height;
+        assert!((ride_height(Some(7.2), Some(6.69)) - 0.51).abs() < 1e-4);
+        assert_eq!(ride_height(Some(300.0), Some(6.0)), 0.6, "in the air");
+        assert_eq!(ride_height(Some(6.0), Some(9.0)), 0.6, "the probe found a roof");
+        assert_eq!(ride_height(None, Some(6.0)), 0.6);
+        assert_eq!(ride_height(Some(6.0), None), 0.6);
+    }
+
+    #[test]
+    fn tpv_knows_a_car_pushed_over() {
+        use super::tipped;
+        let d = |p: f32, r: f32, y: f32| [p.to_radians(), r.to_radians(), y.to_radians()];
+        assert!(!tipped(d(0.0, 0.0, 135.0)));
+        assert!(!tipped(d(-8.0, 12.0, 300.0)), "a ramp or a kerb");
+        assert!(tipped([-0.79, 0.34, 5.06]), "on its nose, as read in the game");
+        assert!(tipped(d(0.0, 91.0, 5.0)), "on its side");
+        assert!(tipped(d(0.0, -179.0, 5.0)), "on its roof");
+        assert!(tipped([f32::NAN, 0.0, 0.0]));
+    }
+
+    #[test]
     fn tpv_sets_the_car_upright() {
-        let r = super::upright(135.0);
-        assert_eq!(crate::scriptthread::to_v3(&r[..2]), [0.0, 0.0, 135.0], "no pitch, no roll, the heading");
+        let r = super::upright(2.356);
+        assert_eq!(crate::scriptthread::to_v3(&r[..2]), [0.0, 0.0, 2.356], "no pitch, no roll, the heading");
         assert_eq!(&r[2..], &[2, 1]);
     }
 }
