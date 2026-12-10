@@ -267,7 +267,7 @@ const TOP: usize = 13;
 const SECTIONS: [(&str, &str, &[usize]); 53] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee, low gravity", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, crate::playerx::MOON, crate::trainerx::FORCE_FIELD, crate::trainerx::KILL_ME, crate::trainerfx::RAGDOLL, SUB + 46, SUB + 47]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, crate::trainerz::AMMO, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, crate::weaponmods::PART, crate::weaponmods::PART_TOGGLE, crate::trainerx::LOADOUT_SLOT, crate::trainerx::LOADOUT_SAVE, crate::trainerx::LOADOUT_LOAD, crate::trainerx::AIRSTRIKE, SUB + ATTACHMENTS]),
-    ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD, crate::vehx::CALLBACK]),
+    ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, crate::trainerz::SPAWN_INSIDE, crate::trainerz::SPAWN_UPGRADED, crate::trainerz::SPAWN_REPLACE, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD, crate::vehx::CALLBACK]),
     ("Character & body", "Switch character, play as someone else, phone off, your clothes, body", &[76, 77, PARTNER_SET, PARTNER_CLEAR, crate::phone::PHONE_OFF, SUB + 18, SUB + 19, SUB + 20, SUB + 26, SUB + 37]),
     ("People", "Spawn people and enemies, copy someone, saved people, bodyguards (formation, weapons), nearby", &[SUB + 27, 64, 45, 46, 44, 88, 89, 63, 47, 66, crate::guardx::IDS[0], crate::guardx::IDS[1], crate::guardx::IDS[2], crate::guardx::IDS[3], crate::guardx::IDS[4], crate::guardx::IDS[5], 48, 61, 54]),
     ("World", "ESP, weather, time, slow motion, traffic and people, riot, anyone can die, spawn props, wind, blackout, calm water", &[55, 56, 41, TOGGLE + 22, 31, TOGGLE + 15, crate::worldx::TIME_LOCK, TOGGLE + 14, SUB + 21, SUB + 22, TOGGLE + 40, TOGGLE + 41, SUB + 43, crate::worldx::WIND, crate::worldx::WIND_DIR, crate::worldx::BLACKOUT, crate::worldx::WAVES, crate::trainerx::TIME_SCALE, crate::trainerx::SNOW, crate::trainerx::LIGHTNING, crate::trainerfx::TIMECYCLE, crate::trainerfx::POSTFX, crate::trainerfx::WAVE, crate::racers::IDS[0], crate::racers::IDS[1], crate::racers::IDS[2], crate::racers::IDS[3], crate::racers::IDS[4]]),
@@ -860,6 +860,20 @@ pub(crate) fn spawn_unique(g: &Game, name: &str, hash: u64, size: f32, set: &str
         crate::pegasus::adopt(g, v, name);
     }
     if ok { format!("{r}, {set}") } else { format!("{r} ({set} {})", tr("not installed")) }
+}
+
+/// A vehicle picked from the list or typed with /car: spawn_entry with the spawn options of
+/// trainerz.rs (remove the car spawned before, sit in, every upgrade). Variant and upgrade
+/// respawns, unique looks, saved presets and cheats keep plain spawn_entry: they choose the look.
+pub(crate) fn spawn_vehicle_picked(g: &Game, name: &str, hash: u64, size: f32) -> String {
+    crate::trainerz::before_vehicle_spawn(g);
+    let before = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
+    let r = spawn_entry(g, Kind::Vehicle, name, hash, size);
+    let v = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
+    match me(g) {
+        Some((ped, ..)) if v != 0 && v != before && crate::spawn::is_live_vehicle(g, v) => r + &crate::trainerz::after_vehicle_spawn(g, ped, v),
+        _ => r,
+    }
 }
 
 pub(crate) fn spawn_entry(g: &Game, kind: Kind, name: &str, hash: u64, size: f32) -> String {
@@ -1790,7 +1804,7 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
             let variants = if kind == Kind::Vehicle { crate::spawn::unique_variants(g, hash) } else { vec![] };
             if variants.is_empty() {
                 let g = *g;
-                job = Some(Box::new(move || spawn_entry(&g, kind, &name, hash, size)));
+                job = Some(Box::new(move || if kind == Kind::Vehicle { spawn_vehicle_picked(&g, &name, hash, size) } else { spawn_entry(&g, kind, &name, hash, size) }));
             } else {
                 m.var = Some((i, variants));
                 m.sel.push(0);
@@ -1809,7 +1823,7 @@ fn activate(g: &Game, m: &mut Menu, row: Row, right: bool) -> Option<Box<dyn FnO
                 let item = k.checked_sub(1).and_then(|j| l.get(j).cloned());
                 let g = *g;
                 job = Some(Box::new(move || match item {
-                    None => spawn_entry(&g, Kind::Vehicle, &name, hash, size),
+                    None => spawn_vehicle_picked(&g, &name, hash, size),
                     Some((set, item, preset)) => spawn_unique(&g, &name, hash, size, &set, item, preset),
                 }));
             }

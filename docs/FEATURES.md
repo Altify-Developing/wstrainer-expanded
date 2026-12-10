@@ -184,6 +184,7 @@ All untested in game. Built only from game commands the trainer already uses els
 - **Back into my last vehicle:** Teleport > Back into my last vehicle, or `/lastcar`. Puts you into the vehicle you used last, wherever it is, if the game still has it and it is not wrecked: the driver's seat if free, else a free passenger seat.
 - **Speedometer units:** Vehicles > Controls > Speedometer units (km/h and mph, km/h only, mph only; saved), or `/speedo both|kmh|mph`. In mph the dial is drawn in mph too.
 - **Key binder:** `/bind <key> <command>` (for example `/bind F9 /heal`, `/bind Num1 /car "Grotti Cheetah"`), `/unbind <key>|all`, `/binds`; Menu > Key bindings lists them. Keys: F1 to F12, Num0 to Num9, Num*, Num/, Insert, Delete, Pause. The trainer's own keys (menu, prompt, chat, first person, the map and Lua plugin keys, the menu's navigation keys) are refused, and a key the trainer takes later stops firing its binding. A bound key runs its command while the menu and the chat are closed. Up to 12, saved; Reset everything keeps them.
+- **Vehicle spawn options:** Vehicles > Spawn: sit in the new vehicle, Spawn: every upgrade fitted, Spawn: remove the car spawned before (switches, saved), or `/spawnopt inside|upgraded|replace [on|off]`. They apply to `/car`, `/givecar` and the menu's vehicle list when the real (drivable) spawn works; variant and upgrade respawns, unique looks, saved vehicle slots and the cheat spawns keep their own look and are left alone. Replace never removes a car you sit in.
 
 ## Other additions
 

@@ -63,6 +63,7 @@ Notes:
 |---|---|---|---|
 | `/car` | `/spawn`, `/veh` | `/car <model>` | Spawns a car in front of you. |
 | `/givecar` | | `/givecar <model>` | Spawns a car and seats you in it. |
+| `/spawnopt` | | `/spawnopt [inside\|upgraded\|replace [on\|off]]` | Vehicle spawn options for `/car` and the menu's vehicle list: `inside` seats you in the new car, `upgraded` fits every upgrade, `replace` removes the car you spawned before (not one you sit in). A word alone switches it; nothing shows all three. Saved. |
 | `/callcar` | | `/callcar [list\|n]` | Your newest (or nth) spawned car drives to you. |
 | `/dv` | `/delveh` | `/dv [force]` | Deletes the car you are in, or the nearest within 6 m. Meant to refuse during a mission unless you add `force`; the mission check does not detect missions yet. |
 | `/fix` | `/repair` | `/fix` | Repairs your vehicle. |
