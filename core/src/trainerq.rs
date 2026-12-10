@@ -283,6 +283,14 @@ fn pick<T>(list: &[(String, T)], q: &str) -> Result<usize, Vec<String>> {
     crate::chat::strict_match(&names, q).map_err(|c| c.into_iter().map(|i| names[i].to_string()).collect())
 }
 
+/// The names to offer when `q` is not an exact name: the one it would pick, else the closest.
+fn suggest<T>(list: &[(String, T)], q: &str) -> Vec<String> {
+    match pick(list, q) {
+        Ok(i) => vec![list[i].0.clone()],
+        Err(c) => c,
+    }
+}
+
 /// A file beside the settings as text; a missing file is empty, bad bytes are replaced. Err when
 /// it is there but cannot be read (it is then never written over).
 fn read_file(name: &str) -> Result<String, ()> {
@@ -474,7 +482,7 @@ pub fn pos_del(q: &str) -> String {
             let n = v.remove(i).0;
             Ok((n, save_positions(v)))
         }
-        None => Err(pick(v, q).err().unwrap_or_default()),
+        None => Err(suggest(v, q)),
     });
     match r {
         Ok((n, true)) => format!("{}: {n}", tr("removed")),
@@ -489,7 +497,7 @@ pub fn pos_rename(old: &str, new: &str) -> String {
         return tr("a name is 1 to 24 letters, digits, spaces, _ - or .").into();
     }
     let r = with_positions(|v| {
-        let Some(i) = exact(v, old) else { return Err(Some(pick(v, old).err().unwrap_or_default())) };
+        let Some(i) = exact(v, old) else { return Err(Some(suggest(v, old))) };
         if exact(v, new).is_some_and(|j| j != i) {
             return Err(None);
         }
@@ -683,7 +691,7 @@ pub fn fav_del(q: &str) -> String {
                 let n = v.remove(i).0;
                 Ok((n, save_favs(v)))
             }
-            None => Err(pick(v, q).err().unwrap_or_default()),
+            None => Err(suggest(v, q)),
         }
     });
     match r {
@@ -868,7 +876,7 @@ pub fn macro_run(name: &str) -> String {
     if IN_STEP.load(Ordering::Relaxed) {
         return tr("a macro cannot run /macro").into();
     }
-    let r = with_macros(|v| exact(v, name).map(|i| v[i].clone()).ok_or_else(|| pick(v, name).err().unwrap_or_default()));
+    let r = with_macros(|v| exact(v, name).map(|i| v[i].clone()).ok_or_else(|| suggest(v, name)));
     let (n, steps) = match r {
         Ok(m) => m,
         Err(c) => return format!("{} {name}; {}: {}", tr("no macro named"), tr("closest"), closest_text(&c)),
@@ -943,7 +951,7 @@ pub fn macro_list() -> String {
 fn macro_show(name: &str) -> String {
     with_macros(|v| match exact(v, name) {
         Some(i) => format!("{} = {}", v[i].0, steps_text(&v[i].1)),
-        None => format!("{} {name}; {}: {}", tr("no macro named"), tr("closest"), closest_text(&pick(v, name).err().unwrap_or_default())),
+        None => format!("{} {name}; {}: {}", tr("no macro named"), tr("closest"), closest_text(&suggest(v, name))),
     })
 }
 
@@ -953,7 +961,7 @@ fn macro_del(name: &str) -> String {
             let n = v.remove(i).0;
             Ok((n, save_macros(v)))
         }
-        None => Err(pick(v, name).err().unwrap_or_default()),
+        None => Err(suggest(v, name)),
     });
     match r {
         Ok((n, true)) => format!("{}: {n}", tr("removed")),
@@ -1283,6 +1291,7 @@ mod tests {
         assert_eq!(exact(&v, "hom"), None, "exact means the whole name");
         assert_eq!(pick(&v, "gar"), Ok(1), "one name starts with it");
         assert_eq!(pick(&v, "beahc").map_err(|c| c.contains(&"beach".to_string())), Err(true), "a typo goes nowhere and lists the closest");
+        assert_eq!(suggest(&v, "gar"), ["Garage"], "exact-only commands offer the name a prefix would pick");
         assert_eq!(free_spot_name(&v), "Spot 1");
         v.push(("Spot 1".into(), 0));
         assert_eq!(free_spot_name(&v), "Spot 2");
