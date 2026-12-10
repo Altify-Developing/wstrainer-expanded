@@ -74,6 +74,27 @@ pub static SECTIONS: [Counter; 25] = [
 pub const S_BODY: usize = 23;
 pub const S_HEIGHT: usize = 24;
 
+/// Steps inside the worker's `player` section (player::tick and the partner swap it runs), so a
+/// slow tick there shows which step it was.
+pub static PLAYER_STEPS: [Counter; 7] = [
+    Counter::new("player > partner swap (all of it)"),
+    Counter::new("player > swap: hidden lead check"),
+    Counter::new("player > swap: clear partner cleanup"),
+    Counter::new("player > swap: partner model key"),
+    Counter::new("player > swap: dress partner"),
+    Counter::new("player > god / ammo / stamina"),
+    Counter::new("player > (off the worker) swap model searches"),
+];
+pub const P_SWAP: usize = 0;
+pub const P_HIDDEN: usize = 1;
+pub const P_CLEAN: usize = 2;
+pub const P_APPLY: usize = 3;
+pub const P_DRESS: usize = 4;
+pub const P_TOGGLES: usize = 5;
+/// The leftover swap search and the cached model reference scans: background jobs, timed so
+/// their cost stays visible now that the worker no longer waits for them.
+pub const P_SEARCH: usize = 6;
+
 /// Start of the window `perf` reports on, in ns since START (0: since the first timed call).
 static SINCE: AtomicU64 = AtomicU64::new(0);
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -92,7 +113,7 @@ pub fn time<R>(c: &Counter, f: impl FnOnce() -> R) -> R {
 }
 
 fn all() -> impl Iterator<Item = &'static Counter> {
-    [&POSE_HOOK, &POSE_OURS, &JIGGLE_HOOK, &SCRIPT_FRAME, &WORKER, &OVERLAY, &ESP].into_iter().chain(SECTIONS.iter())
+    [&POSE_HOOK, &POSE_OURS, &JIGGLE_HOOK, &SCRIPT_FRAME, &WORKER, &OVERLAY, &ESP].into_iter().chain(SECTIONS.iter()).chain(PLAYER_STEPS.iter())
 }
 
 fn line(c: &Counter, secs: f64) -> Option<String> {
@@ -136,6 +157,17 @@ mod tests {
         assert!(out.contains("menu: "), "{out}");
         super::command(&["reset"]);
         assert!(!super::command(&[]).contains("menu: "));
+    }
+
+    #[test]
+    fn player_steps_are_reported() {
+        // (not through command: another test may reset the counters meanwhile)
+        for c in &super::PLAYER_STEPS {
+            assert!(super::all().any(|a| std::ptr::eq(a, c)), "{} is not printed by perf", c.name);
+        }
+        static C: super::Counter = super::Counter::new("player > test step");
+        C.add(1500);
+        assert!(super::line(&C, 1.0).is_some_and(|l| l.starts_with("player > test step: 1.5 us avg")));
     }
 
     #[test]

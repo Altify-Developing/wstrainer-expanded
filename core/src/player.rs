@@ -130,7 +130,12 @@ pub fn tick(g: &Game) {
         return;
     }
     LAST.store(now, Ordering::Relaxed);
-    crate::swap::tick(g);
+    crate::perf::time(&crate::perf::PLAYER_STEPS[crate::perf::P_SWAP], || crate::swap::tick(g));
+    crate::perf::time(&crate::perf::PLAYER_STEPS[crate::perf::P_TOGGLES], || toggles_tick(g));
+}
+
+/// God mode, infinite ammo and stamina, reapplied every 2 s.
+fn toggles_tick(g: &Game) {
     let (god, ammo, stamina) = (GOD.load(Ordering::Relaxed), AMMO.load(Ordering::Relaxed), STAMINA.load(Ordering::Relaxed));
     if !(god || ammo || stamina) {
         return;
