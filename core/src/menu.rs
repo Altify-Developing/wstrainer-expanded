@@ -3674,6 +3674,37 @@ mod tests {
         assert!(bad.is_empty(), "translation files:\n{}", bad.join("\n"));
     }
 
+    /// Lines whose value is the English key (left untranslated), per language file, except keys
+    /// with nothing to translate (key names, numbers, units: no run of two lowercase letters).
+    fn untranslated(text: &str) -> Vec<String> {
+        let words = |k: &str| k.as_bytes().windows(2).any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_lowercase());
+        text.lines().filter(|l| l.starts_with('"')).filter_map(toml_pair).filter(|(k, v)| k == v && words(k)).map(|(k, _)| k).collect()
+    }
+
+    #[test]
+    fn translations_are_not_english_copies() {
+        // words a language writes as English does (Normal, Menu, Drift, Aimbot...): a few per file
+        const ALLOWED: usize = 24;
+        let mut bad = Vec::new();
+        for e in std::fs::read_dir(translations_dir()).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".toml") || name == "en.toml" {
+                continue;
+            }
+            let same = untranslated(&std::fs::read_to_string(e.path()).unwrap());
+            if same.len() > ALLOWED {
+                bad.push(format!("{name}: {} lines are still the English text (at most {ALLOWED}): {same:?}", same.len()));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn untranslated_lines_are_counted() {
+        let text = "language = \"x\"\n\"L3\" = \"L3\"\n\"+300 m\" = \"+300 m\"\n\"Radio off\" = \"Radio off\"\n\"Radio on\" = \"Rádio ligado\"\n\"{n} min\" = \"{n} min\"\n";
+        assert_eq!(untranslated(text), ["Radio off", "{n} min"]);
+    }
+
     #[test]
     fn placeholder_check_works() {
         assert_eq!(toml_pair(r#""a {0} \"b\" \\ c" = "x {0}""#), Some(("a {0} \"b\" \\ c".into(), "x {0}".into())));
