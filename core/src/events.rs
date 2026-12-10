@@ -932,6 +932,43 @@ pub fn go(g: &Game, i: usize) -> String {
 /// `event start`: the game's own trigger loop launches one definition of the program (see
 /// eventlaunch.rs), then the same read-only thread watch as `go`. `i` is the event's row when the
 /// target was given by name.
+/// Events the game runs at fixed spots from a script of another name: (program, that script).
+/// The street racer meet's cars and people are placed by the race script (mod-src\RACE.md)
+/// whenever the player is near a meet spot; no definition launches a program called streetracermeet.
+pub(crate) const HOSTED: &[(&str, u32)] = &[("streetracermeet", 0x26AE_A22E)];
+
+/// How far before a spot `visit` puts the player.
+const VISIT_SHORT: f32 = 40.0;
+
+/// `event start` for an event with no start point in the game's data but with known spots: the
+/// player is put a little before the next spot, facing it, and the game is watched for the
+/// event's script. Nothing is forced: the game starts these itself when the player is there.
+fn visit(g: &Game, i: usize) -> String {
+    let (name, prog) = EVENTS[i];
+    let s = spots(prog);
+    if s.is_empty() {
+        return format!("{prog}: none of its definitions is loaded and no spot is known");
+    }
+    let k = next_spot(i, s.len());
+    let moved = crate::teleports::to_point_short(g, s[k], VISIT_SHORT, &format!("{name} {}", tr("spot {n} of {total}").replacen("{n}", &(k + 1).to_string(), 1).replacen("{total}", &s.len().to_string(), 1)));
+    let want: Vec<u64> = std::iter::once(u64::from(program_hash(prog))).chain(HOSTED.iter().filter(|h| h.0 == prog).map(|h| u64::from(h.1))).collect();
+    let t0 = Instant::now();
+    let mut seen = None;
+    while seen.is_none() && t0.elapsed() < Duration::from_secs(20) {
+        seen = want.iter().find_map(|&h| threads_of(g, h).filter(|v| !v.is_empty()).map(|v| (h, v)));
+        if seen.is_none() && !crate::nap(Duration::from_millis(200)) {
+            break;
+        }
+    }
+    let scene = crate::eventlaunch::scene(g, VISIT_SHORT, Some([s[k][0], s[k][1]]));
+    let out = match seen {
+        Some((h, v)) => format!("{moved}; {} running (thread {v:?}) after {:.1} s; {scene}", program_name(h as u32), t0.elapsed().as_secs_f32()),
+        None => format!("{moved}; none of its scripts within 20 s (the game starts this one itself, try the next spot or another hour); {scene}"),
+    };
+    log!("events: visit {prog}: {out}");
+    out
+}
+
 fn launch(g: &Game, i: Option<usize>, label: &str, h: u32, nth: usize, force: bool, travel: Option<f32>) -> String {
     let before = all_threads(g).unwrap_or_default();
     let made = match crate::eventlaunch::start(g, label, h, nth, force, travel) {
@@ -1130,6 +1167,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
                 _ => None,
             };
             match (target, nth) {
+                (Some((Some(i), _, _)), Some(_)) if { refresh_places(g); places(i) == 0 } && !spots(EVENTS[i].1).is_empty() => visit(g, i),
                 (Some((i, label, h)), Some(nth)) => launch(g, i, &label, h, nth, force, None),
                 (None, _) => format!("no event {name}"),
                 (_, None) => "event start <name or 0x hash> [which definition, 1 = nearest] [force]".into(),
