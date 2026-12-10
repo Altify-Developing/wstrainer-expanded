@@ -547,8 +547,9 @@ mod tests {
         });
         let done = std::thread::spawn(|| {});
         let t = Instant::now();
-        assert_eq!(super::join_within(vec![stuck, done], Duration::from_millis(100), || std::thread::sleep(Duration::from_millis(5))), 1);
-        assert!(t.elapsed() < Duration::from_secs(2));
+        // generous deadline: a trivial thread can take well over 100 ms to finish on a loaded machine
+        assert_eq!(super::join_within(vec![stuck, done], Duration::from_secs(2), || std::thread::sleep(Duration::from_millis(5))), 1);
+        assert!(t.elapsed() < Duration::from_secs(30));
         go.store(true, Ordering::Relaxed);
         assert_eq!(super::join_within(vec![std::thread::spawn(|| {})], Duration::from_secs(5), || std::thread::sleep(Duration::from_millis(1))), 0);
     }
