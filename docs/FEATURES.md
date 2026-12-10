@@ -171,6 +171,12 @@ All untested in game unless noted.
 - **Vehicle controls:** Windows down or up (`/windows`), Car radio on or off, Radio next track.
 - **Teleport:** Get into the nearest vehicle (`/getin`). Seen working in the log.
 
+## Trainer parity (part 3)
+
+All untested in game. Built only from game commands the trainer already uses elsewhere.
+
+- **Seat switch:** Vehicles > Controls > Move to the next free seat, or `/seat [next|driver|<n>]` (1 is the driver's seat, 2 the front passenger seat, 3 and up the rear seats). Taken seats are skipped; a car you leave the wheel of rolls on.
+
 ## Other additions
 
 These are described as additions in the notes. Status from the same notes:

@@ -68,6 +68,7 @@ Notes:
 | `/getin` | | `/getin` | Puts you in the nearest vehicle. |
 | `/windows` | | `/windows` | Rolls the car windows down or up. |
 | `/hop` | | `/hop` | Makes the car jump. |
+| `/seat` | | `/seat [next\|driver\|<n>]` | Moves you to the next free seat of your vehicle, or to seat n: 1 is the driver's seat, 2 the front passenger seat, 3 and up the rear seats. |
 | `/plate` | | `/plate [text]` | Shows your car's plate, or sets it to 1 to 8 letters, digits or spaces. |
 | `/gears` | | `/gears [list\|set <i> <r>\|preset close\|long\|stock]` | Shows the gearbox of your car. `set` and `preset` change only the car you sit in (checked in game on two cars of one model); `preset stock` puts the model's ratios back. |
 | `/handling` | | `/handling ...` | Dev commands for vehicle handling. |
