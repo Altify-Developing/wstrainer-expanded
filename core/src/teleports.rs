@@ -150,6 +150,64 @@ pub fn to_point(g: &Game, p: [f32; 3], what: &str) -> String {
     format!("{} {what}", tr("at"))
 }
 
+/// Where to look for a place to stand `short` metres from `p`: the `k`th of eight compass points.
+pub(crate) fn ring(p: [f32; 3], short: f32, k: usize) -> [f32; 2] {
+    let a = (k % 8) as f32 * std::f32::consts::FRAC_PI_4;
+    [p[0] + short * a.cos(), p[1] + short * a.sin()]
+}
+
+/// The best of the road nodes found for a stand `short` metres from `p`: the one whose distance
+/// to `p` is closest to `short`, and never one nearer than 0.6 or further than 1.5 times that.
+pub(crate) fn best_stand(p: [f32; 3], short: f32, nodes: &[[f32; 3]]) -> Option<[f32; 3]> {
+    let d = |n: &[f32; 3]| (n[0] - p[0]).hypot(n[1] - p[1]);
+    nodes.iter().filter(|n| (short * 0.6..=short * 1.5).contains(&d(n)) && (n[2] - p[2]).abs() < 25.0).min_by(|a, b| (d(a) - short).abs().total_cmp(&(d(b) - short).abs())).copied()
+}
+
+/// Go to a stand `short` metres before a far point, facing it, on a road when one is near and
+/// on the ground otherwise (with the car you are in). Used by `event start`: some event programs
+/// end at once when the player stands on their point, and from the point nothing is in view.
+pub fn to_point_short(g: &Game, p: [f32; 3], short: f32, what: &str) -> String {
+    let Ok(ped) = crate::game::player_ped(g) else { return tr("no player").into() };
+    let (e, car) = crate::menu::carried(g, ped);
+    // first near the point, so its roads and floor are loaded
+    let first = ring(p, short, 0);
+    let hop = [first[0], first[1], p[2] + 1.0];
+    let ok = if car { crate::tpx::move_vehicle(g, e, hop, None) } else { crate::spawn::teleport(g, e, hop) };
+    if !ok {
+        return tr("teleport failed").into();
+    }
+    crate::nap(std::time::Duration::from_millis(1500));
+    let nodes: Vec<[f32; 3]> = (0..8)
+        .filter_map(|k| {
+            let c = ring(p, short, k);
+            crate::racers::road_node(g, c, p[2], [p[0] - c[0], p[1] - c[1]]).map(|n| n.0)
+        })
+        .collect();
+    let (at, road) = match best_stand(p, short, &nodes) {
+        Some(n) => (n, true),
+        None => ([first[0], first[1], crate::spawn::ground_z(g, first[0], first[1], p[2] + 30.0).unwrap_or(p[2])], false),
+    };
+    let heading = crate::guardx::heading_of([p[0] - at[0], p[1] - at[1]]);
+    let ok = if car {
+        crate::tpx::move_vehicle(g, e, [at[0], at[1], at[2] + 0.3], Some(heading.rem_euclid(360.0)))
+    } else {
+        let ok = crate::spawn::teleport(g, e, [at[0], at[1], at[2] + 1.0]);
+        crate::scriptthread::entity_cmd(g.base, e, SET_ENTITY_HEADING, &[u64::from(heading.to_bits())]);
+        ok
+    };
+    // the camera behind the player, so the point is in view
+    crate::scriptthread::call(|| crate::scriptthread::native(CAM_SET_GAMEPLAY_RELATIVE_HEADING_AND_PITCH, &[0, 0, u64::from(1.0f32.to_bits())]));
+    if !ok {
+        return tr("teleport failed").into();
+    }
+    let away = (at[0] - p[0]).hypot(at[1] - p[1]);
+    log!("teleports: {what}: stand {:.0}, {:.0}, {:.0}, {away:.0} m before {:.0}, {:.0}, {:.0}, heading {heading:.0} (road {road}, car {car})", at[0], at[1], at[2], p[0], p[1], p[2]);
+    format!("{} {what} ({away:.0} m)", tr("at"))
+}
+
+const SET_ENTITY_HEADING: u64 = 0xBA3B_9AE4_30D4_63F9;
+const CAM_SET_GAMEPLAY_RELATIVE_HEADING_AND_PITCH: u64 = 0x9DE5_429C_2D9A_B686;
+
 /// Teleport to typed coordinates (menu search or devcmd).
 pub fn to_coords(g: &Game, text: &str) -> String {
     match parse_coords(text) {
@@ -210,6 +268,21 @@ mod tests {
         assert_eq!(v.iter().flatten().count(), 2 + super::DEFAULTS.iter().flatten().count());
         assert_eq!(v[12], super::DEFAULTS[12]);
         assert_eq!(super::parse("Strip club=1,2,3")[12], Some([1.0, 2.0, 3.0]));
+    }
+
+    #[test]
+    fn a_stand_before_a_point_is_a_road_about_that_far_away() {
+        let p = [100.0, 200.0, 5.0];
+        for k in 0..8 {
+            let c = super::ring(p, 80.0, k);
+            assert!(((c[0] - p[0]).hypot(c[1] - p[1]) - 80.0).abs() < 0.01);
+        }
+        assert_eq!(super::ring(p, 80.0, 0), [180.0, 200.0]);
+        // too near, too far and on another level are not taken; the closest to 80 m wins
+        let nodes = [[110.0, 200.0, 5.0], [100.0, 290.0, 5.0], [100.0, 278.0, 6.0], [100.0, 120.0, 60.0], [400.0, 200.0, 5.0]];
+        assert_eq!(super::best_stand(p, 80.0, &nodes), Some([100.0, 278.0, 6.0]));
+        assert_eq!(super::best_stand(p, 80.0, &nodes[..1]), None);
+        assert_eq!(super::best_stand(p, 80.0, &[]), None);
     }
 
     #[test]
