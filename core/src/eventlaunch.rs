@@ -152,18 +152,39 @@ fn poke32(at: u64, v: u32) {
 /// and notes what stood there so `release` can put it back.
 fn lift_cooldowns(g: &Game, d: &Def) -> usize {
     let (base, ids) = (g.base, d.ids.iter().map(|i| i.0).collect::<Vec<_>>());
+    // what is written is noted in the same job: a job the game thread runs after `call` gave up
+    // waiting (5 s) used to lift the cooldowns with nothing noted, so they were never put back
     let done = crate::gamethread::call(move || {
         let (Ok(v), Some(now)) = (cooling(&Live, base, &ids), Live.u32(base + CLOCK)) else { return Vec::new() };
-        v.into_iter().map(|(at, id, end)| { poke32(at + 4, now); (id, end, now) }).collect::<Vec<_>>()
+        let done = v.into_iter().map(|(at, id, end)| { poke32(at + 4, now); (id, end, now) }).collect::<Vec<_>>();
+        note_lifted(&mut LIFTED.lock().unwrap_or_else(|p| p.into_inner()), base, &done);
+        done
     }).unwrap_or_default();
     let n = done.len();
     if n != 0 {
         log!("events: forced start: {n} cooldown(s) lifted: {}", done.iter().map(|c| format!("{:#x}", c.0)).collect::<Vec<_>>().join(", "));
-        let mut l = LIFTED.lock().unwrap_or_else(|p| p.into_inner());
-        l.0 = base;
-        l.1.extend(done);
     }
     n
+}
+
+/// Notes lifted cooldowns (id, expiry before, expiry written). An id lifted again before a
+/// restore (a late job of an earlier start) replaces its note: our earlier write had already run
+/// out (an expiry of `now` is not cooling), so what the later lift saw is the game's own value.
+fn note_lifted(l: &mut (u64, Vec<(u32, u32, u32)>), base: u64, done: &[(u32, u32, u32)]) {
+    l.0 = base;
+    for &c in done {
+        match l.1.iter_mut().find(|e| e.0 == c.0) {
+            Some(e) => *e = c,
+            None => l.1.push(c),
+        }
+    }
+}
+
+/// The writes that put lifted cooldowns back (pure): for each (id, before, written), the slot
+/// {address, id, expiry} of that id that still holds exactly what we wrote gets `before`; an id
+/// the game has written a new expiry for since, or has dropped, is left as the game has it.
+fn restore_plan(slots: &[(u64, u32, u32)], lifted: &[(u32, u32, u32)]) -> Vec<(u64, u32)> {
+    lifted.iter().filter_map(|&(id, before, written)| slots.iter().find(|s| s.1 == id && s.2 == written).map(|s| (s.0, before))).collect()
 }
 
 /// Puts the lifted cooldowns back, each only where the game still has what we wrote.
@@ -175,11 +196,10 @@ fn restore_cooldowns() {
     let job = move || {
         let Ok(slots) = table_slots(&Live, base + COOL, 8) else { return 0 };
         let mut n = 0;
-        for (id, before, written) in &list {
-            if let Some((at, _)) = slots.iter().find(|s| le32(&s.1, 0) == *id && le32(&s.1, 4) == *written) {
-                poke32(at + 4, *before);
-                n += 1;
-            }
+        let slots: Vec<(u64, u32, u32)> = slots.iter().map(|(at, s)| (*at, le32(s, 0), le32(s, 4))).collect();
+        for (at, v) in restore_plan(&slots, &list) {
+            poke32(at + 4, v);
+            n += 1;
         }
         n
     };
@@ -562,8 +582,89 @@ fn track(g: &Game, d: &Def) -> Result<(), String> {
     Ok(())
 }
 
+/// What a hook site holds now, for taking a hook out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Site {
+    /// The game's own bytes: nothing to put back.
+    Game,
+    /// Our jump (e9, `nops` nops, then the rest of the game's bytes): put the game's bytes back.
+    Ours,
+    /// Anything else (another hook, other code): left alone, its stub page kept.
+    Foreign,
+}
+
+/// Which of the three `now` is, for a site hooked over `expect` with `nops` nops (pure).
+pub(crate) fn site_state(now: [u8; 8], expect: [u8; 8], nops: usize) -> Site {
+    if now == expect {
+        Site::Game
+    } else if now[0] == 0xe9 && now[5..5 + nops].iter().all(|&b| b == 0x90) && now[5 + nops..] == expect[5 + nops..] {
+        Site::Ours
+    } else {
+        Site::Foreign
+    }
+}
+
+/// The four hook sites with their game bytes and nops, H4 (two whole instructions) last.
+const SITES_ALL: [(u64, [u8; 8], usize); 4] = [(H1, H1_EXPECT, 0), (H2, H2_EXPECT, 0), (H3, H3_EXPECT, 0), (H4, H4_EXPECT, 2)];
+
+/// Takes our hooks out of the given sites: each gets the game's bytes back only where it still
+/// holds our jump (a site that reads anything else is left as it is, and its page is not
+/// retired so it is never freed or rewritten under that jump). H4 is written on the game's
+/// thread when it takes jobs. Then a frame's wait for a thread still inside a stub (the
+/// evaluator call is the long part) before the pages are retired. Returns the sites left alone.
+fn unhook(base: u64, sites: &[(u64, [u8; 8], usize)]) -> usize {
+    let mut retire = Vec::new();
+    let mut foreign = 0;
+    for &(at, expect, nops) in sites {
+        let Some(now) = crate::mem::read::<[u8; 8]>(base + at) else {
+            foreign += 1;
+            log!("events: hook site {at:#x} unreadable; left alone");
+            continue;
+        };
+        match site_state(now, expect, nops) {
+            Site::Game => retire.push(base + at),
+            Site::Foreign => {
+                foreign += 1;
+                log!("events: hook site {at:#x} reads {now:02x?}, neither the game's bytes nor our jump; left alone");
+            }
+            Site::Ours => {
+                let put = move || unsafe { crate::vmhook::store_code(base + at, u64::from_le_bytes(expect)) };
+                // the request hook covers two instructions: only the game's own thread cannot be
+                // between them
+                let ok = if nops != 0 { crate::gamethread::call(put).unwrap_or_else(put) } else { put() };
+                if ok {
+                    retire.push(base + at);
+                } else {
+                    foreign += 1;
+                    log!("events: could not write the game's bytes back at {at:#x}");
+                }
+            }
+        }
+    }
+    if !retire.is_empty() {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    for at in retire {
+        crate::vmhook::retire(at);
+    }
+    foreign
+}
+
+/// `check_build` for every use: a build or site that no longer reads as expected while our hooks
+/// are in takes them out at once (and lets go of any hold).
+fn validate(g: &Game) -> Result<(), String> {
+    let r = check_build(&Live, g.base);
+    if let Err(e) = &r
+        && HOOKED.load(Ordering::SeqCst)
+    {
+        log!("events: {e}; taking the launch hooks out");
+        remove();
+    }
+    r
+}
+
 fn install(g: &Game) -> Result<(), String> {
-    check_build(&Live, g.base)?;
+    validate(g)?;
     if HOOKED.load(Ordering::SeqCst) {
         return Ok(());
     }
@@ -578,30 +679,22 @@ fn install(g: &Game) -> Result<(), String> {
     if crate::gamethread::call(move || crate::vmhook::patch_with(base + H4, u64::from_le_bytes(H4_EXPECT), |_, back| place_stub(hold, back), 2)) != Some(true) {
         return Err("could not hook the request".into());
     }
+    // a failed hook takes the ones before it out again the way unload does: the request hook on
+    // the game's thread, only where our jump still stands, and a frame's wait before the pages
+    // are retired (they were retired at once, and a thread still inside the update stub could
+    // have had its page rewritten by the next try)
+    let (h4, h3, h2) = (SITES_ALL[3], SITES_ALL[2], SITES_ALL[1]);
     if !crate::vmhook::patch_with(g.base + H3, u64::from_le_bytes(H3_EXPECT), |_, back| hold_stub(eval, hold, end, back), 0) {
-        unsafe { crate::vmhook::store_code(g.base + H4, u64::from_le_bytes(H4_EXPECT)) };
-        crate::vmhook::retire(g.base + H4);
+        unhook(base, &[h4]);
         return Err("could not hook the update".into());
     }
     // the evaluator hook first: with only it in, nothing changes until a target is set
     if !crate::vmhook::patch_with(g.base + H2, u64::from_le_bytes(H2_EXPECT), |_, back| eval_stub(eval, t, f, back), 0) {
-        unsafe {
-            crate::vmhook::store_code(g.base + H3, u64::from_le_bytes(H3_EXPECT));
-            crate::vmhook::store_code(g.base + H4, u64::from_le_bytes(H4_EXPECT));
-        }
-        crate::vmhook::retire(g.base + H3);
-        crate::vmhook::retire(g.base + H4);
+        unhook(base, &[h3, h4]);
         return Err("could not hook the trigger".into());
     }
     if !crate::vmhook::patch_with(g.base + H1, u64::from_le_bytes(H1_EXPECT), |_, back| loop_stub(t, back), 0) {
-        unsafe {
-            crate::vmhook::store_code(g.base + H2, u64::from_le_bytes(H2_EXPECT));
-            crate::vmhook::store_code(g.base + H3, u64::from_le_bytes(H3_EXPECT));
-            crate::vmhook::store_code(g.base + H4, u64::from_le_bytes(H4_EXPECT));
-        }
-        crate::vmhook::retire(g.base + H2);
-        crate::vmhook::retire(g.base + H3);
-        crate::vmhook::retire(g.base + H4);
+        unhook(base, &[h2, h3, h4]);
         return Err("could not hook the loop".into());
     }
     SITES.store(g.base, Ordering::SeqCst);
@@ -630,8 +723,10 @@ pub(crate) fn last_reason() -> Option<u32> {
     Some(LAST[0].load(Ordering::SeqCst)).filter(|&i| i != 0).and_then(|i| Live.u32(i + INST_REASON))
 }
 
-/// Unload: the target is cleared first, then both sites get their bytes back.
+/// Unload (and a failed validation): an arming start is called off and the target cleared
+/// first, then every site that still holds our jump gets the game's bytes back.
 pub fn remove() {
+    EPOCH.fetch_add(1, Ordering::SeqCst);
     TARGET.store(0, Ordering::SeqCst);
     END.store(0, Ordering::SeqCst);
     release("unloading");
@@ -639,21 +734,15 @@ pub fn remove() {
         return;
     }
     let base = SITES.swap(0, Ordering::SeqCst);
-    unsafe {
-        crate::vmhook::store_code(base + H1, u64::from_le_bytes(H1_EXPECT));
-        crate::vmhook::store_code(base + H2, u64::from_le_bytes(H2_EXPECT));
-        crate::vmhook::store_code(base + H3, u64::from_le_bytes(H3_EXPECT));
-    }
-    let h4 = move || unsafe { crate::vmhook::store_code(base + H4, u64::from_le_bytes(H4_EXPECT)) };
-    crate::gamethread::call(h4).unwrap_or_else(h4);
-    // a thread inside a stub (the evaluator call is the long part) leaves within a frame
-    std::thread::sleep(Duration::from_millis(200));
-    crate::vmhook::retire(base + H1);
-    crate::vmhook::retire(base + H2);
-    crate::vmhook::retire(base + H3);
-    crate::vmhook::retire(base + H4);
-    log!("events: launch hooks out");
+    let left = unhook(base, &SITES_ALL);
+    log!("events: launch hooks out{}", if left == 0 { String::new() } else { format!(" ({left} site(s) left alone)") });
 }
+
+/// Bumped by `event stop` and unload: a start still arming or waiting for its instance sees it
+/// and calls itself off. (`stop` let go of the hold but left the target armed, so a start
+/// running on another thread went on, made the instance a moment after the stop and recorded a
+/// hold nothing would ever end.)
+static EPOCH: AtomicU64 = AtomicU64::new(0);
 
 /// Stops passing the held instance through the update's condition test; the game then treats it
 /// like any instance of its own. Returns whether one was held.
@@ -671,9 +760,12 @@ pub(crate) fn release(why: &str) -> bool {
 /// update's condition test fails for it until it has left the live table, at most END_WAIT, off
 /// the caller's thread). Returns whether an instance was let go or is being ended.
 pub(crate) fn stop(g: &Game) -> bool {
+    // a start still arming is called off (it sees the epoch) and its target disarmed now
+    EPOCH.fetch_add(1, Ordering::SeqCst);
+    let armed = TARGET.swap(0, Ordering::SeqCst) != 0;
     let def = LAST_DEF.load(Ordering::SeqCst);
     let (inst, key) = (LAST[0].load(Ordering::SeqCst), LAST[1].load(Ordering::SeqCst));
-    let let_go = release("event stop");
+    let let_go = release("event stop") || armed;
     let live = || inst != 0 && table(&Live, g.base + ACTIVE, 16).is_ok_and(|t| t.iter().any(|s| le64(s, 0) == key && le64(s, 8) == inst));
     if def == 0 || !HOOKED.load(Ordering::SeqCst) || !live() {
         return let_go;
@@ -719,7 +811,15 @@ pub fn tick(g: &Game) {
     }
     let why = {
         let held = HELD.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(h) = held.as_ref() else { return };
+        let Some(h) = held.as_ref() else {
+            drop(held);
+            // a hold with no instance behind it and no start arming it (a start that died
+            // between the two): nothing would ever end it
+            if !BUSY.load(Ordering::SeqCst) {
+                release("no instance behind the hold");
+            }
+            return;
+        };
         let live = table(&Live, g.base + ACTIVE, 16).is_ok_and(|t| t.iter().any(|s| le64(s, 0) == h.key && le64(s, 8) == h.inst));
         hold_over(h.since.elapsed(), live, h.pos.and_then(|p| me(g).map(|m| dist(m, p))))
     };
@@ -799,7 +899,7 @@ const SHOWN: usize = 12;
 
 /// `event defs ...`: read only. `hash` is the program hash for a name or a typed hash.
 pub(crate) fn report(g: &Game, pick: &Pick, hash: Option<u32>) -> String {
-    if let Err(e) = check_build(&Live, g.base) {
+    if let Err(e) = validate(g) {
         return e;
     }
     let all = match registry(&Live, g.base) {
@@ -841,7 +941,7 @@ pub(crate) fn report(g: &Game, pick: &Pick, hash: Option<u32>) -> String {
 /// `event dump 0x<name hash>`: the raw words of the nearest definition with that name and of its
 /// components, for working out fields in a live round. Read only; everything goes to the log.
 pub(crate) fn dump(g: &Game, name: u32) -> String {
-    if let Err(e) = check_build(&Live, g.base) {
+    if let Err(e) = validate(g) {
         return e;
     }
     let all = match registry(&Live, g.base) {
@@ -905,7 +1005,7 @@ const ARMED: Duration = Duration::from_secs(12);
 /// `event defs <name>` prints), launched by the game's own loop. `name` is only for the reply.
 /// Read only: how many loaded definitions launch each event (by the hash of the event's name).
 pub(crate) fn scripts(g: &Game) -> Option<std::collections::HashMap<u32, u32>> {
-    check_build(&Live, g.base).ok()?;
+    validate(g).ok()?;
     let mut out = std::collections::HashMap::new();
     for s in table(&Live, g.base + REG, 16).ok()? {
         let at = le64(&s, 8);
@@ -991,7 +1091,7 @@ pub(crate) fn scene(g: &Game, r: f32, around: Option<[f32; 2]>) -> String {
 /// `travel`: whether the player may be moved to a definition that is further than NEAR; without
 /// it only a definition within `reach` metres is started.
 pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, travel: Option<f32>) -> Result<String, String> {
-    check_build(&Live, g.base)?;
+    validate(g)?;
     if !force && crate::mission::running() {
         return Err(format!("{name}: a mission is running, not started (`event start {name} force` starts it anyway)"));
     }
@@ -1002,10 +1102,18 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
     impl Drop for Done {
         fn drop(&mut self) {
             TARGET.store(0, Ordering::SeqCst);
+            // any way out without a held instance (an error, a stop, a panic in between) lets go
+            // of the hold and puts lifted cooldowns back: a hold set before the instance existed
+            // was left behind by a panic, with nothing to end it
+            if HELD.lock().unwrap_or_else(|p| p.into_inner()).is_none() && HOLD.swap(0, Ordering::SeqCst) != 0 {
+                restore_cooldowns();
+            }
             BUSY.store(false, Ordering::SeqCst);
         }
     }
     let _done = Done;
+    let epoch = EPOCH.load(Ordering::SeqCst);
+    let called_off = || EPOCH.load(Ordering::SeqCst) != epoch;
     for (what, at) in [("state", CB_STATE), ("activity", CB_ACTIVITY)] {
         if Live.u32(g.base + at).is_none_or(|v| v == 0) {
             return Err(format!("the game's scripts have not registered their {what} callback (not in free roam yet?)"));
@@ -1044,6 +1152,12 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
     }
     install(g)?;
     release("a new start");
+    if called_off() {
+        return Err(format!("{moved}{name}: stopped before it was armed"));
+    }
+    // an `event stop` of this definition still waiting for its last instance to go must not end
+    // the new one
+    let _ = END.compare_exchange(now.at, 0, Ordering::SeqCst, Ordering::SeqCst);
     if force {
         lift_cooldowns(g, &now);
     }
@@ -1052,22 +1166,36 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
     HOLD.store(now.at, Ordering::SeqCst);
     TARGET.store(now.at, Ordering::SeqCst);
     let t0 = Instant::now();
-    while FIRED.load(Ordering::SeqCst) == 0 && t0.elapsed() < ARMED && crate::nap(Duration::from_millis(50)) {}
+    while FIRED.load(Ordering::SeqCst) == 0 && !called_off() && t0.elapsed() < ARMED && crate::nap(Duration::from_millis(50)) {}
     TARGET.store(0, Ordering::SeqCst);
     let tag = format!("{moved}{name} (name {:#x}, event {:#x} place {}, mode {}, by {})", now.name, now.script, now.slot, now.mode, why.word());
     if FIRED.load(Ordering::SeqCst) == 0 {
-        HOLD.store(0, Ordering::SeqCst);
-        restore_cooldowns();
-        return Err(format!("{tag}: the trigger loop did not reach it in {} s (nothing was changed)", ARMED.as_secs()));
+        // (Done lets go of the hold and puts the cooldowns back)
+        return Err(if called_off() { format!("{tag}: stopped before the trigger loop reached it (nothing was changed)") } else { format!("{tag}: the trigger loop did not reach it in {} s (nothing was changed)", ARMED.as_secs()) });
     }
     let t1 = Instant::now();
     LAST[0].store(0, Ordering::SeqCst);
     let mut inst = None;
-    while inst.is_none() && t1.elapsed() < Duration::from_secs(3) {
+    while inst.is_none() && !called_off() && t1.elapsed() < Duration::from_secs(3) {
         inst = active(&Live, g.base, &now).ok().flatten();
         if inst.is_none() && !crate::nap(Duration::from_millis(100)) {
             break;
         }
+    }
+    if called_off() {
+        // `event stop` (or unload) came while the game made the instance: no hold is kept, and
+        // an instance that did appear is ended like any stopped one
+        HOLD.store(0, Ordering::SeqCst);
+        restore_cooldowns();
+        if let Some(i) = active(&Live, g.base, &now).ok().flatten() {
+            LAST_DEF.store(now.at, Ordering::SeqCst);
+            LAST[1].store(now.key, Ordering::SeqCst);
+            LAST[0].store(i, Ordering::SeqCst);
+            if !crate::stopping() {
+                stop(g);
+            }
+        }
+        return Err(format!("{tag}: stopped while the game made it"));
     }
     match inst {
         Some(i) => {
@@ -1075,6 +1203,10 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
             LAST[1].store(now.key, Ordering::SeqCst);
             LAST[0].store(i, Ordering::SeqCst);
             *HELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(Held { since: Instant::now(), key: now.key, inst: i, pos: placed(&now).then_some(now.pos) });
+            if called_off() {
+                // a stop between the check above and the line before: it found nothing to let go
+                release("event stop");
+            }
         }
         None => {
             HOLD.store(0, Ordering::SeqCst);
@@ -1425,8 +1557,81 @@ mod tests {
         assert_eq!(kinds(&[]), "");
     }
 
+    /// The tests that set or read the launch statics, one at a time.
+    static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_site_is_put_back_only_where_our_jump_stands() {
+        assert_eq!(site_state(H1_EXPECT, H1_EXPECT, 0), Site::Game);
+        let ours = |e: [u8; 8], nops: usize| {
+            let mut b = e;
+            b[0] = 0xe9;
+            b[1..5].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+            b[5..5 + nops].fill(0x90);
+            b
+        };
+        assert_eq!(site_state(ours(H2_EXPECT, 0), H2_EXPECT, 0), Site::Ours);
+        assert_eq!(site_state(ours(H4_EXPECT, 2), H4_EXPECT, 2), Site::Ours);
+        // the request hook without its two nops, another hook's call, or other code: left alone
+        assert_eq!(site_state(ours(H4_EXPECT, 0), H4_EXPECT, 2), Site::Foreign);
+        let mut call = ours(H3_EXPECT, 0);
+        call[0] = 0xe8;
+        assert_eq!(site_state(call, H3_EXPECT, 0), Site::Foreign);
+        let mut tail = ours(H3_EXPECT, 0);
+        tail[7] ^= 1;
+        assert_eq!(site_state(tail, H3_EXPECT, 0), Site::Foreign);
+        assert_eq!(site_state([0xcc; 8], H1_EXPECT, 0), Site::Foreign);
+        // every site the hooks use is in the list unload walks, the request hook with its nops
+        assert_eq!(SITES_ALL.iter().map(|s| (s.0, s.2)).collect::<Vec<_>>(), [(H1, 0), (H2, 0), (H3, 0), (H4, 2)]);
+    }
+
+    #[test]
+    fn forced_start_cooldowns_go_back_exactly() {
+        // slots {address, id, expiry}: 0x10 still holds our write, 0x11 the game has set again,
+        // 0x12 the game has dropped; 0x13 is a slot of another id that holds the same value
+        let slots = [(0x100, 0x10, 5000), (0x108, 0x11, 9000), (0x110, 0x13, 5000)];
+        let lifted = [(0x10, 60_000, 5000), (0x11, 70_000, 5000), (0x12, u32::MAX, 5000)];
+        assert_eq!(restore_plan(&slots, &lifted), [(0x100, 60_000)]);
+        // a cooldown held until the game lifts it gets that back too
+        assert_eq!(restore_plan(&[(0x200, 0x12, 5000)], &lifted), [(0x200, u32::MAX)]);
+        assert!(restore_plan(&[], &lifted).is_empty());
+        // a second lift of an id (a late job) replaces its note; others are kept
+        let mut l = (0, Vec::new());
+        note_lifted(&mut l, 7, &[(0x10, 60_000, 5000), (0x11, 70_000, 5000)]);
+        note_lifted(&mut l, 7, &[(0x10, 80_000, 6000)]);
+        assert_eq!(l, (7, vec![(0x10, 80_000, 6000), (0x11, 70_000, 5000)]));
+    }
+
+    #[test]
+    fn stop_disarms_and_calls_off_a_start() {
+        let _one = GLOBALS.lock().unwrap_or_else(|p| p.into_inner());
+        let g = crate::locate::Game { base: 0, build: &crate::build::BUILDS[0] };
+        let e = EPOCH.load(Ordering::SeqCst);
+        TARGET.store(0x2_0000_1000, Ordering::SeqCst);
+        assert!(stop(&g), "an armed start counts as stopped");
+        assert_eq!(TARGET.load(Ordering::SeqCst), 0, "the target is disarmed at once");
+        assert_ne!(EPOCH.load(Ordering::SeqCst), e, "a start waiting on another thread sees the stop");
+        assert!(!stop(&g), "nothing left to stop");
+    }
+
+    #[test]
+    fn a_hold_with_nothing_behind_it_is_let_go() {
+        let _one = GLOBALS.lock().unwrap_or_else(|p| p.into_inner());
+        let g = crate::locate::Game { base: 0, build: &crate::build::BUILDS[0] };
+        // a start still arming: its hold stays
+        BUSY.store(true, Ordering::SeqCst);
+        HOLD.store(0x2_0000_1000, Ordering::SeqCst);
+        tick(&g);
+        assert_eq!(HOLD.load(Ordering::SeqCst), 0x2_0000_1000);
+        // no start, no instance (a start that died in between): let go on the next tick
+        BUSY.store(false, Ordering::SeqCst);
+        tick(&g);
+        assert_eq!(HOLD.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn nothing_is_armed_or_hooked_at_rest() {
+        let _one = GLOBALS.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(TARGET.load(Ordering::SeqCst), 0);
         assert_eq!(HOLD.load(Ordering::SeqCst), 0);
         assert!(!release("test"));
