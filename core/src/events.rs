@@ -1193,10 +1193,16 @@ fn launch(g: &Game, i: Option<usize>, label: &str, h: u32, nth: usize, force: bo
             seen = Some(v);
             break;
         }
+        // an instance the game has ended (a stop right after the start) starts no program: two
+        // more seconds for a late thread, not the whole 20
+        if gone.is_some_and(|s| t0.elapsed().as_secs_f32() > s + 2.0) {
+            break;
+        }
         if !crate::nap(Duration::from_millis(100)) {
             break;
         }
     }
+    let waited = t0.elapsed().as_secs_f32().round();
     let out = match seen {
         Some(v) => {
             // not put on the started list: Stop event and unload let go of the hold, and the
@@ -1230,7 +1236,7 @@ fn launch(g: &Game, i: Option<usize>, label: &str, h: u32, nth: usize, force: bo
             format!("{made}; program running (thread {v:?}) after {:.1} s", t0.elapsed().as_secs_f32())
         }
         None => format!(
-            "{made}; no thread of the program within 20 s{}{}",
+            "{made}; no thread of the program within {waited} s{}{}",
             gone.map(|s| format!("; the instance ended after {s:.1} s (failed test {})", crate::eventlaunch::last_reason().unwrap_or(0))).unwrap_or_default(),
             if fresh.is_empty() { String::new() } else { format!("; new threads: {}", fresh.iter().map(|t| program_name(t.1)).collect::<Vec<_>>().join(", ")) },
         ),
