@@ -334,6 +334,13 @@ pub extern "C" fn ws_stop() {
     spawn::cancel();
     director::release_all();
     actions::release_all();
+    // poses freeze their peds; the runs list and the skeleton hook go with this core
+    if let Some(g) = *RUN_GAME.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        let n = guard("moves stop at unload", || moves::stop_all(&g));
+        if n > 0 {
+            log!("unload: {n} posed people put back");
+        }
+    }
     pedtest::shutdown();
     stress::shutdown();
     spawn::release_all();
