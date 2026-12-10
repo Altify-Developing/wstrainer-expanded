@@ -48,6 +48,7 @@ Notes:
 | `/skyv` | | `/skyv` | Puts your vehicle 300 m up, moving forward. |
 | `/tpv` | | `/tpv [x y z [heading]]` | Teleports you with your vehicle. No numbers means the waypoint. |
 | `/tpnear` | | `/tpnear <category>` | Teleports you to the nearest place of a map category. |
+| `/lastcar` | | `/lastcar` | Puts you back into the vehicle you used last, wherever it is: the driver's seat if free, else a free passenger seat. |
 | `/map` | | `/map` | Opens the map overlay (Altify M.A.P plugin). |
 | `/goto` | | `/goto` | Takes you to the selected person, or the nearest within 30 m. |
 | `/bring` | | `/bring` | Brings the selected person, or the nearest within 30 m, to you. |
