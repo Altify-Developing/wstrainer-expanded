@@ -374,10 +374,20 @@ fn ai_damage_send(want: Option<f32>, set: Option<f32>, orig: Option<f32>, frame:
 
 /// Unload: the frame no longer runs, so put the damage modifiers back now.
 pub fn shutdown() {
-    let ai = {
+    let (ai, calmed) = {
         let mut s = STATE.lock().unwrap();
-        s.ai_set.take().map(|_| s.ai_orig.filter(|o| (0.0..=1.0).contains(o)).unwrap_or(1.0))
+        (s.ai_set.take().map(|_| s.ai_orig.filter(|o| (0.0..=1.0).contains(o)).unwrap_or(1.0)), std::mem::take(&mut s.calmed))
     };
+    // Enemies miss: the frame that would give them their accuracy back no longer runs
+    if !calmed.is_empty() {
+        crate::scriptthread::call(move || {
+            for (p, acc) in calmed {
+                if yes(DOES_ENTITY_EXIST, &p) {
+                    native(SET_PED_ACCURACY, &[p[0], p[1], acc]);
+                }
+            }
+        });
+    }
     if let Some(v) = ai {
         crate::scriptthread::call(move || {
             native(SET_AI_WEAPON_DAMAGE_MODIFIER, &[f(v)]);
@@ -848,6 +858,14 @@ mod tests {
         assert_eq!(ai_damage_send(None, Some(0.5), None, 3), Some(1.0));
         assert_eq!(ai_damage_send(None, Some(0.5), Some(f32::NAN), 3), Some(1.0));
         assert!(AI_DAMAGES.iter().all(|d| (0.0..=1.0).contains(&d.0)));
+    }
+
+    #[test]
+    fn unload_takes_the_calmed_peds_to_restore() {
+        STATE.lock().unwrap().calmed = vec![([7, 0], 55)];
+        // no script thread in tests: the restore job is not run, but the list is handed over
+        shutdown();
+        assert!(STATE.lock().unwrap().calmed.is_empty(), "the peds go to the restore job, not left for a frame that never comes");
     }
 
     #[test]
