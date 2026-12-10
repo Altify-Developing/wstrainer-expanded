@@ -1146,7 +1146,8 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
             return Err(format!("{name}: no start point within {reach:.0} m"));
         }
     } else if placed(&d) && me(g).is_none_or(|p| dist(p, d.pos) > NEAR) {
-        moved = format!("{}; ", crate::teleports::to_point_short(g, d.pos, STANDOFF, name));
+        crate::events::remember_here(g);
+        moved = format!("{}; {}; ", crate::teleports::to_point_short(g, d.pos, STANDOFF, name), crate::events::back_note());
         if !crate::nap(Duration::from_secs(3)) {
             return Err("unloading".into());
         }
