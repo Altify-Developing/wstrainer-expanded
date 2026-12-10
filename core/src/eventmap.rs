@@ -5,7 +5,7 @@
 //! program's own. This table holds the rest: events whose name is a variant of the program's
 //! ("<program><gang>", "ie<program>", a place) or could not be worked out and is kept as its hash.
 //! Each row was tied to its program by the name, by the program a forced start was seen to run
-//! (mod-src\EVENTS.md, round 15), or by the cooldown the definitions share with the program.
+//! (mod-src\EVENTS.md, rounds 15 and 16), or by the cooldown the definitions share with the program.
 //!
 //! The rows are in eventmap_table.rs. A build may carry that table empty: then no event is tied by
 //! a name unlike its program's, every definition is found by the other readings (its name, a
