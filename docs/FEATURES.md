@@ -196,6 +196,8 @@ All untested in game. Built only from game commands and memory the trainer alrea
 
 - **Named positions:** Teleport > Named positions (Save where I stand as a named position, which picks the name Spot 1, Spot 2 and so on, then one row per saved name, the first 12 by name), or `/pos save <name>`, `/pos go <name>`, `/pos list`, `/pos del <name>`, `/pos rename <old> <new>`. Kept in `named-positions.txt` beside the settings (up to 50); Reset everything keeps them. Going there in a vehicle takes the car along, held and set down on its wheels like the landmarks and `/tpv`. A typo goes nowhere and lists the closest names. The 10 numbered slots are unchanged. Status: untested in game.
 
+- **Favourite vehicles:** Vehicles > Favourite vehicles (Add this car to my favourites, then one row per favourite, the first 12 by name; Enter spawns it), or `/fav add [name]`, `/fav add model <model>`, `/fav spawn <n|name>`, `/fav del <n|name>`, `/fav list`. A favourite keeps the model and what the trainer can read back: paint, finish, the fitted parts (as the 5 saved vehicle slots do) and the plate text. Kept in `favourite-vehicles.txt` beside the settings (up to 30); Reset everything keeps them. Spawning one does not use the spawn options (as the saved vehicle slots). Status: untested in game.
+
 ## Other additions
 
 These are described as additions in the notes. Status from the same notes:
