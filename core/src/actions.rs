@@ -523,6 +523,13 @@ mod tests {
     }
 
     #[test]
+    fn reset_stops_only_what_ran() {
+        assert!(!needs_reset(&[], 0), "nothing ran: the player is not touched");
+        assert!(needs_reset(&[[1, 0]], 0));
+        assert!(needs_reset(&[], 1));
+    }
+
+    #[test]
     fn groups_are_well_formed() {
         assert!(GROUPS.len() >= 20);
         for (i, (n, roles)) in GROUPS.iter().enumerate() {
@@ -1175,6 +1182,20 @@ fn clear_near(g: &Game) -> String {
     match n {
         Some(n) => tr("{n} people cleared within {r} m").replacen("{n}", &n.to_string(), 1).replacen("{r}", &CLEAR_RADIUS.to_string(), 1),
         None => tr("the script thread did not answer").into(),
+    }
+}
+
+/// Something to undo by Reset everything: your own action ran (LAST lists you and the people
+/// it played on), or a scene runs.
+fn needs_reset(last: &[[u64; 2]], scenes: usize) -> bool {
+    !last.is_empty() || scenes > 0
+}
+
+/// Menu > Reset everything: as Stop actions (unfreezes a ground clip, gives people their own
+/// tasks back), but only when an action or scene ran, so a player in a car is not touched.
+pub fn reset(g: &Game) {
+    if needs_reset(&LAST.lock().unwrap(), crate::scene::running()) {
+        crate::log!("actions: reset: {}", stop(g));
     }
 }
 
