@@ -58,7 +58,7 @@ const COMMANDS: [&str; 93] = [
 ];
 
 const HELP: [&str; 10] = [
-    "/passmission, /skipobj, /unlock map|skills, /maxskills, /nosave (game saves blocked during story actions), /freeroam on|off, /perf [reset]",
+    "/passmission confirm, /skipobj confirm, /unlock map|skills, /maxskills, /nosave (game saves blocked during story actions), /freeroam on|off, /perf [reset]",
     "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /callcar [list|n], /dv, /fix, /clean, /flip",
     "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
@@ -642,8 +642,11 @@ fn run(g: &Game, line: &str) -> String {
         ("dirty", _) => row(g, "Make vehicle filthy"),
         ("flip", ["auto"]) => crate::trainerx::toggle_auto_flip(),
         ("flip", _) => row(g, "Flip upright"),
-        ("passmission", _) => crate::storyx::pass(g),
-        ("skipobj", _) => crate::mission::skip(),
+        // both cannot be undone in the session: the word confirm is asked for first
+        ("passmission", ["confirm"]) => crate::storyx::pass(g),
+        ("passmission", _) => tr("/passmission skips every stage of this mission and cannot be undone; type /passmission confirm to go ahead").into(),
+        ("skipobj", ["confirm"]) => crate::mission::skip(),
+        ("skipobj", _) => tr("/skipobj skips this mission objective and cannot be undone; type /skipobj confirm to go ahead").into(),
         ("maxskills", _) => crate::storyx::max_skills(),
         ("unlock", []) => crate::storyx::unlock(g, ""),
         ("unlock", [w, ..]) => crate::storyx::unlock(g, w),
@@ -855,8 +858,8 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["tpv"], "/tpv [x y z [heading]]: teleport with your vehicle (no numbers: the waypoint)"),
     (&["tpnear"], "/tpnear <category>: the nearest place of a map category"),
     (&["map"], "/map: the map overlay (Altify M.A.P)"),
-    (&["passmission"], "/passmission: passes the current mission"),
-    (&["skipobj"], "/skipobj: skips the current mission objective"),
+    (&["passmission"], "/passmission confirm: passes the current mission (cannot be undone)"),
+    (&["skipobj"], "/skipobj confirm: skips the current mission objective (cannot be undone)"),
     (&["unlock"], "/unlock map|skills"),
     (&["maxskills"], "/maxskills"),
     (&["nosave"], "/nosave: blocks game saves during story actions, or allows them"),
@@ -1046,6 +1049,19 @@ mod tests {
         assert_eq!(best_match(&n, "zzzz"), None);
         assert_eq!(best_match(&n, ""), None);
         assert_eq!(best_match(&crate::teleports::PLACES, "strip"), crate::teleports::PLACES.iter().position(|p| *p == "Strip club"));
+    }
+
+    #[test]
+    fn undoable_story_commands_ask_first() {
+        // run() needs the game, so the arms are checked in the source: the confirmed arm comes
+        // before the one that only answers
+        let src = include_str!("chat.rs");
+        for c in ["passmission", "skipobj"] {
+            let yes = src.find(&format!("(\"{c}\", [\"confirm\"]) =>")).unwrap_or_else(|| panic!("{c}"));
+            let ask = src.find(&format!("(\"{c}\", _) =>")).unwrap_or_else(|| panic!("{c}"));
+            assert!(yes < ask, "{c}");
+            assert!(help_for(c).contains("confirm"));
+        }
     }
 
     #[test]

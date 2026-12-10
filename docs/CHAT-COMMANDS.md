@@ -125,8 +125,8 @@ Notes:
 
 | Command | Aliases | Usage | What it does |
 |---|---|---|---|
-| `/passmission` | | `/passmission` | Passes the current mission. |
-| `/skipobj` | | `/skipobj` | Skips the current mission objective. |
+| `/passmission` | | `/passmission confirm` | Passes the current mission. Without `confirm` it only says what it would do: this cannot be undone. |
+| `/skipobj` | | `/skipobj confirm` | Skips the current mission objective. Without `confirm` it only says what it would do: this cannot be undone. |
 | `/objective` | | `/objective ...` | Dev commands for the mission objective. |
 | `/unlock` | | `/unlock map\|skills` | Reveals the map or unlocks skills. |
 | `/maxskills` | | `/maxskills` | Sets every skill to the maximum. |
