@@ -96,6 +96,69 @@ fn mission_thread() -> bool {
     owns_event() && native(st::GET_ID_OF_THIS_THREAD, &[]).and_then(|r| crate::events::program_of_thread(st::game_base(), r[0] as u32)).is_some_and(is_mission_program)
 }
 
+/// SET_MISSION_FLAG's handler (natives-gta6-merged.json, 6 script calls) and the mission HUD
+/// object the HUD getters read (Ghidra 0x149E24DE0).
+const SET_MISSION_FLAG_RVA: u64 = 0x03E9_0DF0;
+const MISSION_HUD_RVA: u64 = 0x09E2_4DE0;
+const IS_MISSION_HUD_SECTION_VISIBLE: u64 = 0x6060_94A7_5093_6A9A;
+const IS_MISSION_HUD_ITEM_VISIBLE: u64 = 0x2500_C6A2_BC6D_F401;
+const IS_GPS_SLOT_ACTIVE: u64 = 0xA622_71C0_366E_CBA9;
+const IS_CUTSCENE_PLAYING: u64 = 0x5729_0336_25ED_A6F2;
+
+/// The byte a store instruction near the start of a handler writes: `mov [rip+d], r8` (88 05/0D/
+/// 15/1D/25/2D/35/3D, optionally with a REX 40..4F) or `mov byte [rip+d], imm8` (C6 05). Returns
+/// the target's offset from the handler's start.
+fn rip_store_target(code: &[u8]) -> Option<i64> {
+    let mut i = 0;
+    while i + 6 <= code.len() {
+        let (o, m) = (code[i], code[i + 1]);
+        let rex = (0x40..=0x4f).contains(&o) && i + 7 <= code.len() && code[i + 1] == 0x88 && code[i + 2] & 0xc7 == 0x05;
+        let (at, len) = if rex {
+            (i + 3, 7)
+        } else if o == 0x88 && m & 0xc7 == 0x05 {
+            (i + 2, 6)
+        } else if o == 0xc6 && m == 0x05 && i + 7 <= code.len() {
+            (i + 2, 7)
+        } else {
+            i += 1;
+            continue;
+        };
+        let d = i32::from_le_bytes(code[at..at + 4].try_into().ok()?);
+        return Some(i as i64 + len as i64 + i64::from(d));
+    }
+    None
+}
+
+/// `event mission`: logs every mission signal candidate once (round 21 research, read only).
+pub fn probe(g: &crate::locate::Game) -> String {
+    let b = g.base;
+    let code = crate::mem::read_bytes(b + SET_MISSION_FLAG_RVA, 48).unwrap_or_default();
+    let flag = rip_store_target(&code).map(|o| (b + SET_MISSION_FLAG_RVA).wrapping_add_signed(o));
+    let flag_v = flag.and_then(read::<u8>);
+    let hud = b + MISSION_HUD_RVA;
+    let h = |o: u64| read::<u8>(hud + o).map_or(-1, i32::from);
+    let h32 = |o: u64| read::<u32>(hud + o).map_or(-1, |v| v as i64);
+    let sc = st::call(|| {
+        let y = |n: u64, a: &[u64]| native(n, a).map_or(-1, |r| i32::from(r[0] & 0xff != 0));
+        let gps: Vec<i32> = (0..5).map(|s| y(IS_GPS_SLOT_ACTIVE, &[s])).collect();
+        (y(IS_MISSION_HUD_SECTION_VISIBLE, &[]), y(IS_MISSION_HUD_ITEM_VISIBLE, &[]), gps, y(IS_CUTSCENE_PLAYING, &[]))
+    });
+    let threads = crate::events::all_threads(g).map_or_else(|| "?".into(), |v| v.iter().map(|t| format!("{:x}", t.1)).collect::<Vec<_>>().join(" "));
+    let hex: String = code.iter().take(32).map(|x| format!("{x:02x}")).collect();
+    let out = format!(
+        "mission probe: flag {:?}={:?} (code {hex}); hud +192={} +197={} +1b8={} +1bc={}; script {:?}; threads {threads}",
+        flag.map(|f| format!("{:#x}", f.wrapping_sub(b))),
+        flag_v,
+        h(0x192),
+        h(0x197),
+        h32(0x1b8),
+        h32(0x1bc),
+        sc
+    );
+    log!("{out}");
+    out.chars().take(300).collect()
+}
+
 /// How long a worker check waits for a mission script thread to answer.
 const MISSION_ASK: Duration = Duration::from_millis(500);
 
@@ -149,6 +212,18 @@ mod tests {
         let t = std::time::Instant::now();
         assert!(!super::running());
         assert!(t.elapsed() < super::MISSION_ASK);
+    }
+
+    #[test]
+    fn a_byte_store_relative_to_the_handler_is_found() {
+        // mov [rip+0x10], al at offset 2: the target is 2 + 6 + 0x10 from the handler's start
+        assert_eq!(super::rip_store_target(&[0x90, 0x90, 0x88, 0x05, 0x10, 0, 0, 0]), Some(0x18));
+        // REX form, and mov byte [rip-4], 1
+        assert_eq!(super::rip_store_target(&[0x40, 0x88, 0x3d, 0x00, 0x01, 0, 0, 0]), Some(0x107));
+        assert_eq!(super::rip_store_target(&[0xc6, 0x05, 0xfc, 0xff, 0xff, 0xff, 1]), Some(3));
+        // the live SET_MISSION_FLAG handler starts with a lock and a call: no store in reach
+        let live = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xce, 0x78, 0x2b, 0x48, 0x8d, 0x3d, 0xda, 0x36, 0xc4, 0x06];
+        assert_eq!(super::rip_store_target(&live), None);
     }
 
     #[test]
