@@ -2,7 +2,8 @@
 
 //! Trainer extras, part 4 (ids 4440..4480, its own block; menu.rs dispatch): run and swim speed
 //! sliders for the existing Fast run and Fast swim switches; the clock set to the minute, stepped
-//! by the hour and frozen from chat; named saved positions (`named-positions.txt`).
+//! by the hour and frozen from chat; named saved positions (`named-positions.txt`); favourite
+//! vehicles with their look (`favourite-vehicles.txt`).
 //! Experimental: not tested in game.
 //!
 //! Each feature is also a plain `pub fn` so chat commands can call it.
@@ -36,13 +37,27 @@ pub const CLOCK_BACK: usize = BASE + 3;
 pub const POS_SAVE: usize = BASE + 4;
 pub const POS0: usize = BASE + 5;
 pub const POS_ROWS: usize = 12;
-pub const END: usize = POS0 + POS_ROWS;
-pub const IDS: [usize; 5 + POS_ROWS] = {
-    let mut v = [0; 5 + POS_ROWS];
-    let head = [RUN_SPEED, SWIM_SPEED, CLOCK_FWD, CLOCK_BACK, POS_SAVE];
+/// Favourite vehicles (section Vehicles > Favourite vehicles): add the car you are in or next to,
+/// then one row per favourite (the first FAV_ROWS by name; hidden when empty).
+pub const FAV_ADD: usize = POS0 + POS_ROWS;
+pub const FAV0: usize = FAV_ADD + 1;
+pub const FAV_ROWS: usize = 12;
+pub const END: usize = FAV0 + FAV_ROWS;
+pub const IDS: [usize; END - BASE] = {
+    let mut v = [0; END - BASE];
     let mut i = 0;
     while i < v.len() {
-        v[i] = if i < head.len() { head[i] } else { POS0 + i - head.len() };
+        v[i] = BASE + i;
+        i += 1;
+    }
+    v
+};
+/// The rows of the Favourite vehicles section.
+pub const FAV_IDS: [usize; 1 + FAV_ROWS] = {
+    let mut v = [FAV_ADD; 1 + FAV_ROWS];
+    let mut i = 1;
+    while i < v.len() {
+        v[i] = FAV0 + i - 1;
         i += 1;
     }
     v
@@ -509,6 +524,198 @@ fn after_verb_raw(rest: &str) -> &str {
     rest.trim_start().split_once(char::is_whitespace).map_or("", |(_, r)| r)
 }
 
+// ---------- favourite vehicles ----------
+
+const FAV_FILE: &str = "favourite-vehicles.txt";
+const FAV_MAX: usize = 30;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Fav {
+    /// model, paint, finish, model name and fitted items, as the saved vehicle slots keep them
+    look: crate::vehx::Preset,
+    plate: Option<String>,
+}
+
+/// The favourites, sorted by name; read from the file once (None = read it next time).
+static FAVS: Mutex<Option<Vec<(String, Fav)>>> = Mutex::new(None);
+
+fn no_tabs(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+fn fav_line(name: &str, f: &Fav) -> String {
+    let items: Vec<String> = f.look.items.iter().map(|i| format!("{i:08x}")).collect();
+    format!("{}\t{:016x}\t{:08x}\t{:08x}\t{}\t{}\t{}", name.trim(), f.look.model, f.look.paint, f.look.finish, no_tabs(&f.look.name), if items.is_empty() { "-".into() } else { items.join(",") }, f.plate.as_deref().map_or_else(|| "-".to_string(), no_tabs))
+}
+
+fn fav_of(line: &str) -> Option<(String, Fav)> {
+    let w: Vec<&str> = line.split('\t').collect();
+    let [name, model, paint, finish, mname, items, plate] = w.as_slice() else { return None };
+    let items = match items.trim() {
+        "-" | "" => Vec::new(),
+        t => t.split(',').map(|x| u32::from_str_radix(x.trim(), 16)).collect::<Result<_, _>>().ok()?,
+    };
+    let model = u64::from_str_radix(model.trim(), 16).ok().filter(|&m| m != 0)?;
+    let plate = match *plate {
+        "-" | "" => None,
+        p => Some(p.to_string()).filter(|p| crate::vehlooks::plate_bytes(p).is_ok()),
+    };
+    let look = crate::vehx::Preset { model, paint: u32::from_str_radix(paint.trim(), 16).ok()?, finish: u32::from_str_radix(finish.trim(), 16).ok()?, name: mname.trim().to_string(), items };
+    (valid_name(name) && !look.name.is_empty()).then(|| (name.trim().to_string(), Fav { look, plate }))
+}
+
+fn favs_of(text: &str) -> Vec<(String, Fav)> {
+    let mut v: Vec<(String, Fav)> = Vec::new();
+    for e in text.lines().filter_map(fav_of) {
+        if exact(&v, &e.0).is_none() && v.len() < FAV_MAX {
+            v.push(e);
+        }
+    }
+    v.sort_by_key(|e| e.0.to_lowercase());
+    v
+}
+
+fn with_favs<R>(f: impl FnOnce(&mut Vec<(String, Fav)>) -> R) -> R {
+    let mut g = FAVS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let v = g.get_or_insert_with(|| favs_of(&read_file(FAV_FILE).unwrap_or_default()));
+    f(v)
+}
+
+fn save_favs(v: &[(String, Fav)]) -> bool {
+    if read_file(FAV_FILE).is_err() {
+        return false;
+    }
+    let text: String = v.iter().map(|(n, f)| fav_line(n, f) + "\n").collect();
+    write_file(FAV_FILE, &text)
+}
+
+/// A favourite by its number in `/fav list` (1..) or by name (as /tp matches names).
+fn fav_index<T>(v: &[(String, T)], q: &str) -> Result<usize, Vec<String>> {
+    match q.trim().parse::<usize>() {
+        Ok(n) if (1..=v.len()).contains(&n) => Ok(n - 1),
+        _ => pick(v, q),
+    }
+}
+
+/// A name for a favourite from the model's name: letters, digits and spaces kept, cut to fit.
+fn fav_name_from(model_name: &str) -> String {
+    let n: String = model_name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { ' ' }).collect();
+    let n: String = n.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NAME_MAX).collect();
+    if valid_name(&n) { n.trim().to_string() } else { "Car".into() }
+}
+
+fn put_fav(name: &str, f: Fav) -> String {
+    let what = f.look.name.clone();
+    let r = with_favs(|v| {
+        let r = put(v, name, f, FAV_MAX);
+        (r, r != Put::Full && save_favs(v))
+    });
+    match r {
+        (Put::Full, _) => tr("30 favourites are saved: /fav del one first").into(),
+        (_, false) => tr("could not write the file").into(),
+        (r, true) => format!("{} {}: {} ({what})", if r == Put::Replaced { tr("replaced") } else { tr("saved") }, tr("favourite"), name.trim()),
+    }
+}
+
+/// `/fav add [name]`: the car you are in or next to, with its paint, parts and plate; on foot
+/// `/fav add <model>` (or `/fav add model <model>` anywhere) keeps only the model.
+pub fn fav_add(g: &Game, words: &str) -> String {
+    let words = words.trim();
+    let (model_only, words) = match words.split_once(char::is_whitespace) {
+        Some((m, rest)) if m.eq_ignore_ascii_case("model") => (true, rest.trim()),
+        _ if words.eq_ignore_ascii_case("model") => (true, ""),
+        _ => (false, words),
+    };
+    if !model_only && let Some((v, look)) = crate::vehx::capture(g) {
+        let name = if words.is_empty() { fav_name_from(&look.name) } else { words.to_string() };
+        if !valid_name(&name) {
+            return tr("a name is 1 to 24 letters, digits, spaces, _ - or .").into();
+        }
+        let plate = crate::vehlooks::read_plate(g, v);
+        crate::log!("trainerq: favourite {name}: {} items, plate {plate:?}", look.items.len());
+        return put_fav(&name, Fav { look, plate });
+    }
+    if words.is_empty() {
+        return tr("get in or next to a car, or type a model: /fav add <model>").into();
+    }
+    let Some((mname, hash, _)) = crate::menu::find_vehicle(words) else { return tr("no vehicle like {query}").replacen("{query}", words, 1) };
+    let name = fav_name_from(&mname);
+    put_fav(&name, Fav { look: crate::vehx::Preset { model: hash, paint: 0, finish: 0, name: mname, items: Vec::new() }, plate: None })
+}
+
+fn spawn_fav(g: &Game, name: &str, f: &Fav) -> String {
+    let (r, v) = crate::vehx::spawn_preset(g, &f.look, &format!("favourite {name}"));
+    let Some(v) = v else { return r };
+    let plate = f.plate.as_deref().and_then(|p| crate::vehlooks::plate_bytes(p).ok()).map(|b| crate::vehlooks::plate_on(g, v, Some(b)));
+    match plate {
+        Some(Ok((_, Some(now)))) => format!("{name}: {r}, {} {now}", tr("plate")),
+        Some(Err(e)) => {
+            crate::log!("trainerq: favourite {name}: {e}");
+            format!("{name}: {r}")
+        }
+        _ => format!("{name}: {r}"),
+    }
+}
+
+/// `/fav spawn <n|name>`.
+pub fn fav_spawn(g: &Game, q: &str) -> String {
+    let r = with_favs(|v| fav_index(v, q).map(|i| v[i].clone()));
+    match r {
+        Ok((n, f)) => spawn_fav(g, &n, &f),
+        Err(c) => format!("{} {q}; {}: {}", tr("no favourite named"), tr("closest"), closest_text(&c)),
+    }
+}
+
+/// `/fav del <n|name>`: its number or its exact name.
+pub fn fav_del(q: &str) -> String {
+    let r = with_favs(|v| {
+        let i = match q.trim().parse::<usize>() {
+            Ok(n) if (1..=v.len()).contains(&n) => Some(n - 1),
+            _ => exact(v, q),
+        };
+        match i {
+            Some(i) => {
+                let n = v.remove(i).0;
+                Ok((n, save_favs(v)))
+            }
+            None => Err(pick(v, q).err().unwrap_or_default()),
+        }
+    });
+    match r {
+        Ok((n, true)) => format!("{}: {n}", tr("removed")),
+        Ok((_, false)) => tr("could not write the file").into(),
+        Err(c) => format!("{} {q}; {}: {}", tr("no favourite named"), tr("closest"), closest_text(&c)),
+    }
+}
+
+pub fn fav_list() -> String {
+    with_favs(|v| {
+        if v.is_empty() {
+            return tr("no favourite vehicles (/fav add)").into();
+        }
+        v.iter().enumerate().map(|(i, (n, f))| if crate::chat::norm(n) == crate::chat::norm(&f.look.name) { format!("{} {n}", i + 1) } else { format!("{} {n} ({})", i + 1, f.look.name) }).collect::<Vec<_>>().join(", ")
+    })
+}
+
+const FAV_USAGE: &str = "usage: /fav add [name] (the car you are in or next to), /fav add model <model>, /fav spawn <n|name>, /fav del <n|name>, /fav list";
+
+/// `/fav ...` with `rest` as typed (case kept).
+pub fn fav_cmd(g: &Game, rest: &str) -> String {
+    let verb = rest.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let arg = after_verb(rest);
+    match verb.as_str() {
+        "" | "list" => fav_list(),
+        "add" | "save" => fav_add(g, arg),
+        "spawn" | "get" | "go" if !arg.is_empty() => fav_spawn(g, arg),
+        "del" | "delete" | "remove" | "rm" if !arg.is_empty() => fav_del(arg),
+        _ => FAV_USAGE.into(),
+    }
+}
+
+fn fav_row(i: usize) -> Option<(String, Fav)> {
+    (FAV0..FAV0 + FAV_ROWS).contains(&i).then(|| with_favs(|v| v.get(i - FAV0).cloned())).flatten()
+}
+
 fn pos_row(i: usize) -> Option<(String, Spot)> {
     (POS0..POS0 + POS_ROWS).contains(&i).then(|| with_positions(|v| v.get(i - POS0).cloned())).flatten()
 }
@@ -517,6 +724,7 @@ fn pos_row(i: usize) -> Option<(String, Spot)> {
 pub fn shown(i: usize) -> bool {
     match i {
         POS0.. if i < POS0 + POS_ROWS => pos_row(i).is_some(),
+        FAV0.. if i < FAV0 + FAV_ROWS => fav_row(i).is_some(),
         _ => true,
     }
 }
@@ -543,6 +751,8 @@ pub fn label(i: usize) -> String {
         CLOCK_BACK => tr("Clock: one hour back").into(),
         POS_SAVE => format!("{} ({})", tr("Save where I stand as a named position"), with_positions(|v| v.len())),
         t if (POS0..POS0 + POS_ROWS).contains(&t) => pos_row(t).map_or_else(String::new, |(n, s)| if s.car { format!("{n} {}", tr("(car)")) } else { n }),
+        FAV_ADD => format!("{} ({})", tr("Add this car to my favourites"), with_favs(|v| v.len())),
+        t if (FAV0..FAV0 + FAV_ROWS).contains(&t) => fav_row(t).map_or_else(String::new, |(n, f)| if crate::chat::norm(&n) == crate::chat::norm(&f.look.name) { n } else { format!("{n} ({})", f.look.name) }),
         _ => String::new(),
     }
 }
@@ -555,6 +765,8 @@ pub fn help(i: usize) -> &'static str {
         CLOCK_BACK => tr("Moves the time of day one hour back, to the minute (/time -1h)"),
         POS_SAVE => tr("Saves where you stand (or your car) as Spot 1, Spot 2...; /pos save <name>, /pos rename, /pos del, /pos list"),
         t if (POS0..POS0 + POS_ROWS).contains(&t) => tr("Enter: go there, with your car when you are in one (/pos go <name>)"),
+        FAV_ADD => tr("Keeps the car you are in or next to: model, paint, parts and plate; /fav add <name>, /fav del, /fav list"),
+        t if (FAV0..FAV0 + FAV_ROWS).contains(&t) => tr("Enter: spawns this favourite in front of you with its paint, parts and plate (/fav spawn <n|name>)"),
         _ => "",
     }
 }
@@ -593,6 +805,11 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
         t if (POS0..POS0 + POS_ROWS).contains(&t) => match pos_row(t) {
             Some((n, s)) => go_spot(g, &n, s),
             None => tr("no named position there").into(),
+        },
+        FAV_ADD => fav_add(g, ""),
+        t if (FAV0..FAV0 + FAV_ROWS).contains(&t) => match fav_row(t) {
+            Some((n, f)) => spawn_fav(g, &n, &f),
+            None => tr("no favourite there").into(),
         },
         _ => String::new(),
     }
@@ -749,6 +966,33 @@ mod tests {
     }
 
     #[test]
+    fn favourite_lines_round_trip() {
+        let f = Fav { look: crate::vehx::Preset { model: 0x1234_5678_9abc_def0, paint: 0xdead_beef, finish: 7, name: "banshee".into(), items: vec![1, 0xffff_ffff] }, plate: Some("AF3  92K".into()) };
+        assert_eq!(fav_of(&fav_line("Night car", &f)), Some(("Night car".into(), f.clone())));
+        let bare = Fav { look: crate::vehx::Preset { items: Vec::new(), ..f.look.clone() }, plate: None };
+        assert_eq!(fav_line("x", &bare).split('\t').skip(5).collect::<Vec<_>>(), ["-", "-"]);
+        assert_eq!(fav_of(&fav_line("x", &bare)), Some(("x".into(), bare)));
+        assert_eq!(fav_of("x\t0\t0\t0\tm\t-\t-"), None, "model 0");
+        assert_eq!(fav_of("x\tzz\t0\t0\tm\t-\t-"), None);
+        assert!(fav_of("x\t1\t0\t0\tm\t-\tbad!plate").is_some_and(|f| f.1.plate.is_none()), "a bad plate is dropped, the car kept");
+        let text = format!("{}\n{}\njunk\n", fav_line("b", &f), fav_line("A", &f));
+        assert_eq!(favs_of(&text).iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["A", "b"]);
+    }
+
+    #[test]
+    fn favourites_by_number_or_name() {
+        let v: Vec<(String, u8)> = vec![("Beach car".into(), 0), ("Night".into(), 1)];
+        assert_eq!(fav_index(&v, "2"), Ok(1));
+        assert_eq!(fav_index(&v, "nig"), Ok(1));
+        assert!(fav_index(&v, "3").is_err(), "no third one");
+        assert!(fav_index(&v, "0").is_err());
+        assert_eq!(fav_name_from("Grotti Cheetah"), "Grotti Cheetah");
+        assert_eq!(fav_name_from("a/b (c)"), "a b c");
+        assert_eq!(fav_name_from("!!!"), "Car");
+        assert_eq!(fav_name_from("abcdefghijklmnopqrstuvwxyz0123").chars().count(), NAME_MAX);
+    }
+
+    #[test]
     fn pos_words() {
         assert_eq!(after_verb("save Beach House"), "Beach House", "case kept");
         assert_eq!(after_verb("go \"Beach House\""), "Beach House");
@@ -761,8 +1005,9 @@ mod tests {
 
     #[test]
     fn rows_have_labels_and_help() {
-        assert!(IDS.iter().filter(|&&i| !(POS0..POS0 + POS_ROWS).contains(&i)).all(|&i| !label(i).is_empty() && !help(i).is_empty()));
-        assert!((POS0..POS0 + POS_ROWS).all(|i| !help(i).is_empty()));
+        let listed = |i: usize| (POS0..POS0 + POS_ROWS).contains(&i) || (FAV0..FAV0 + FAV_ROWS).contains(&i);
+        assert!(IDS.iter().filter(|&&i| !listed(i)).all(|&i| !label(i).is_empty() && !help(i).is_empty()));
+        assert!(IDS.iter().all(|&i| !help(i).is_empty()));
         assert!(IDS.iter().all(|&i| (BASE..END).contains(&i)) && IDS.len() == END - BASE);
     }
 }

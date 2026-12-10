@@ -568,13 +568,15 @@ fn unpaint(g: &Game) {
 }
 
 /// A saved car: "slot model paint finish name item,item,..." (hex), one line per slot.
-#[derive(Debug, PartialEq)]
-struct Preset {
-    model: u64,
-    paint: u32,
-    finish: u32,
-    name: String,
-    items: Vec<u32>,
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Preset {
+    pub(crate) model: u64,
+    pub(crate) paint: u32,
+    pub(crate) finish: u32,
+    /// the model's name (spawn label)
+    pub(crate) name: String,
+    /// the catalog items fitted (garage::look_of)
+    pub(crate) items: Vec<u32>,
 }
 
 fn to_line(k: usize, p: &Preset) -> String {
@@ -628,9 +630,10 @@ fn write_slot(k: usize, p: &Preset) -> bool {
     ok
 }
 
-fn save(g: &Game, k: usize) -> String {
-    let Some(v) = crate::spawn::nearest_vehicle(g, 3.0).filter(|&v| v != 0) else { return tr("get in or next to a car first").into() };
-    let Some(model) = crate::spawn::vehicle_model_hash(v) else { return tr("get in or next to a car first").into() };
+/// The car you are in or within 3 m of, and its model, paint, finish and fitted items.
+pub(crate) fn capture(g: &Game) -> Option<(u64, Preset)> {
+    let v = crate::spawn::nearest_vehicle(g, 3.0).filter(|&v| v != 0)?;
+    let model = crate::spawn::vehicle_model_hash(v)?;
     let p = Preset {
         model,
         paint: crate::spawn::paint_now(g, v, 0x38).unwrap_or(0),
@@ -638,25 +641,36 @@ fn save(g: &Game, k: usize) -> String {
         name: crate::garage::model_name(v).unwrap_or_else(|| format!("{model:016x}")),
         items: crate::garage::look_of(g, v),
     };
+    Some((v, p))
+}
+
+fn save(g: &Game, k: usize) -> String {
+    let Some((_, p)) = capture(g) else { return tr("get in or next to a car first").into() };
     crate::log!("vehx: save slot {k}: {}", to_line(k, &p));
     if write_slot(k, &p) { format!("{} {}: {}", tr("Saved to slot"), k + 1, p.name) } else { tr("could not write the file").into() }
 }
 
 fn load(g: &Game, k: usize) -> String {
     let Some(p) = read_slot(k) else { return format!("{} {}: {}", tr("Vehicle preset slot"), k + 1, tr("empty")) };
+    spawn_preset(g, &p, &format!("slot {k}")).0
+}
+
+/// Spawns a saved car in front of you with its items, paint and finish: the answer, and the new
+/// car when the spawn worked (a live vehicle that was not the last spawn before).
+pub(crate) fn spawn_preset(g: &Game, p: &Preset, what: &str) -> (String, Option<u64>) {
     let before = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
     let r = crate::menu::spawn_entry(g, crate::menu::Kind::Vehicle, &p.name, p.model, 5.0);
     let v = crate::spawn::LAST_VEHICLE.load(Ordering::Relaxed);
-    if v == 0 || v == before {
-        return r;
+    if v == 0 || v == before || !crate::spawn::is_live_vehicle(g, v) {
+        return (r, None);
     }
     let n = crate::spawn::install_items(g, v, &p.items);
     // a saved look may hold a tracker part: take it off again
     crate::pegasus::adopt(g, v, &p.name);
     let painted = p.paint != 0 && crate::spawn::set_paint(g, v, Some(p.paint)).is_some();
     let finished = p.finish != 0 && crate::spawn::set_finish(g, v, Some(p.finish)).is_some();
-    crate::log!("vehx: load slot {k} on {v:#x}: {n}/{} items, paint {painted}, finish {finished}", p.items.len());
-    format!("{r}: {n} {}", tr("parts"))
+    crate::log!("vehx: load {what} on {v:#x}: {n}/{} items, paint {painted}, finish {finished}", p.items.len());
+    (format!("{r}: {n} {}", tr("parts")), Some(v))
 }
 
 #[cfg(test)]

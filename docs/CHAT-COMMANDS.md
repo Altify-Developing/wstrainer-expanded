@@ -74,6 +74,7 @@ Notes:
 | `/getin` | | `/getin` | Puts you in the nearest vehicle. |
 | `/windows` | | `/windows` | Rolls the car windows down or up. |
 | `/hop` | | `/hop` | Makes the car jump. |
+| `/fav` | `/favs`, `/favourite`, `/favorite` | `/fav add [name]`, `/fav add model <model>`, `/fav spawn <n\|name>`, `/fav del <n\|name>`, `/fav list` | Favourite vehicles, kept in `favourite-vehicles.txt` beside the settings (up to 30; Reset everything keeps them). `add` keeps the car you are in or within 3 m of: its model, paint, finish, fitted parts and plate text, under the name you type or the model's name (the same name again replaces it). On foot, `add <model>` (or `add model <model>` anywhere) keeps only the model. `spawn` puts one in front of you with its look, by its number in `list` or by name (a typo spawns nothing and lists the closest names). `del` takes the number or the exact name. |
 | `/cruise` | | `/cruise [on\|off\|<10-250>]` | Cruise control: holds the speed you drive at, or the speed in km/h you type. Accelerate to go faster, brake to let go. Nothing turns it on, or off when it is on. |
 | `/door` | | `/door [fl\|fr\|rl\|rr\|hood\|trunk\|all]` | Opens that door of your car, or shuts it when it is open. Nothing means the door picked in Vehicles > Controls; `all` opens or shuts every door. |
 | `/seat` | | `/seat [next\|driver\|<n>]` | Moves you to the next free seat of your vehicle, or to seat n: 1 is the driver's seat, 2 the front passenger seat, 3 and up the rear seats. |
