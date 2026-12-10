@@ -140,30 +140,45 @@ pub fn plate_cmd(g: &Game, rest: &str) -> String {
         }
     };
     let Some(v) = car(g) else { return tr("get in or next to a car first").into() };
+    match plate_on(g, v, new) {
+        Ok((old, None)) => format!("plate: {old}"),
+        Ok((old, Some(now))) => format!("plate: {old} -> {now}"),
+        Err(e) => e,
+    }
+}
+
+/// The plate text of vehicle `v` (a pointer), if it has one.
+pub(crate) fn read_plate(g: &Game, v: u64) -> Option<String> {
+    plate_on(g, v, None).ok().map(|(old, _)| old)
+}
+
+/// Reads the plate of vehicle `v` and, with `new`, writes it: (the text before, the text after a
+/// write), or why not. Checked on the game thread that `v` is still a live vehicle.
+pub(crate) fn plate_on(g: &Game, v: u64, new: Option<[u8; PLATE_MAX]>) -> Result<(String, Option<String>), String> {
     let g = *g;
     crate::gamethread::call(move || unsafe {
         // the car was found on the worker: on the game thread it can be gone, or its slot reused
         if !crate::spawn::is_live_vehicle(&g, v) {
-            return "plate: the car is gone".to_string();
+            return Err("plate: the car is gone".to_string());
         }
         let comp_of: unsafe extern "system" fn(u32) -> u64 = std::mem::transmute(g.base + COMP_OF);
         let comp = comp_of(crate::mem::read::<u32>(v + 0x9c).unwrap_or(0));
         if !crate::mem::ptr_ok(comp) {
-            return "plate: this vehicle has no customization data".to_string();
+            return Err("plate: this vehicle has no customization data".to_string());
         }
         let at = comp + PLATE_AT;
-        let Some(cur) = crate::mem::read_bytes(at, PLATE_SPAN) else { return "plate: not readable".to_string() };
+        let Some(cur) = crate::mem::read_bytes(at, PLATE_SPAN) else { return Err("plate: not readable".to_string()) };
         let Some(old) = plate_of(&cur) else {
             crate::log!("plate: {v:#x} comp {comp:#x}: +0x508 is not plate text ({}), not written", cur.iter().map(|b| format!("{b:02x}")).collect::<String>());
-            return "plate: this car has no plate text (or the field moved); nothing written".to_string();
+            return Err("plate: this car has no plate text (or the field moved); nothing written".to_string());
         };
-        let Some(new) = new else { return format!("plate: {old}") };
+        let Some(new) = new else { return Ok((old, None)) };
         (at as *mut [u8; PLATE_MAX]).write_unaligned(new);
         let now = crate::mem::read_bytes(at, PLATE_SPAN).and_then(|b| plate_of(&b)).unwrap_or_default();
         crate::log!("plate: {v:#x} comp {comp:#x}: {old:?} -> {now:?}");
-        format!("plate: {old} -> {now}")
+        Ok((old, Some(now)))
     })
-    .unwrap_or_else(|| "plate: the game thread did not answer".into())
+    .unwrap_or_else(|| Err("plate: the game thread did not answer".into()))
 }
 
 #[cfg(test)]

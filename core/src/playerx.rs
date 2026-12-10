@@ -67,7 +67,6 @@ const MAX_SPEED: f32 = 150.0;
 const JUMP_UP: f32 = 10.0;
 /// Frames after take-off that keep pushing (the jump animation sets its own speed at first).
 const JUMP_FRAMES: u32 = 4;
-const SWIM_RATE: f32 = 1.8;
 /// Alpha steps; index 0 leaves the game's own.
 const ALPHAS: [(u64, &str); 5] = [(255, ""), (204, "80%"), (153, "60%"), (102, "40%"), (51, "20%")];
 
@@ -351,7 +350,8 @@ pub fn frame() {
         s.swam = None;
     }
     if swimming {
-        ent(SET_PED_MOVE_RATE_OVERRIDE, me, &[f(SWIM_RATE)]);
+        // the rate is the Fast swim speed slider's (trainerq.rs)
+        ent(SET_PED_MOVE_RATE_OVERRIDE, me, &[f(crate::trainerq::swim_rate())]);
         s.swam = Some(me);
     }
 

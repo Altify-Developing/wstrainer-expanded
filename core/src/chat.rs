@@ -49,23 +49,23 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 104] = [
+const COMMANDS: [&str; 110] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "callcar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "face", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
     "passmission", "skipobj", "unlock", "maxskills", "nosave", "freeroam", "perf",
     // dev verbs (bodyscale::run_line, director, moves, ...)
-    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds", "spawnopt",
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds", "spawnopt", "runspeed", "swimspeed", "pos", "fav", "macro", "panic",
 ];
 
 const HELP: [&str; 10] = [
     "/passmission confirm, /skipobj confirm, /unlock map|skills, /maxskills, /nosave on|off|status (block game saves), /freeroam on|off, /perf [reset]",
     "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
-    "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /spawnopt, /callcar [list|n], /dv, /fix, /clean, /flip",
-    "/heal, /armor, /god, /revive, /wanted <0-5> [hold], /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon, /ammo",
+    "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /fav add|spawn|del|list, /spawnopt, /callcar [list|n], /dv, /fix, /clean, /flip",
+    "/panic (stops every trainer effect now), /heal, /armor, /god, /revive, /wanted <0-5> [hold], /noclip, /freeze, /weather <type>, /time <hh[:mm]>|+1h|-1h|freeze on|off, /giveweapon, /ammo, /runspeed <1.1-2>, /swimspeed <1.2-2.4>",
     "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
-    "/bind <key> <command>, /unbind <key>, /binds, /me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
+    "/bind <key> <command>, /unbind <key>, /binds, /macro <name> = cmd ; wait 500 ; cmd, /macro run|del <name>, /macro list, /me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
     "/flip auto, /loadout save|load|name <n>, /loadout list, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /seat [n], /door <door>, /cruise [km/h], /speedo both|kmh|mph, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
-    "/sky, /skyv (300 m up; in vehicle), /tpv [x y z [heading]] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /lastcar, /map (Altify M.A.P)",
+    "/sky, /skyv (300 m up; in vehicle), /tpv [x y z [heading]] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /lastcar, /pos save|go|del <name>, /pos rename <old> <new>, /pos list, /map (Altify M.A.P)",
     "/lua <code> (one line of Lua), /luarun <file> (scripts/<file>.lua), /luastop, /luaconsole (the Lua console window, F4)",
     "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
 ];
@@ -259,14 +259,24 @@ pub fn queue(line: &str) {
     }
 }
 
-/// Worker tick: runs one typed line.
+/// Worker tick: the next step of a running chat macro (trainerq.rs), then one typed line.
 pub fn tick(g: &Game) {
+    crate::trainerq::macro_tick(g);
     let Some(line) = chat().pending.pop_front() else { return };
-    let out = crate::guard("chat command", || run(g, &line));
-    let (l, o) = loggable(&line, &out);
+    run_shown(g, &line);
+}
+
+/// One line through the chat's own path: run under the panic guard, logged, its answer shown.
+/// Typed lines, key bindings and macro steps all go this way.
+pub(crate) fn run_shown(g: &Game, line: &str) {
+    let out = crate::guard("chat command", || run(g, line));
+    let (l, o) = loggable(line, &out);
     log!("chat: {l} -> {}", o.replace('\n', " | "));
     say(&out);
 }
+
+/// Commands that only act when a `confirm` word follows (a macro may not hold them).
+pub(crate) const CONFIRM_VERBS: [&str; 2] = ["passmission", "skipobj"];
 
 /// What the log may keep of a command line and its answer: a multiplayer /host or /join carries a
 /// pass, and a bare /host answers with the pass it made, so neither reaches the log in clear.
@@ -641,7 +651,9 @@ fn run(g: &Game, line: &str) -> String {
     let args: Vec<&str> = low.iter().map(String::as_str).collect();
     let rest = name;
     match (cmd.as_str(), args.as_slice()) {
-        ("help" | "?" | "commands", []) => HELP.iter().map(|s| s.to_string()).chain(crate::plugin::verb_help()).collect::<Vec<_>>().join("\n"),
+        ("help" | "?" | "commands", []) => help_page(1, &crate::plugin::verb_help()),
+        ("help" | "?" | "commands", ["search" | "find", ..]) => help_search(after_first_word(rest)),
+        ("help" | "?" | "commands", [n]) if n.parse::<usize>().is_ok() => help_page(n.parse().unwrap_or(1), &crate::plugin::verb_help()),
         ("help" | "?" | "commands", [c, ..]) => help_for(c),
         ("clear", _) => {
             chat().log.clear();
@@ -709,14 +721,7 @@ fn run(g: &Game, line: &str) -> String {
                 None => format!("no weather like {rest}: {}", names.join(", ")),
             }
         }
-        ("time", [h, ..]) => match h.split(':').next().and_then(|h| h.parse::<i32>().ok()).filter(|h| (0..24).contains(h)) {
-            Some(h) => {
-                crate::player::set_time(g, h);
-                format!("time {h:02}:00")
-            }
-            None => "usage: /time <0-23>".into(),
-        },
-        ("time", []) => "usage: /time <0-23>".into(),
+        ("time" | "clock", _) => crate::trainerq::time_cmd(g, &args),
         ("size", _) => body_size(g, &args),
         ("face", _) => crate::bodyscale::run_line(g, &format!("face {}", args.join(" "))),
         ("height", _) => crate::height::devcmd(g, &args),
@@ -789,6 +794,12 @@ fn run(g: &Game, line: &str) -> String {
         ("lastcar", _) => crate::trainerz::into_last_vehicle(),
         ("ammo", _) => crate::trainerz::refill_ammo(),
         ("wanted", _) => crate::trainerz::wanted_cmd(g, &args),
+        ("pos" | "position" | "positions", _) => crate::trainerq::pos_cmd(g, rest),
+        ("fav" | "favs" | "favourite" | "favorite", _) => crate::trainerq::fav_cmd(g, rest),
+        ("macro" | "macros", _) => crate::trainerq::macro_cmd(rest),
+        ("panic", _) => crate::trainerq::panic(g),
+        ("runspeed", _) => crate::trainerq::speed_cmd(false, rest),
+        ("swimspeed", _) => crate::trainerq::speed_cmd(true, rest),
         ("attach", [] | ["list"]) => crate::weaponmods::devcmd(&["attach", "list"]),
         ("attach", [n, ..]) => crate::weaponmods::devcmd(&["attach", n]),
         ("detach", [n, ..]) => crate::weaponmods::devcmd(&["detach", n]),
@@ -864,7 +875,7 @@ pub(crate) fn split_args(s: &str) -> Vec<String> {
 
 /// Usage of every command and alias (`/help <command>`), aliases sharing one line.
 const USAGE: &[(&[&str], &str)] = &[
-    (&["help", "?", "commands"], "/help [command]: every command, or how to use one"),
+    (&["help", "?", "commands"], "/help [page|command], /help search <word>: the command list a page at a time, how to use one command, or every command whose name or usage holds the word"),
     (&["clear"], "/clear: empties the chat log"),
     (&["e", "emote"], "/e <emote> | list [filter] | stop | <dance family> [n|list|random] (twerk, pole, dance...)"),
     (&["emotes"], "/emotes [filter]: lists the emotes"),
@@ -886,7 +897,7 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["god"], "/god: god mode on or off"),
     (&["noclip", "fly"], "/noclip: noclip on or off"),
     (&["weather"], "/weather [type]: sets the weather; no type lists them"),
-    (&["time"], "/time <0-23> (7 or 7:30 sets 07:00)"),
+    (&["time", "clock"], "/time [<hh[:mm]>|+1h|-1h|+30m|freeze on|off]: shows or sets the time of day (7:30 sets 07:30), steps it, or freezes it"),
     (&["freeze"], "/freeze: freezes the time of day, or lets it run"),
     (&["size"], "/size <part> <k>: body size of one part (name or number; face_<part> for the face)"),
     (&["face"], "/face <part> <factor> (lips 1.5)"),
@@ -953,9 +964,15 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["bind"], "/bind <key> <command>: the key (F1-F12, Num0-Num9, Insert, Delete, Pause...) runs the chat command; not the trainer's own keys"),
     (&["unbind"], "/unbind <key>|all: removes a key binding"),
     (&["binds"], "/binds: lists the key bindings"),
+    (&["panic"], "/panic: stops actions, poses, events and robberies the trainer started, racers, cruise control, a running macro and the unsaved effects at once; saved switches, god mode and body sizes stay"),
+    (&["macro", "macros"], "/macro <name> = cmd1 ; cmd2 ; wait 500 ; cmd3 (wait in ms, up to 10 s a step, 60 s a macro), /macro run|show|del <name>, /macro stop, /macro list"),
     (&["speedo"], "/speedo [both|kmh|mph]: what the speedometer shows (saved)"),
+    (&["pos", "position", "positions"], "/pos save|go|del <name>, /pos rename <old> <new>, /pos list: named saved positions (quote names with spaces; go takes your car along)"),
+    (&["fav", "favs", "favourite", "favorite"], "/fav add [name] (the car you are in or next to; on foot: a model), /fav add model <model>, /fav spawn <n|name>, /fav del <n|name>, /fav list: favourite vehicles with their paint, parts and plate"),
     (&["lastcar"], "/lastcar: back into the vehicle you used last, wherever it is"),
     (&["ammo"], "/ammo: fills the ammo of the weapon in your hand"),
+    (&["runspeed"], "/runspeed [1.1-2]: how fast Fast run makes you run (saved); nothing shows it"),
+    (&["swimspeed"], "/swimspeed [1.2-2.4]: how fast Fast swim makes you swim (saved); nothing shows it"),
     (&["wanted"], "/wanted [<0-5> [hold]|off]: shows or sets the wanted level; hold keeps it there until /wanted off"),
     (&["cruise"], "/cruise [on|off|<10-250 km/h>]: holds the speed you drive at (or that speed); brake to let go"),
     (&["door"], "/door [fl|fr|rl|rr|hood|trunk|all]: opens that door of your car, or shuts it when open (nothing: the door picked in the menu)"),
@@ -976,6 +993,55 @@ fn help_for(cmd: &str) -> String {
         Some((_, u)) => u.to_string(),
         None => format!("unknown command /{c} (/help)"),
     }
+}
+
+/// Lines of /help one page shows: the chat keeps LINES on screen, the last for the page line.
+const HELP_PAGE_LINES: usize = LINES - 1;
+
+/// The text after the first word, as typed.
+fn after_first_word(s: &str) -> &str {
+    s.trim_start().split_once(char::is_whitespace).map_or("", |(_, r)| r.trim())
+}
+
+/// `/help [n]`: page n of the command list (HELP, then the plugins' lines `extra`), wrapped as the
+/// chat shows it, with a last line saying where you are. A page past the end shows the last.
+fn help_page(n: usize, extra: &[String]) -> String {
+    let lines: Vec<String> = HELP.iter().map(|s| s.to_string()).chain(extra.iter().cloned()).flat_map(|l| wrap(&l)).collect();
+    let pages = lines.len().div_ceil(HELP_PAGE_LINES).max(1);
+    let n = n.clamp(1, pages);
+    let mut out: Vec<String> = lines.iter().skip((n - 1) * HELP_PAGE_LINES).take(HELP_PAGE_LINES).cloned().collect();
+    let next = if n < pages { format!(", /help {} {}", n + 1, tr("for the next")) } else { String::new() };
+    out.push(format!("{} {n}/{pages}{next}; /help search <{}>, /help <command>", tr("help page"), tr("word")));
+    out.join("\n")
+}
+
+/// The most usage lines `/help search` shows.
+const SEARCH_MAX: usize = 8;
+
+/// `/help search <word>`: the usage lines whose command names, aliases or text hold every word
+/// typed (any case).
+fn help_search(q: &str) -> String {
+    let words: Vec<String> = q.split_whitespace().map(|w| w.trim_start_matches('/').to_lowercase()).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return "usage: /help search <word>".into();
+    }
+    let hits: Vec<&str> = USAGE
+        .iter()
+        .filter(|(names, text)| {
+            let hay = format!("{} {}", names.join(" "), text).to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .map(|(_, text)| *text)
+        .collect();
+    if hits.is_empty() {
+        return format!("{} \"{}\" (/help)", tr("no command matches"), words.join(" "));
+    }
+    let mut out = vec![format!("{} {}:", hits.len(), tr("commands match"))];
+    out.extend(hits.iter().take(SEARCH_MAX).map(|s| s.to_string()));
+    if hits.len() > SEARCH_MAX {
+        out.push(format!("... {} {}", hits.len() - SEARCH_MAX, tr("more: add a word to narrow it")));
+    }
+    out.join("\n")
 }
 
 /// trainerx time scale step nearest to x (0 = 1.0x, then 0.8 .. 0.1).
@@ -1129,6 +1195,57 @@ mod tests {
             assert!(help_for(c).contains("confirm"));
         }
         assert!(src.contains("mission_guard(\"/dv\", !args.is_empty())"));
+    }
+
+    #[test]
+    fn every_confirm_command_is_kept_out_of_macros() {
+        // a command arm that waits for the word confirm must be listed in CONFIRM_VERBS
+        let src = include_str!("chat.rs");
+        let tag = concat!(", [", "\"confirm\"", "]) =>");
+        let mut n = 0;
+        for (i, _) in src.match_indices(tag) {
+            let start = src[..i].rfind("(\"").unwrap() + 2;
+            let verb = &src[start..i - 1];
+            assert!(CONFIRM_VERBS.contains(&verb), "{verb} needs confirm but is not in CONFIRM_VERBS");
+            n += 1;
+        }
+        assert_eq!(n, CONFIRM_VERBS.len());
+    }
+
+    #[test]
+    fn help_comes_in_pages() {
+        let one = help_page(1, &[]);
+        let lines: Vec<&str> = one.lines().collect();
+        assert!(lines.len() <= LINES, "a page fits the chat: {}", lines.len());
+        assert!(lines.last().is_some_and(|l| l.starts_with("help page 1/") && l.contains("/help 2")));
+        let all: usize = HELP.iter().map(|l| wrap(l).len()).sum();
+        let pages = all.div_ceil(HELP_PAGE_LINES);
+        let last = help_page(pages, &["plugin line".into()]);
+        assert!(last.contains("plugin line") || help_page(pages + 1, &["plugin line".into()]).contains("plugin line"), "the plugins' lines come last");
+        assert_eq!(help_page(999, &[]), help_page(pages, &[]), "past the end: the last page");
+        assert_eq!(help_page(0, &[]), one);
+        // every HELP line is on some page
+        let shown: String = (1..=pages).map(|n| help_page(n, &[])).collect::<Vec<_>>().join("\n");
+        for l in HELP {
+            for w in wrap(l) {
+                assert!(shown.contains(&w), "{w}");
+            }
+        }
+        assert_eq!(after_first_word("search  car spawn "), "car spawn");
+    }
+
+    #[test]
+    fn help_search_finds_names_aliases_and_text() {
+        let r = help_search("cruise");
+        assert!(r.contains("commands match") && r.contains("/cruise ["), "{r}");
+        assert!(help_search("armour").contains("/armor"), "an alias");
+        assert!(help_search("/TELEPORT").contains("/tp ["), "slash and case ignored");
+        let r = help_search("vehicle spawn");
+        assert!(r.lines().skip(1).all(|l| { let l = l.to_lowercase(); l.contains("vehicle") && l.contains("spawn") || l.starts_with("...") }), "{r}");
+        assert!(help_search("zzzzqq").starts_with("no command matches"));
+        assert!(help_search("").starts_with("usage"));
+        let many = help_search("the");
+        assert!(many.lines().count() <= SEARCH_MAX + 2 && many.contains("more: add a word"), "{many}");
     }
 
     #[test]

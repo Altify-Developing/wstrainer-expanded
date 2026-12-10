@@ -1,6 +1,6 @@
 # Chat commands
 
-Press `/` in the game to open the chat box (`/chatkey t` moves it to T). Type a command and press Enter. Tab completes a command name. `/help` lists the commands and `/help <command>` shows how to use one.
+Press `/` in the game to open the chat box (`/chatkey t` moves it to T). Type a command and press Enter. Tab completes a command name. `/help` lists the commands a page at a time, `/help <command>` shows how to use one and `/help search <word>` finds commands.
 
 This table comes from `core/src/chat.rs` (the `COMMANDS` and `USAGE` lists). A unit test in that file fails when a command is missing here.
 
@@ -16,12 +16,13 @@ Notes:
 
 | Command | Aliases | Usage | What it does |
 |---|---|---|---|
-| `/help` | `/?`, `/commands` | `/help [command]` | Lists every command, or shows how to use one. |
+| `/help` | `/?`, `/commands` | `/help [page\|command]`, `/help search <word>` | Lists the commands a page at a time (`/help 2` for the next page; a page fits the chat), shows how to use one command, or with `search` (or `find`) lists every command whose name, alias or usage holds all the words typed (up to 8 lines). |
 | `/clear` | | `/clear` | Empties the chat log. |
 | `/chatkey` | | `/chatkey slash\|t\|<vk hex>` | Sets the key that opens the chat. |
 | `/bind` | | `/bind <key> <command>` | Binds a chat command to a key: F1 to F12, Num0 to Num9, Num*, Num/, Insert, Delete, Pause. The key runs the command while the menu and the chat are closed. The trainer's own keys (menu, prompt, chat, first person, map and Lua keys, and the menu's navigation keys Num8, Num2, Num4, Num6, Num5, Num0, Home, End, Page Up, Page Down) are refused. Up to 12, saved. |
 | `/unbind` | | `/unbind <key>\|all` | Removes a key binding, or all of them. |
 | `/binds` | | `/binds` | Lists the key bindings. |
+| `/macro` | `/macros` | `/macro <name> = cmd1 ; cmd2 ; wait 500 ; cmd3`, `/macro run\|show\|del <name>`, `/macro stop`, `/macro list` | Chat command macros, kept in `chat-macros.txt` beside the settings (up to 30, 20 steps each; Reset everything keeps them). Steps are split by `;` and run one after another through the normal chat command path, the same as typed lines. `wait <ms>` pauses 1 to 10000 ms; a macro waits at most 60 s in all. A step cannot run `/macro` (no macro inside a macro) or a command that needs the word `confirm` (`/passmission`, `/skipobj`). One macro runs at a time; `/macro stop` and `/panic` stop it. `/macro <name>` alone shows its steps. Names: 1 to 24 letters, digits, `_` or `-`. Bind one to a key with `/bind F9 /macro run <name>`. |
 | `/me` | | `/me <text>` | Shows an action line. |
 | `/ooc` | | `/ooc <text>` | Shows an out of character line. |
 | `/report` | | `/report <text>` | Writes the text to the worldsmith log. Nobody else reads it in single player. |
@@ -52,6 +53,7 @@ Notes:
 | `/tpv` | | `/tpv [x y z [heading]]` | Teleports you with your vehicle. No numbers means the waypoint. |
 | `/tpnear` | | `/tpnear <category>` | Teleports you to the nearest place of a map category. |
 | `/lastcar` | | `/lastcar` | Puts you back into the vehicle you used last, wherever it is: the driver's seat if free, else a free passenger seat. |
+| `/pos` | `/position`, `/positions` | `/pos save\|go\|del <name>`, `/pos rename <old> <new>`, `/pos list` | Named saved positions, kept in `named-positions.txt` beside the settings (up to 50; Reset everything keeps them). `save` stores where you stand, or your car when you are in one (the same name again replaces it). `go` takes you there; in a vehicle the car comes along and is set down on its wheels there. It takes the exact name, else the one name that starts with or contains what you typed; a typo goes nowhere and lists the closest names. `del` and `rename` take the exact name only. Quote names with spaces: `/pos rename "old spot" "new spot"`. Names: 1 to 24 letters, digits, spaces, `_`, `-`, `.`. The 10 numbered slots in Teleport are separate and unchanged. |
 | `/map` | | `/map` | Opens the map overlay (Altify M.A.P plugin). |
 | `/goto` | | `/goto` | Takes you to the selected person, or the nearest within 30 m. |
 | `/bring` | | `/bring` | Brings the selected person, or the nearest within 30 m, to you. |
@@ -73,6 +75,7 @@ Notes:
 | `/getin` | | `/getin` | Puts you in the nearest vehicle. |
 | `/windows` | | `/windows` | Rolls the car windows down or up. |
 | `/hop` | | `/hop` | Makes the car jump. |
+| `/fav` | `/favs`, `/favourite`, `/favorite` | `/fav add [name]`, `/fav add model <model>`, `/fav spawn <n\|name>`, `/fav del <n\|name>`, `/fav list` | Favourite vehicles, kept in `favourite-vehicles.txt` beside the settings (up to 30; Reset everything keeps them). `add` keeps the car you are in or within 3 m of: its model, paint, finish, fitted parts and plate text, under the name you type or the model's name (the same name again replaces it). On foot, `add <model>` (or `add model <model>` anywhere) keeps only the model. `spawn` puts one in front of you with its look, by its number in `list` or by name (a typo spawns nothing and lists the closest names). `del` takes the number or the exact name. |
 | `/cruise` | | `/cruise [on\|off\|<10-250>]` | Cruise control: holds the speed you drive at, or the speed in km/h you type. Accelerate to go faster, brake to let go. Nothing turns it on, or off when it is on. |
 | `/door` | | `/door [fl\|fr\|rl\|rr\|hood\|trunk\|all]` | Opens that door of your car, or shuts it when it is open. Nothing means the door picked in Vehicles > Controls; `all` opens or shuts every door. |
 | `/seat` | | `/seat [next\|driver\|<n>]` | Moves you to the next free seat of your vehicle, or to seat n: 1 is the driver's seat, 2 the front passenger seat, 3 and up the rear seats. |
@@ -87,12 +90,15 @@ Notes:
 
 | Command | Aliases | Usage | What it does |
 |---|---|---|---|
+| `/panic` | | `/panic` | Stops every trainer effect that is running in the world or on you, in one go, without changing a saved setting. The full list of what it stops and what it leaves is in [FEATURES.md](FEATURES.md) (Trainer parity, part 4). Also Menu > Stop all trainer effects (panic); bindable with `/bind`. |
 | `/heal` | | `/heal` | Full health. |
 | `/armor` | `/armour` | `/armor` | Full armor. |
 | `/revive` | | `/revive` | Back to full health. |
 | `/god` | | `/god` | God mode on or off. |
 | `/wanted` | | `/wanted [<0-5> [hold]\|off]` | Shows your wanted level, or sets it (0 clears it). `hold` puts it back to that level every second until `/wanted off`; the hold is saved. Never wanted wins over a hold. |
 | `/noclip` | `/fly` | `/noclip` | Noclip on or off. |
+| `/runspeed` | | `/runspeed [1.1-2]` | Sets how fast the Fast run switch makes you run, 1.1x to 2x (the nearest of 1.1, 1.25, 1.5, 1.75, 2). Saved. Nothing shows the speed. |
+| `/swimspeed` | | `/swimspeed [1.2-2.4]` | Sets how fast the Fast swim switch makes you swim, 1.2x to 2.4x (the nearest of 1.2, 1.5, 1.8, 2.1, 2.4). Saved. Nothing shows the speed. |
 | `/kill` | | `/kill` | You die and respawn. |
 | `/forcefield` | | `/forcefield` | Pushes people and cars away from you, on or off. |
 | `/size` | | `/size <part> <k>` | Sets the size of one body part (name or number; `face_<part>` for the face). |
@@ -123,7 +129,7 @@ Notes:
 | Command | Aliases | Usage | What it does |
 |---|---|---|---|
 | `/weather` | | `/weather [type]` | Sets the weather. No type lists them. |
-| `/time` | | `/time <0-23>` | Sets the hour (7 or 7:30 sets 07:00). |
+| `/time` | `/clock` | `/time [<hh[:mm]>\|+1h\|-1h\|+30m\|freeze on\|off]` | Nothing shows the time and whether it is frozen. `7` or `7:30` sets the time to the minute. `+1h`, `-1h`, `+30m`, `-1h30m` step it from now (at most a day). `freeze on` and `freeze off` set Freeze time of day. While World > Lock time at holds an hour, the time is not set. |
 | `/freeze` | | `/freeze` | Freezes the time of day, or lets it run. |
 | `/timescale` | | `/timescale [1\|0.8\|0.6\|0.4\|0.2\|0.1]` | Sets the game speed. Nothing means normal speed. |
 | `/snow` | | `/snow off\|light\|medium\|heavy` | Sets snow from 0 to 3. |
