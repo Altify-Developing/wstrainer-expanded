@@ -664,6 +664,11 @@ pub(crate) fn program_hash(p: &str) -> u32 {
     p.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| joaat(p))
 }
 
+/// Whether `h` is one of the random event programs (they take the mission event as missions do).
+pub(crate) fn is_event_program(h: u32) -> bool {
+    EVENTS.iter().any(|e| program_hash(e.1) == h)
+}
+
 fn hash(i: usize) -> u64 {
     u64::from(program_hash(EVENTS[i].1))
 }
@@ -1038,8 +1043,16 @@ pub(crate) fn threads_of(g: &Game, h: u64) -> Option<Vec<u32>> {
 
 /// Read-only: (thread id, program hash) of every live script thread. None: build not recognised.
 pub(crate) fn all_threads(g: &Game) -> Option<Vec<(u32, u32)>> {
+    threads_at(g.base)
+}
+
+/// The program hash script thread `id` runs (read only).
+pub(crate) fn program_of_thread(base: u64, id: u32) -> Option<u32> {
+    threads_at(base)?.into_iter().find(|t| t.0 == id).map(|t| t.1)
+}
+
+fn threads_at(b: u64) -> Option<Vec<(u32, u32)>> {
     use crate::mem::read;
-    let b = g.base;
     if !store_ok(b) {
         return None;
     }

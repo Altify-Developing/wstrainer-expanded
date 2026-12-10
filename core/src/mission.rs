@@ -63,13 +63,37 @@ pub fn skip_unguarded() -> String {
 /// Whether some running script takes the mission event (a mission is on).
 pub fn running() -> bool {
     if st::on_script_thread() {
-        return owns_event();
+        return mission_thread();
     }
     // owns_event reads the calling thread's script context: on the worker (event, robbery and
     // freeroam guards) it took a stray pointer from the worker's own thread storage and called
     // through it, which crashed the game (round 20, `event start`). The script threads answer
     // instead: one that takes the mission event runs this empty job within a few frames.
-    st::call_in(0, owns_event, MISSION_ASK, || ()).is_some()
+    let t = st::call_in(0, mission_thread, MISSION_ASK, || ()).map_or(0, |(_, t)| t);
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if LAST.swap(t, Ordering::Relaxed) != t {
+        if t == 0 {
+            log!("mission: no script thread takes the mission event");
+        } else {
+            log!("mission: script thread {t} takes the mission event (a mission is running)");
+        }
+    }
+    t != 0
+}
+
+/// The story flow program (`story000`): it runs all the time and takes the mission event too,
+/// so it alone says nothing about a mission (round 20: every event start was refused in free roam).
+const STORY_FLOW: u32 = 0x5B5E_EFFE;
+
+/// Whether a program that takes the mission event is a mission: not the story flow and not a
+/// random event or robbery (an atmmugging nearby made every event start refuse in round 20).
+fn is_mission_program(h: u32) -> bool {
+    h != STORY_FLOW && !crate::events::is_event_program(h) && !crate::robbery::is_robbery_program(h)
+}
+
+/// On a script thread: this thread takes the mission event and runs a mission program.
+fn mission_thread() -> bool {
+    owns_event() && native(st::GET_ID_OF_THIS_THREAD, &[]).and_then(|r| crate::events::program_of_thread(st::game_base(), r[0] as u32)).is_some_and(is_mission_program)
 }
 
 /// How long a worker check waits for a mission script thread to answer.
@@ -125,5 +149,13 @@ mod tests {
         let t = std::time::Instant::now();
         assert!(!super::running());
         assert!(t.elapsed() < super::MISSION_ASK);
+    }
+
+    #[test]
+    fn the_story_flow_and_random_events_are_not_missions() {
+        assert!(!super::is_mission_program(super::STORY_FLOW));
+        assert!(!super::is_mission_program(0x9055_121A)); // atmmugging
+        assert!(!super::is_mission_program(crate::events::program_hash("yardsale")));
+        assert!(super::is_mission_program(0x1234_5678));
     }
 }

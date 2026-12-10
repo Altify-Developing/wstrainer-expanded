@@ -42,6 +42,11 @@ const TERMINATE_THREAD: u64 = 0xBF15_E5AD_7812_AD51;
 /// every START returned 0. (Name kept: the menu/eventcmd value overrides the entry name.)
 const DEFAULT_STACK: u64 = 0;
 
+/// Whether `h` is one of the robbery programs (they take the mission event as missions do).
+pub(crate) fn is_robbery_program(h: u32) -> bool {
+    TARGETS.iter().any(|t| joaat(t.1) == h)
+}
+
 const fn joaat(s: &str) -> u32 {
     let b = s.as_bytes();
     let mut h: u32 = 0;
