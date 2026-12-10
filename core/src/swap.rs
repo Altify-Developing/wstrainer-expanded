@@ -439,7 +439,8 @@ enum Leftover {
     None,
     /// The search runs: decide on a later tick.
     Pending,
-    Found(Applied),
+    /// A swap in place; `true` when its model info lost Lucia's tag and needs it back.
+    Found(Applied, bool),
 }
 
 /// Whether the leftover search has not finished yet.
@@ -448,12 +449,72 @@ fn searching() -> bool {
 }
 
 /// What the search found, for Lucia's slot holding `index` with model info `mi`; None when it
-/// searched for something else (the map changed since: as before, no second search).
+/// searched for something else.
 fn search_result(s: Search, mi: u64, index: u32) -> Option<(u64, u32)> {
     match s {
         Search::Done { mi: m, index: i, found } if m == mi && i == index => found,
         _ => None,
     }
+}
+
+/// What the worker does with the search state for Lucia's slot holding `index` (model info `mi`).
+#[derive(Debug, PartialEq, Eq)]
+enum SearchStep {
+    /// Nothing searched for this slot yet: start a background search.
+    Start,
+    /// A search runs: decide on a later tick.
+    Wait,
+    /// The search for this very slot is done: its answer.
+    Answer(Option<(u64, u32)>),
+}
+
+/// One search per slot state. A search done for another slot (Lucia's own model when the core
+/// started, then a swap that lost its record) starts a new one: it used to answer None for good,
+/// so a swap whose record was lost was never adopted and failed every retry and every reload.
+fn search_step(s: Search, mi: u64, index: u32) -> SearchStep {
+    match s {
+        Search::Running => SearchStep::Wait,
+        Search::Idle => SearchStep::Start,
+        Search::Done { mi: m, index: i, .. } if m == mi && i == index => SearchStep::Answer(search_result(s, mi, index)),
+        Search::Done { .. } => SearchStep::Start,
+    }
+}
+
+/// What the model info in Lucia's map slot says, from its tag (+0x60) and the map entry of the
+/// key in that tag.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum SlotTag {
+    /// Tagged with Lucia's key: her own model, or a whole swap (the partner's model retagged).
+    Lucia,
+    /// A swap that lost its tag: the slot holds the partner's model index and that model info
+    /// reports the partner's own key again (an undo that restored only the tag). The game builds
+    /// Lucia from the partner's model but nothing here knew it, so every apply failed with "slot
+    /// already holds the partner".
+    Untagged(u64),
+    /// Something else: left alone.
+    Other,
+}
+
+/// Low 22 bits of a model index: the model itself (the top bits are flags).
+fn same_model(a: u32, b: u32) -> bool {
+    a & 0x3f_ffff == b & 0x3f_ffff
+}
+
+fn slot_tag(tag: u64, tag_index: Option<u32>, index: u32) -> SlotTag {
+    if tag == LUCIA_KEY {
+        SlotTag::Lucia
+    } else if tag != 0 && tag_index.is_some_and(|i| same_model(i, index)) {
+        SlotTag::Untagged(tag)
+    } else {
+        SlotTag::Other
+    }
+}
+
+/// The recorded swap if it is the one now in Lucia's slot: partner key and Lucia's own index.
+/// A record whose partner index has other flag bits still names the same model.
+fn record_matches(rec: Option<(u64, u32, u32)>, partner: Option<u64>, index: u32) -> Option<(u64, u32)> {
+    let (p, lucia, pi) = rec?;
+    (same_model(pi, index) && !same_model(lucia, index) && partner.is_none_or(|k| k == p)).then_some((p, lucia))
 }
 
 /// The partner key and Lucia's own model index of a leftover swap with Lucia's slot at `index`.
@@ -468,26 +529,31 @@ fn search_leftover(g: &Game, mi: u64, index: u32) -> Option<(u64, u32)> {
     Some((partner, (index & !0x3f_ffff) | own))
 }
 
-/// A swap left in the game by an earlier load of this mod (a hot-reload resets the statics):
-/// Lucia's slot holds a model whose info reports her key while her own model info still exists.
+/// A swap left in the game by an earlier load of this mod (a hot-reload resets the statics), or
+/// one this core lost track of: Lucia's slot holds a model whose info reports her key while her
+/// own model info still exists, or holds the partner's model whose tag went back to the partner.
 fn leftover(g: &Game) -> Leftover {
     let Some(lucia_slot) = map_slot(g, LUCIA_KEY) else { return Leftover::None };
     let Some(index) = crate::mem::read::<u32>(lucia_slot) else { return Leftover::None };
     let Some(mi) = model_info_of(g, index) else { return Leftover::None };
-    if crate::mem::read::<u64>(mi + 0x60) != Some(LUCIA_KEY) {
-        return Leftover::None;
-    }
-    if let Some((partner, lucia_index, partner_index)) = recorded()
-        && partner_index == index
-        && model_index_at(g, partner) == Some(index)
+    let Some(tag) = crate::mem::read::<u64>(mi + 0x60) else { return Leftover::None };
+    let tag_index = (tag != LUCIA_KEY && tag != 0).then(|| model_index_at(g, tag)).flatten();
+    let (partner, retag) = match slot_tag(tag, tag_index, index) {
+        SlotTag::Lucia => (None, false),
+        SlotTag::Untagged(p) => (Some(p), true),
+        SlotTag::Other => return Leftover::None,
+    };
+    if let Some((p, lucia_index)) = record_matches(recorded(), partner, index)
+        && model_index_at(g, p).is_some_and(|i| same_model(i, index))
+        && model_info_of(g, lucia_index).is_some_and(|m| m != mi && crate::mem::read::<u64>(m + 0x60) == Some(LUCIA_KEY))
     {
-        return Leftover::Found(Applied { partner, lucia_slot, lucia_index, partner_mi: mi, partner_index });
+        return Leftover::Found(Applied { partner: p, lucia_slot, lucia_index, partner_mi: mi, partner_index: index }, retag);
     }
-    // nothing recorded: search once per core start, off the worker
+    // nothing recorded: search once per slot state, off the worker
     let mut s = SEARCH.lock().unwrap();
-    match *s {
-        Search::Running => return Leftover::Pending,
-        Search::Idle => {
+    match search_step(*s, mi, index) {
+        SearchStep::Wait => Leftover::Pending,
+        SearchStep::Start => {
             *s = Search::Running;
             drop(s);
             let g = *g;
@@ -500,13 +566,10 @@ fn leftover(g: &Game) -> Leftover {
                 *SEARCH.lock().unwrap() = Search::Idle;
                 return Leftover::None;
             }
-            return Leftover::Pending;
+            Leftover::Pending
         }
-        Search::Done { .. } => {}
-    }
-    match search_result(*s, mi, index) {
-        Some((partner, own)) => Leftover::Found(Applied { partner, lucia_slot, lucia_index: own, partner_mi: mi, partner_index: index }),
-        None => Leftover::None,
+        SearchStep::Answer(Some((p, own))) if partner.is_none_or(|k| k == p) => Leftover::Found(Applied { partner: p, lucia_slot, lucia_index: own, partner_mi: mi, partner_index: index }, retag),
+        SearchStep::Answer(_) => Leftover::None,
     }
 }
 
@@ -522,8 +585,15 @@ fn apply(g: &Game, partner: Option<u64>) -> Result<bool, String> {
         // no change until the search says whether an earlier swap has to be adopted
         return Ok(false);
     }
-    if let Leftover::Found(a) = found {
-        log!("swap: Lucia's key already uses {:016x} (adopted; her own index {:#x})", a.partner, a.lucia_index);
+    if let Leftover::Found(a, retag) = found {
+        if retag && partner == Some(a.partner) {
+            // the swap lost Lucia's tag on the partner's model info: put it back, as apply does
+            let ok = crate::gamethread::call(move || cas_u64(a.partner_mi + 0x60, a.partner, LUCIA_KEY)).ok_or("game thread not ready")?;
+            if !ok {
+                return Err("the game changed the partner's model info meanwhile".into());
+            }
+        }
+        log!("swap: Lucia's key already uses {:016x} (adopted{}; her own index {:#x})", a.partner, if retag { ", tag lost" } else { "" }, a.lucia_index);
         record(Some(&a));
         *st = Some(a);
         if partner == Some(a.partner) {
@@ -532,12 +602,20 @@ fn apply(g: &Game, partner: Option<u64>) -> Result<bool, String> {
         }
         changed = true;
     }
-    if let Some(a) = *st {
+    if let Some(mut a) = *st {
+        // the map's buckets may move (the slot address kept from the apply then reads something
+        // else): an undo through the old address restored only the tag and left Lucia's slot on
+        // the partner's model with no record of it, the state "slot already holds the partner"
+        let Some(slot) = map_slot(g, LUCIA_KEY) else { return Err("Lucia's model key not found".into()) };
+        if slot != a.lucia_slot {
+            log!("swap: Lucia's map entry moved {:#x} -> {slot:#x}", a.lucia_slot);
+            a.lucia_slot = slot;
+            *st = Some(a);
+        }
         if partner == Some(a.partner) && crate::mem::read::<u32>(a.lucia_slot) == model_index_at(g, a.partner) && crate::mem::read::<u64>(a.partner_mi + 0x60) == Some(LUCIA_KEY) {
             return Ok(changed);
         }
         // undo (also when the partner changed); the slot and model info are the game's and stay put
-        patch_cached(g, a.partner_index, a.lucia_index);
         let done = crate::gamethread::call(move || {
             cas_u32(a.lucia_slot, a.partner_index, a.lucia_index);
             cas_u64(a.partner_mi + 0x60, LUCIA_KEY, a.partner);
@@ -545,6 +623,11 @@ fn apply(g: &Game, partner: Option<u64>) -> Result<bool, String> {
         if done.is_none() {
             return Err("game thread not ready".into());
         }
+        if crate::mem::read::<u32>(a.lucia_slot).is_some_and(|i| same_model(i, a.partner_index)) {
+            // the slot still holds the partner: keep the record so the next try undoes it again
+            return Err("Lucia's slot did not go back to her own model".into());
+        }
+        patch_cached(g, a.partner_index, a.lucia_index);
         *st = None;
         record(None);
         changed = true;
@@ -952,6 +1035,45 @@ mod tests {
         assert_eq!(search_result(done, 0x10, 0xb00122d), None);
         assert_eq!(search_result(Search::Running, 0x10, 0xb000f0d), None);
         assert_eq!(search_result(Search::Idle, 0x10, 0xb000f0d), None);
+    }
+
+    #[test]
+    fn a_search_for_another_slot_starts_a_new_one() {
+        use super::{Search, SearchStep, search_step};
+        // the core started with Lucia's own model in her slot: nothing found for that slot
+        let own = Search::Done { mi: 0x10, index: 0xb00122d, found: None };
+        assert_eq!(search_step(own, 0x10, 0xb00122d), SearchStep::Answer(None));
+        // later her slot holds the partner's model with no record: search again (it used to answer None for good)
+        assert_eq!(search_step(own, 0x20, 0xb000f0d), SearchStep::Start);
+        assert_eq!(search_step(Search::Running, 0x20, 0xb000f0d), SearchStep::Wait);
+        assert_eq!(search_step(Search::Idle, 0x20, 0xb000f0d), SearchStep::Start);
+        let found = Search::Done { mi: 0x20, index: 0xb000f0d, found: Some((0x9546, 0xb00122d)) };
+        assert_eq!(search_step(found, 0x20, 0xb000f0d), SearchStep::Answer(Some((0x9546, 0xb00122d))));
+    }
+
+    #[test]
+    fn slot_tag_tells_a_swap_that_lost_its_tag() {
+        use super::{LUCIA_KEY, SlotTag, slot_tag};
+        assert_eq!(slot_tag(LUCIA_KEY, None, 0xb00122d), SlotTag::Lucia);
+        // the partner's model in Lucia's slot, tagged with the partner's own key again
+        assert_eq!(slot_tag(0x9546, Some(0xb000f0d), 0xb000f0d), SlotTag::Untagged(0x9546));
+        assert_eq!(slot_tag(0x9546, Some(0xc000f0d), 0xb000f0d), SlotTag::Untagged(0x9546), "flag bits differ, same model");
+        // a tag whose own entry is another model, or no entry, or no tag: not a swap of ours
+        assert_eq!(slot_tag(0x9546, Some(0xb000f0e), 0xb000f0d), SlotTag::Other);
+        assert_eq!(slot_tag(0x9546, None, 0xb000f0d), SlotTag::Other);
+        assert_eq!(slot_tag(0, Some(0xb000f0d), 0xb000f0d), SlotTag::Other);
+    }
+
+    #[test]
+    fn a_record_is_taken_only_for_the_swap_in_the_slot() {
+        use super::record_matches;
+        let rec = Some((0x9546, 0xb00122d, 0xb000f0d));
+        assert_eq!(record_matches(rec, None, 0xb000f0d), Some((0x9546, 0xb00122d)));
+        assert_eq!(record_matches(rec, Some(0x9546), 0xb000f0d), Some((0x9546, 0xb00122d)));
+        assert_eq!(record_matches(rec, Some(0x7777), 0xb000f0d), None, "the slot's tag names another partner");
+        assert_eq!(record_matches(rec, None, 0xb00122d), None, "Lucia's own model is in the slot");
+        assert_eq!(record_matches(Some((0x9546, 0xb000f0d, 0xb000f0d)), None, 0xb000f0d), None, "a record of no change");
+        assert_eq!(record_matches(None, None, 0xb000f0d), None);
     }
 
     #[test]
