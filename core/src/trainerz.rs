@@ -194,6 +194,15 @@ enum Seat {
     Taken(i32),
     NoFree,
     NoSuch(i32),
+    BackToWheel,
+}
+
+/// The game moves the player from the front passenger seat of a car nobody drives back to the
+/// wheel within a second (seen in round 26; no config flag to stop it is known), so that seat is
+/// only taken when someone else sits at the wheel: not when you are the driver (you would leave
+/// it empty) or the driver's seat is free.
+fn front_passenger_holds(cur: i32, driver_free: bool) -> bool {
+    cur != DRIVER && !driver_free
 }
 
 /// Move to the next free seat (None) or to a given one (-1 driver, 0.. passengers).
@@ -204,14 +213,17 @@ pub fn switch_seat(want: Option<i32>) -> String {
         let n = int(GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &v).clamp(0, MAX_PASSENGERS);
         let cur = int(GET_SEAT_PED_IS_USING, &me);
         let free = |s: i32| yes(IS_VEHICLE_SEAT_FREE, &[v[0], v[1], seat_arg(s)]);
+        let holds = front_passenger_holds(cur, free(DRIVER));
         let to = match want {
-            None => match next_seat(cur, n, free) {
+            None => match next_seat(cur, n, |s| free(s) && (s != 0 || holds)) {
                 Some(s) => s,
+                None if !holds && cur != 0 && free(0) => return Seat::BackToWheel,
                 None => return Seat::NoFree,
             },
             Some(s) if s < DRIVER || s >= n => return Seat::NoSuch(n),
             Some(s) if s == cur => return Seat::Already,
             Some(s) if !free(s) => return Seat::Taken(s),
+            Some(0) if !holds => return Seat::BackToWheel,
             Some(s) => s,
         };
         native(SET_PED_INTO_VEHICLE, &[me[0], me[1], v[0], v[1], seat_arg(to)]);
@@ -224,6 +236,7 @@ pub fn switch_seat(want: Option<i32>) -> String {
         Some(Seat::Already) => tr("you are already in that seat").into(),
         Some(Seat::Taken(s)) => format!("{} {}", seat_name(s), tr("is taken")),
         Some(Seat::NoFree) => tr("no other seat is free").into(),
+        Some(Seat::BackToWheel) => tr("the game moves you back to the wheel from that seat when nobody drives").into(),
         Some(Seat::NoSuch(n)) => tr("this vehicle has seats 1 to {n}").replacen("{n}", &(n + 1).to_string(), 1),
     }
 }
@@ -280,11 +293,15 @@ pub fn toggle_door(d: usize) -> String {
         if open >> d & 1 == 1 {
             native(SET_VEHICLE_DOORS_SHUT, &[v[0], v[1], 0]);
             let back = reopen_after_shut(open, d);
+            if back != 0 {
+                crate::toggles::door_opened();
+            }
             for i in (0..DOORS).filter(|i| back >> i & 1 == 1) {
                 native(SET_VEHICLE_DOOR_OPEN, &[v[0], v[1], i as u64, 0, 1]);
             }
             Some(false)
         } else {
+            crate::toggles::door_opened();
             native(SET_VEHICLE_DOOR_OPEN, &[v[0], v[1], d as u64, 0, 0]);
             Some(true)
         }
@@ -976,6 +993,16 @@ mod tests {
         assert_eq!(next_seat(-2, 1, all), Some(0), "an unread seat counts as the driver's");
         assert_eq!(next_seat(0, 99, |s| s == 14), Some(14), "a bad passenger count is clamped");
         assert_eq!(next_seat(0, -5, all), None);
+    }
+
+    #[test]
+    fn front_passenger_seat_only_when_someone_drives() {
+        assert!(!front_passenger_holds(DRIVER, false), "the driver would leave the wheel empty");
+        assert!(!front_passenger_holds(1, true), "from the back of a car nobody drives");
+        assert!(front_passenger_holds(1, false), "someone else drives");
+        // driving alone, the next seat skips the front passenger seat for the first rear one
+        let holds = front_passenger_holds(DRIVER, false);
+        assert_eq!(next_seat(DRIVER, 3, |s| s != DRIVER && (s != 0 || holds)), Some(1));
     }
 
     #[test]

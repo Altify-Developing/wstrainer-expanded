@@ -190,6 +190,13 @@ const ABSOLVE_PED_BY_FACTION: u64 = 0xF617_1953_0675_1EC8;
 const SET_WANTED_ACTION_INHIBITED: u64 = 0xC6E0_04E4_798B_2EC7;
 const SET_ENTITY_INVINCIBLE: u64 = 0x3BD9_0347_5A3C_78C9;
 const SET_VEHICLE_FIXED: u64 = 0x562E_51A9_867E_ED7D;
+// auto-repair skips a car whose door you opened while it is not damaged (SET_VEHICLE_FIXED shuts
+// every door: /door and the door rows were undone within a second, round 26)
+const GET_VEHICLE_DOOR_ANGLE_RATIO: u64 = 0x098A_5D55_219F_EBD4;
+const GET_VEHICLE_BODY_HEALTH: u64 = 0x81CC_3E91_BDEE_C47A;
+/// GTA VI reads engine and body health as a share: 1.0 is whole (read live in round 26).
+const VEHICLE_FULL_HEALTH: f32 = 0.999;
+const DOOR_OPEN_RATIO: f32 = 0.1;
 const SET_VEHICLE_DIRT_LEVEL: u64 = 0x116E_A2F5_8A73_CB9F;
 const SET_VEHICLE_MUD_LEVEL: u64 = 0x9B34_CD75_B2EA_1B68;
 const SET_INTERIOR_DIRT_LEVEL: u64 = 0x5575_CDEB_38C8_B5A0;
@@ -297,6 +304,35 @@ fn f(x: f32) -> u64 {
 
 fn ent(id: u64, h: [u64; 2], rest: &[u64]) {
     native(id, &[&h[..], rest].concat());
+}
+
+fn read_f32(id: u64, a: &[u64]) -> Option<f32> {
+    native(id, a).map(|r| f32::from_bits(r[0] as u32)).filter(|x| x.is_finite())
+}
+
+/// Auto-repair is due unless a door stands open on a car whose engine and body are whole: the
+/// repair shuts every door, so a door you opened would not stay open. A health that cannot be
+/// read counts as damaged (repaired as before).
+fn repair_wanted(door_open: bool, engine: Option<f32>, body: Option<f32>) -> bool {
+    let whole = |h: Option<f32>| h.is_some_and(|h| h >= VEHICLE_FULL_HEALTH);
+    !door_open || !whole(engine) || !whole(body)
+}
+
+/// When the trainer last opened a door (ms of now_ms, 0 never): a door swings open over about a
+/// second, so the angle alone still reads shut when the next repair comes.
+static DOOR_OPENED_MS: AtomicU64 = AtomicU64::new(0);
+const DOOR_SWING_MS: u64 = 3000;
+
+/// A door row or command opened a door: auto-repair waits for it (see repair_due).
+pub fn door_opened() {
+    DOOR_OPENED_MS.store(now_ms().max(1), Ordering::Relaxed);
+}
+
+fn repair_due(v: [u64; 2]) -> bool {
+    let at = DOOR_OPENED_MS.load(Ordering::Relaxed);
+    let swinging = at != 0 && now_ms().saturating_sub(at) < DOOR_SWING_MS;
+    let door_open = swinging || (0..6u64).any(|d| read_f32(GET_VEHICLE_DOOR_ANGLE_RATIO, &[v[0], v[1], d]).is_some_and(|r| r > DOOR_OPEN_RATIO));
+    repair_wanted(door_open, read_f32(crate::scriptthread::GET_VEHICLE_ENGINE_HEALTH, &v), read_f32(GET_VEHICLE_BODY_HEALTH, &v))
 }
 
 fn now_ms() -> u64 {
@@ -614,7 +650,7 @@ fn apply(i: usize, c: &Ctx, first: bool, slow: bool) {
         }
         NO_BARS if !dev_off(DEV_BARS) => no_bars(),
         VIGNETTE_BIT => vignette(!dev_off(DEV_VIGNETTE)),
-        CAR_FIX if slow => c.veh.into_iter().for_each(|v| ent(SET_VEHICLE_FIXED, v, &[])),
+        CAR_FIX if slow => c.veh.into_iter().filter(|&v| repair_due(v)).for_each(|v| ent(SET_VEHICLE_FIXED, v, &[])),
         CAR_CLEAN if sticky => c.veh.into_iter().for_each(|v| {
             ent(RESET_ALL_VEHICLE_DIRT, v, &[]);
             ent(REMOVE_DECALS_FROM_VEHICLE, v, &[]);
@@ -1477,6 +1513,16 @@ fn cam_off() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_repair_leaves_an_open_door_on_a_whole_car() {
+        use super::repair_wanted;
+        assert!(!repair_wanted(true, Some(1.0), Some(1.0)));
+        assert!(repair_wanted(false, Some(1.0), Some(1.0)));
+        assert!(repair_wanted(true, Some(0.64), Some(1.0)));
+        assert!(repair_wanted(true, Some(1.0), Some(0.98)));
+        assert!(repair_wanted(true, None, Some(1.0)));
+    }
+
     #[test]
     fn pending_vignette_pages_skip_the_active_one() {
         use super::pages_to_retire;
