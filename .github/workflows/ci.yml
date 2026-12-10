@@ -3,8 +3,8 @@ name: CI
 # Windows x64 build of the trainer: test (a broken translation file fails here with its name),
 # build, upload the development build as an artifact, and on a version tag (v1.2.3) make a draft
 # release with the CHANGELOG.md section as its text and the development build attached. The player
-# release (one worldsmith.dll with the data lists built in) needs the lists, which are never in this
-# repository: build it with tools/package.py and add it to the draft by hand (see RELEASE.md).
+# zip (one worldsmith.dll with the core built in, no data lists) is built with tools/package.py and
+# added to the release by hand (see RELEASE.md).
 # No test opens a network socket.
 # No secrets: the release job uses the run's own GITHUB_TOKEN.
 

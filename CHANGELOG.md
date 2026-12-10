@@ -45,8 +45,13 @@ and keeps everything upstream has.
 - The Director: place, move, attach and group people, props and vehicles, undo, and Menyoo XML import and export (`/dir`). Untested in play; placing presets worked in the log.
 - The combat suite (Weapons > Combat). Untested in play.
 - Trainer extras: force field, kill yourself, ragdoll, weapon loadouts, airstrike gun, give weapons to people near you, time scale, snow, lightning, screen filter and effect, waves, auto flip, stop the car dead, car hop, vehicle guns, windows, car radio. Untested in game, except get into the nearest vehicle (log only).
-- Seat switch (`/seat`), each car door on its own (`/door`), cruise control (`/cruise`), wanted level set and hold (`/wanted`), ammo for the weapon in hand (`/ammo`), loadout names (`/loadout name`), back into my last vehicle (`/lastcar`), speedometer units (`/speedo`), a key binder (`/bind`, `/unbind`, `/binds`) and vehicle spawn options (`/spawnopt`). Untested in game.
-- Run and swim speed sliders (`/runspeed`, `/swimspeed`), setting the clock to the minute (`/time`), named positions (`/pos`), favourite vehicles (`/fav`), chat macros (`/macro`) and a panic command that stops every running trainer effect (`/panic`). Untested in game.
+- Seat switch (`/seat`), each car door on its own (`/door`), cruise control (`/cruise`), wanted level set and hold (`/wanted`), ammo for the weapon in hand (`/ammo`), loadout names (`/loadout name`), back into my last vehicle (`/lastcar`), speedometer units (`/speedo`), a key binder (`/bind`, `/unbind`, `/binds`) and vehicle spawn options (`/spawnopt`). Cruise control, speedometer units and the key binder were checked in the running game on 2026-12-10 by their answers and log (log only); the rest is untested in game.
+- Run and swim speed sliders (`/runspeed`, `/swimspeed`), setting the clock to the minute (`/time`), named positions (`/pos`), favourite vehicles (`/fav`), chat macros (`/macro`) and a panic command that stops every running trainer effect (`/panic`). All checked in the running game on 2026-12-10 by their answers and log (log only).
+- Named outfits for the character you play (Character & body > Clothes > Named outfits, `/outfit save|load|list|del|rename`). An outfit is refused on another character. Log only: save, list, load, a typo refused with the closest name, and delete were checked in the running game on 2026-12-10.
+- Settings profiles that keep only the harmless switches and sliders (Menu > Settings profiles, `/profile save|load|list|del`). Body sizes, god mode, save blocking, language and plugin settings are never saved in a profile. Log only: save, load and delete were checked in the running game on 2026-12-10.
+- A reader for the game's settings screen (which page is open and which row has the focus) that checks the game's code before it reads anything, with the dev commands `frontend check` and `frontend state`. Log only: the code check passed in the running game on 2026-12-10.
+- The first time the menu opens after an update it shows a short tip about `/help`, `/help search` and the docs, once per version. Untested in game.
+- Every chat command now shows on a help page, with a test that keeps it so, and `/help` for the dev commands shows each parser's exact syntax. `/objective` teleports to the mission objective like `/tp objective`.
 - Call back a spawned car (`/callcar`); spawned cars count as your own. Untested.
 - Camera field of view and HUD coordinates, the phone switch, and the `perf` counters (`/perf`). Performance counters are log only.
 - Dev command files (`devcmd.txt`, `eventcmd.txt`, `robcmd.txt`, `combatcmd.txt`) for scripted tests in dev mode.
@@ -65,6 +70,7 @@ and keeps everything upstream has.
 - Event teleports remember where you stood, and `/event back` takes you there with your vehicle. Checked in game.
 - Host and join lines of the multiplayer plugin, and any answer holding a word of the pass, are kept out of `worldsmith.log`.
 - Menu > Plugins shows the trainer's own version on its first row.
+- A favourite or saved slot taken from a car in the world is named after its model from the vehicle catalog instead of a model hash. Checked in the running game on 2026-12-10 (log only).
 
 ### Fixed
 
@@ -84,6 +90,8 @@ and keeps everything upstream has.
 - The plate command checks that the car still exists before it reads or writes.
 - Auto repair leaves a car with an opened door alone, cruise control no longer lets go on its first frame when set high, and the seat switch skips the front passenger seat when nobody else drives.
 - Jobs that may be dropped are not queued while no scripts run, so the worker no longer waits seconds on the title screen.
+- Cruise control holds the way the car is going: a car driving ahead here moves against its forward vector and was taken for reversing, so cruise refused to start. Checked in the running game on 2026-12-10 (log only).
+- Poses are put back only on the person they started on, and Director imports refuse positions far off the map, absurd angles and attachment offsets. Unit tested.
 
 [Unreleased]: https://github.com/Altify-Developing/wstrainer-expanded/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/Altify-Developing/wstrainer-expanded/releases/tag/v0.1.0

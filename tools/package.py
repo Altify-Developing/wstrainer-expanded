@@ -3,10 +3,11 @@
 loader carrying that core.
 
 The lists (model names, vehicles, liveries, ...) are made from the game, so they are never part of
-this repository: give their folder with --data. Without them only a development build can be made
-(`cargo build --release`), which reads the lists from beside the DLL instead.
+this repository: give their folder with --data. Without --data the core is built without lists
+(it reads them from the data folder if a player puts them there, and the menus that need them
+stay empty) and the loader still carries it, so the zip installs the same way.
 
-usage: python tools/package.py --data <lists folder> [out dir]   (out: default ../dist)
+usage: python tools/package.py [--data <lists folder>] [out dir]   (out: default ../dist)
 Writes <out>/worldsmith-<date>-<commit>/ (worldsmith.dll, winmm.dll for CNF Larp, Install.cmd,
 Uninstall.cmd, README.txt, NOTICE.md, LICENSE) and <out>/worldsmith-<date>-<commit>.zip: the release
 asset, those files in a folder named worldsmith.
@@ -18,21 +19,26 @@ LISTS = ['names.txt', 'names2.txt', 'vehicles.txt', 'props.txt', 'vehicle-names.
          'liveries.tsv', 'unique-variants.tsv', 'vehicle-presets.tsv', 'ped-models.tsv', 'weapon-models.txt',
          'wardrobe.txt', 'appearance.txt', 'emotes.tsv', 'weapon-presets.txt', 'vehicle-slots.tsv', 'prop-catalogue.tsv', 'ipl-names.tsv', 'animals.tsv']
 ap = argparse.ArgumentParser(description='Build the worldsmith release.')
-ap.add_argument('--data', type=pathlib.Path, required=True, help='folder holding the data lists (never in this repo)')
+ap.add_argument('--data', type=pathlib.Path, help='folder holding the data lists (never in this repo); leave out for a zip without them')
 ap.add_argument('out', nargs='?', type=pathlib.Path, default=ws.parent / 'dist')
 a = ap.parse_args()
-missing = [f for f in LISTS if not (a.data / f).is_file()]
-if missing:
-    sys.exit(f'{a.data}: missing {", ".join(missing)}')
+if a.data is not None:
+    missing = [f for f in LISTS if not (a.data / f).is_file()]
+    if missing:
+        sys.exit(f'{a.data}: missing {", ".join(missing)}')
 out = a.out
-target = ws / 'target' / 'package'
-env = dict(os.environ, WORLDSMITH_DATA=str(a.data.resolve()))
+target = pathlib.Path(os.environ.get('CARGO_TARGET_DIR') or ws / 'target') / 'package'
+env = dict(os.environ)
+if a.data is not None:
+    env['WORLDSMITH_DATA'] = str(a.data.resolve())
 
 def cargo(*args, **extra):
     subprocess.run(['cargo', 'build', '--release', '--target-dir', str(target), *args], cwd=ws, check=True, env=dict(env, **extra))
 
-features = 'embed'
-cargo('-p', 'worldsmith-core', '--no-default-features', '--features', features)
+if a.data is not None:
+    cargo('-p', 'worldsmith-core', '--no-default-features', '--features', 'embed')
+else:
+    cargo('-p', 'worldsmith-core', '--no-default-features')
 core = target / 'release' / 'worldsmith_core.dll'
 cargo('-p', 'worldsmith', '--features', 'embed', WORLDSMITH_CORE=str(core))
 
@@ -44,7 +50,8 @@ d.mkdir(parents=True)
 shutil.copy(target / 'release' / 'worldsmith.dll', d / 'worldsmith.dll')
 shutil.copy(d / 'worldsmith.dll', d / 'winmm.dll')
 (d / 'README.txt').write_text(r'''worldsmith - in-game trainer menu. worldsmith by worldsmithh.
-https://github.com/worldsmithh/WorldSmithTrainerVI (source, help, issues)
+https://github.com/Altify-Developing/wstrainer-expanded (source, help, issues)
+wstrainer-expanded is a fork of worldsmith by worldsmithh: https://github.com/worldsmithh/WorldSmithTrainerVI
 
 Back up your saves first (Darner: F1 > PAGE > TOOLS > EXPORT SAVE). Single player only.
 
@@ -95,14 +102,22 @@ Credits: worldsmith by worldsmithh. Banner, logo and menu art by Cavs (who also 
 GCSC666 (first person hotkey, Simplified Chinese, ideas), sysrootix (Russian). Controller input gate
 from Z-ROX plus5. Licence: GPL-3.0-or-later with the attribution term in NOTICE.md (LICENSE).
 ''')
+if a.data is None:
+    with open(d / 'README.txt', 'a', encoding='utf-8') as f:
+        f.write('''
+This build carries no data lists made from the game (model names, vehicle names, liveries, wardrobe,
+prop and emote lists and the like), because they cannot be published. Menus and commands that pick
+from those lists show nothing or answer that the list is missing; everything else works.
+''')
 CRLF = '\r\n'
 for src, dst in (('install.cmd', 'Install.cmd'), ('uninstall.cmd', 'Uninstall.cmd')):
     lines = (ws / 'tools' / src).read_text(encoding='utf-8').splitlines()
     (d / dst).write_bytes((CRLF.join(lines) + CRLF).encode('ascii'))
-for f in ('NOTICE.md', 'LICENSE'):
-    src = ws.parent / 'worldsmith-public' / f
-    if src.is_file():
-        shutil.copy(src, d / f)
+for f in ('NOTICE.md', 'LICENSE', 'THIRD-PARTY.md'):
+    src = next((p for p in (ws / f, ws.parent / 'worldsmith-public' / f) if p.is_file()), None)
+    if src is None:
+        sys.exit(f'{f} not found: the zip must carry the licence and notice')
+    shutil.copy(src, d / f)
 zip_path = out / f'{name}.zip'
 with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as z:
     for f in sorted(d.iterdir()):

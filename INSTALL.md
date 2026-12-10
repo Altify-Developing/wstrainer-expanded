@@ -15,7 +15,11 @@ taken from it. You bring your own copy of the game.
 3. **The trainer**: the `worldsmith-….zip` from the
    [Releases page](https://github.com/Altify-Developing/wstrainer-expanded/releases). It holds
    `worldsmith.dll`, `winmm.dll` (the same trainer under the name larp builds load), `Install.cmd`,
-   `Uninstall.cmd`, `README.txt`, `NOTICE.md` and `LICENSE`.
+   `Uninstall.cmd`, `README.txt`, `NOTICE.md`, `LICENSE` and `THIRD-PARTY.md`.
+
+   The zip carries no data lists made from the game (model names, vehicle names, liveries,
+   wardrobe, prop and emote lists and the like), because they cannot be published. Menus and
+   commands that pick from those lists show nothing or say the list is missing; the rest works.
 4. **Plugins, if you want them** (each is one DLL, from its own Releases page):
 
    | Plugin | File | What it adds |
@@ -126,9 +130,9 @@ Why you can check it instead of trusting it:
   `Install.cmd` and `Uninstall.cmd` are short text files; right-click > Edit to read them.
 - The plugin DLLs on the Releases pages are built by GitHub Actions from the tagged source and
   come with `SHA-256SUMS.txt`. Check a download with `certutil -hashfile altify_mp.dll SHA256`.
-- The trainer's player zip is built by the maintainer with `tools/package.py` from the tagged
-  source plus data lists made from the game, which cannot be published. You can build the same
-  code yourself (README, Building); without the lists you get a development build.
+- The trainer's player zip is built with `tools/package.py` from the tagged source, without any
+  data from the game, and comes with its SHA-256 hash. You can build the same code yourself
+  (README, Building).
 
 If your antivirus removes the DLL, restore it and add an exception for that one file only, or
 build it yourself. Do not turn your antivirus off.

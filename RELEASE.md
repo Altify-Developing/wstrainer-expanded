@@ -58,17 +58,19 @@ Then:
 - `CHANGELOG.md`: move the entries from `## [Unreleased]` into `## [0.1.0] - YYYY-MM-DD` with
   today's date, and update the two links at the bottom.
 - README.md and INSTALL.md name the same version where they quote the Plugins row.
-- `tools/package.py` writes a `README.txt` into the zip that points to the upstream repository for
-  help and issues: point it at `Altify-Developing/wstrainer-expanded` before the first release of
-  the fork (tools/ is exported from the maintainer's source, so change it there).
+- `tools/package.py` writes a `README.txt` into the zip that points to
+  `Altify-Developing/wstrainer-expanded` for help and issues and keeps the upstream credit.
 
 ## 3. Build the player zip
 
-The player release is one `worldsmith.dll` with the data lists built in. The lists are made from
-the game and are never committed.
+The player release is one `worldsmith.dll`: the loader with the core built in. The data lists are
+made from the game, so they are never committed and never published: the public zip is built
+without them (the core then reads them from the data folder if a player has them, and the menus
+that need them stay empty).
 
 ```powershell
-python tools\package.py --data <folder with the data lists> ..\dist
+python tools\package.py ..\dist                                   # public zip, no data lists
+python tools\package.py --data <folder with the data lists> ..\dist   # private build with them
 ```
 
 This writes `..\dist\worldsmith-<date>-<commit>.zip`. Use it for live check 1.
