@@ -216,6 +216,8 @@ All untested in game. Built only from game commands and memory the trainer alrea
 
 - **First run tip:** the first time the menu opens after an update (or on a first run) it shows a three line note: that `/help` lists the chat commands a page at a time, that `/help search <word>` finds one, and that every feature is in docs/FEATURES.md. The version it was shown for is saved in settings.txt (`tip_seen`), so it does not come back until the next update. Status: untested in game (unit tested).
 
+- **Help coverage:** every chat command is now on some `/help` page (`/emote`, `/emotes`, `/dirty`, `/objective`, `/detach`, `/help` itself and the dev verbs `/move`, `/handling`, `/vehicle mods`, `/heading`, `/playas`, `/pedtest`, `/stress`, `/mark` were missing), and a unit test keeps it that way. Status: unit tested.
+
 ## Other additions
 
 These are described as additions in the notes. Status from the same notes:

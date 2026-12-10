@@ -59,15 +59,15 @@ const COMMANDS: [&str; 112] = [
 
 const HELP: [&str; 10] = [
     "/passmission confirm, /skipobj confirm, /unlock map|skills, /maxskills, /nosave on|off|status (block game saves), /freeroam on|off, /perf [reset]",
-    "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
-    "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /fav add|spawn|del|list, /spawnopt, /callcar [list|n], /dv, /fix, /clean, /flip",
+    "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /emote, /emotes [filter], /dance, /pose, /scene, /walk <style>, /mood <x>",
+    "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /fav add|spawn|del|list, /spawnopt, /callcar [list|n], /dv, /fix, /clean, /dirty, /flip, /objective",
     "/panic (stops every trainer effect now), /heal, /armor, /god, /revive, /wanted <0-5> [hold], /noclip, /freeze, /weather <type>, /time <hh[:mm]>|+1h|-1h|freeze on|off, /giveweapon, /ammo, /runspeed <1.1-2>, /swimspeed <1.2-2.4>",
     "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /outfit save|load|del <name>, /outfit rename <old> <new>, /outfit list, /spawnped <model>, /event, /rob, /combat",
-    "/bind <key> <command>, /unbind <key>, /binds, /profile save|load|del <name>, /profile list, /macro <name> = cmd ; wait 500 ; cmd, /macro run|del <name>, /macro list, /me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
+    "/help [page|command], /help search <word>, /bind <key> <command>, /unbind <key>, /binds, /profile save|load|del <name>, /profile list, /macro <name> = cmd ; wait 500 ; cmd, /macro run|del <name>, /macro list, /me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /detach <n|hash>, /clear, /chatkey slash|t",
     "/flip auto, /loadout save|load|name <n>, /loadout list, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /seat [n], /door <door>, /cruise [km/h], /speedo both|kmh|mph, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
     "/sky, /skyv (300 m up; in vehicle), /tpv [x y z [heading]] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /lastcar, /pos save|go|del <name>, /pos rename <old> <new>, /pos list, /map (Altify M.A.P)",
     "/lua <code> (one line of Lua), /luarun <file> (scripts/<file>.lua), /luastop, /luaconsole (the Lua console window, F4)",
-    "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
+    "anything else runs as a dev command: /act, /group, /move, /dir, /cam, /nat, /menu, /handling, /vehicle mods, /heading, /playas, /pedtest, /stress, /mark, /restore ...",
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -1290,6 +1290,23 @@ mod tests {
             for n in *names {
                 assert!(seen.insert(*n), "{n} has two usage lines");
             }
+        }
+    }
+
+    #[test]
+    fn every_command_is_on_a_help_page() {
+        let all: usize = HELP.iter().map(|l| wrap(l).len()).sum();
+        let shown: String = (1..=all.div_ceil(HELP_PAGE_LINES)).map(|n| help_page(n, &[])).collect::<Vec<_>>().join("\n");
+        let on_page = |c: &str| {
+            let tag = format!("/{c}");
+            shown.match_indices(&tag).any(|(i, _)| !shown[i + tag.len()..].starts_with(|ch: char| ch.is_ascii_lowercase()))
+        };
+        for c in COMMANDS {
+            assert!(on_page(c), "/{c} is on no /help page");
+        }
+        // this week's commands, named so a later edit of COMMANDS cannot drop one quietly
+        for c in ["seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds", "spawnopt", "runspeed", "swimspeed", "time", "pos", "fav", "macro", "panic", "outfit", "profile"] {
+            assert!(COMMANDS.contains(&c) && on_page(c) && !help_for(c).starts_with("unknown"), "/{c}");
         }
     }
 
