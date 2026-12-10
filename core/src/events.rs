@@ -1360,6 +1360,9 @@ fn plan(w: &[&str]) -> Act {
     }
 }
 
+/// What run_line takes (also `/help event`).
+pub(crate) const USAGE: &str = "event list|stop|running [all]|scene [m [x y]]|spots|random|auto <min>|info <name>|tp <name> [force]|tpstart <name> [force]|go <name> [force]|back [force]|entries <name>|defs [name|0x hash|near [m]]|map <name>|start <name|0x hash> [which] [force]|<name> [entry, decimal or 0x hex] [force]";
+
 pub(crate) fn run_line(g: &Game, line: &str) -> String {
     // quoted names (`event start "yard sale"`) are one word; command words match in any case
     let low: Vec<String> = crate::chat::split_args(line).iter().map(|w| w.to_lowercase()).collect();
@@ -1448,7 +1451,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             }
             Err(e) => e.into(),
         },
-        _ => "usage: event list|stop|running [all]|scene [m [x y]]|spots|random|auto <min>|info <name>|tp <name> [force]|tpstart <name> [force]|go <name> [force]|back [force]|entries <name>|defs [name|0x hash|near [m]]|map <name>|start <name|0x hash> [which] [force]|<name> [entry, decimal or 0x hex] [force]".into(),
+        _ => format!("usage: {USAGE}"),
     }
 }
 

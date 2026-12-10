@@ -706,6 +706,7 @@ fn run(g: &Game, line: &str) -> String {
         ("heal", _) => row(g, "Heal"),
         ("armor" | "armour", _) => row(g, "Armor"),
         ("god", _) => row(g, "Invincible (god mode)"),
+        ("objective", []) => row(g, "To mission objective"),
         ("revive", _) => match me(g) {
             Some((ped, ..)) if crate::player::heal(g, ped) => "revived: full health".into(),
             Some(_) => "could not heal".into(),
@@ -909,9 +910,9 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["outfit", "outfits"], "/outfit save|load|del <name>, /outfit rename <old> <new>, /outfit list: named outfits, kept per character (quote names with spaces; one saved on another character is not put on)"),
     (&["walk"], "/walk <style>: no style lists them"),
     (&["mood"], "/mood <mood>: no mood lists them"),
-    (&["event"], "/event list | start <name> | stop ..."),
-    (&["rob"], "/rob list | start <name> | stop ..."),
-    (&["combat"], "/combat ...: the combat dev commands"),
+    (&["event"], "/event list|stop|running [all]|scene [m [x y]]|spots|random|auto <min>|info <name>|tp <name> [force]|tpstart <name> [force]|go <name> [force]|back [force]|entries <name>|defs [name|0x hash|near [m]]|map <name>|start <name|0x hash> [which] [force]|<name> [entry, decimal or 0x hex] [force]: the game's random events"),
+    (&["rob"], "/rob list|check|status|stop|keep <n>|start <program> [stack] [force]|sched off|sched every <min>|sched hour <h>|sched now|pick rotate|random|<program>|cooldown <min>|reset [program]|tp <program> [force]: robberies"),
+    (&["combat"], "/combat status | on|off <aimbot|cops|trigger|oneshot|rapid|norecoil|gravity|delete|force|teleport> | bone head|chest | targets hostile|all | fov <0-4> | smooth <0-4> | aim: the combat options"),
     (&["me"], "/me <text>: an action line"),
     (&["ooc"], "/ooc <text>: an out of character line"),
     (&["report"], "/report <text>: noted in the worldsmith log"),
@@ -936,20 +937,20 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["perf"], "/perf [reset]: timings of the hooks and the worker"),
     (&["act"], "/act <name> [all] | <dance family> ..."),
     (&["group"], "/group <activity> | list"),
-    (&["move"], "/move ...: the move dev commands"),
+    (&["move"], "/move <name> [speed] | move stop | move list | move probe: a custom workout move on you (speed 0.25 to 3; list names the moves)"),
     (&["restore"], "/restore: puts every changed outfit back"),
     (&["dir"], "/dir list | ...: the Director dev commands"),
     (&["cam"], "/cam off | <angle> <distance> <z> <pitch>"),
     (&["nat"], "/nat <native hash> [args]: calls a native on your ped"),
-    (&["menu"], "/menu ...: the menu dev commands"),
+    (&["menu"], "/menu up|down|left|right|select|back|open|close|rows | menu goto <section> [row | #id]: drives the menu as its keys do"),
     (&["heading"], "/heading <degrees>"),
     (&["playas"], "/playas <model hex> <name>"),
-    (&["handling"], "/handling ...: the handling dev commands"),
+    (&["handling"], "/handling chain | handling dump | handling gears [set <i> <ratio> | preset close|long|stock] [dry] | handling diff save <tag> | handling diff <a> <b|now> | handling diff list | handling verify <field|Part+0xOFF|all> | handling preset list | handling preset <name> [dry] | handling preset stock | handling fields [page] | handling file save [tag] | handling file load [tag] [dry] | handling file list"),
     (&["vehicle"], "/vehicle mods ..."),
     (&["mark"], "/mark: a marker line in the log"),
-    (&["pedtest"], "/pedtest ..."),
-    (&["stress"], "/stress ..."),
-    (&["objective"], "/objective ..."),
+    (&["pedtest"], "/pedtest <n> [female|male|any] [seed] | stop | status"),
+    (&["stress"], "/stress spawn|toggle|reload [n] [seconds] | status | stop"),
+    (&["objective"], "/objective: to the mission objective (as /tp objective)"),
     (&["attach"], "/attach [list|<n|hash>]: a mod on the weapon in your hand"),
     (&["detach"], "/detach <n|hash>: takes a mod off the weapon in your hand"),
     (&["loadout"], "/loadout save|load <1-3>, /loadout name <1-3> [text] (no text clears it), /loadout list"),
@@ -1290,6 +1291,33 @@ mod tests {
                 assert!(seen.insert(*n), "{n} has two usage lines");
             }
         }
+    }
+
+    #[test]
+    fn dev_command_usage_is_the_parsers_own() {
+        // /help for the dev commands shows what their parsers take, word for word
+        for (cmd, parser) in [
+            ("move", crate::moves::USAGE),
+            ("menu", crate::menu::DEV_USAGE),
+            ("handling", crate::handling_vi::USAGE),
+            ("handling", crate::handling_lab::USAGE),
+            ("handling", crate::handling_file::USAGE),
+            ("pedtest", crate::pedtest::USAGE),
+            ("stress", crate::stress::USAGE),
+            ("combat", crate::combat::USAGE),
+            ("event", crate::events::USAGE),
+            ("rob", crate::robbery::USAGE),
+        ] {
+            let u = help_for(cmd);
+            assert!(u.starts_with(&format!("/{parser}")) || u.contains(&format!(" | {parser}")), "/help {cmd}: {u} does not hold {parser}");
+        }
+        for cmd in ["move", "menu", "handling", "pedtest", "stress", "objective", "combat", "event", "rob"] {
+            let u = help_for(cmd);
+            assert!(!u.contains("...") && !u.contains("dev commands"), "/help {cmd} is still a placeholder: {u}");
+        }
+        // /objective has no parser of its own: it is the To mission objective row
+        let src = include_str!("chat.rs");
+        assert!(src.contains(concat!("(\"objective\", []) => row(g, \"To mission", " objective\"),")));
     }
 
     #[test]

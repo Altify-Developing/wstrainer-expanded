@@ -887,8 +887,10 @@ pub fn group_stop(g: &Game, peds: &[u64]) {
 static GROUP: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// The peds to put back at reset: every posed one and the menu's own, once each, still in the game.
-fn to_put_back(posed: &[u64], mine: u64, live: impl Fn(u64) -> bool) -> Vec<u64> {
-    let mut v: Vec<u64> = posed.iter().copied().chain((mine != 0).then_some(mine)).filter(|&p| p != 0 && live(p)).collect();
+/// A posed ped carries the model recorded when its run started: `live` checks it is still that ped
+/// (the menu's own has none recorded).
+fn to_put_back(posed: &[(u64, Option<u64>)], mine: u64, live: impl Fn(u64, Option<u64>) -> bool) -> Vec<u64> {
+    let mut v: Vec<u64> = posed.iter().copied().chain((mine != 0).then_some((mine, None))).filter(|&(p, m)| p != 0 && live(p, m)).map(|x| x.0).collect();
     v.sort_unstable();
     v.dedup();
     v
@@ -898,12 +900,12 @@ fn to_put_back(posed: &[u64], mine: u64, live: impl Fn(u64) -> bool) -> Vec<u64>
 /// pose, move, group and workout ends, and each ped still in the game is unfrozen with its own
 /// tasks and animation speed back. Returns how many were put back.
 pub fn stop_all(g: &Game) -> usize {
-    let posed: Vec<u64> = {
+    let posed: Vec<(u64, Option<u64>)> = {
         let mut r = RUNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let m = r.as_mut();
         m.map(|m| m.iter_mut().map(|(&p, run)| {
             run.stopping = true;
-            p
+            (p, run.model)
         }).collect())
         .unwrap_or_default()
     };
@@ -920,7 +922,9 @@ pub fn stop_all(g: &Game) -> usize {
         m.clear();
     }
     ACTIVE.store(false, Ordering::SeqCst);
-    let peds = to_put_back(&posed, mine, |p| ptr_ok(p) && st::slot_live(p) && crate::game::world_position(p).is_some());
+    // the same check the runs themselves use: a pool slot the game gave to another model since is
+    // not that ped, and is left alone
+    let peds = to_put_back(&posed, mine, crate::director::still_there);
     for &p in &peds {
         unfreeze(g, p);
         rate(g, p, 1.0);
@@ -1174,6 +1178,9 @@ fn run_pose(g: &Game, me: u64, p: usize, k: f32) -> String {
     }
 }
 
+/// What devcmd takes (also `/help move`).
+pub(crate) const USAGE: &str = "move <name> [speed] | move stop | move list | move probe";
+
 /// devcmd: `move <name> [speed]`, `move stop`, `move list`, `move probe`.
 pub fn devcmd(g: &Game, w: &[&str]) -> String {
     let Ok(me) = crate::game::current_player_ped(g) else { return "no player".into() };
@@ -1194,7 +1201,7 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
             }
             run_workout(g, me, i, speed())
         }
-        _ => "move <name> [speed] | move stop | move list | move probe".into(),
+        _ => USAGE.into(),
     }
 }
 
@@ -1560,10 +1567,27 @@ mod tests {
 
     #[test]
     fn reset_puts_back_live_peds_once() {
-        let live = |p: u64| p != 0x30;
-        assert_eq!(to_put_back(&[0x20, 0x10, 0x30], 0x10, live), [0x10, 0x20], "the gone one is not touched");
+        let live = |p: u64, _: Option<u64>| p != 0x30;
+        assert_eq!(to_put_back(&[(0x20, None), (0x10, None), (0x30, None)], 0x10, live), [0x10, 0x20], "the gone one is not touched");
         assert_eq!(to_put_back(&[], 0x40, live), [0x40], "a workout on you");
         assert!(to_put_back(&[], 0, live).is_empty());
+    }
+
+    #[test]
+    fn reset_leaves_a_slot_that_now_holds_another_model() {
+        // 0x10 still the posed ped, 0x20's slot now holds another model, 0x40 is you (none recorded)
+        let now = |p: u64| match p {
+            0x10 => Some(0xA),
+            0x20 => Some(0xC),
+            0x40 => Some(0xE),
+            _ => None,
+        };
+        let there = |p: u64, rec: Option<u64>| now(p).is_some() && crate::director::same_entity(rec, now(p));
+        assert_eq!(to_put_back(&[(0x10, Some(0xA)), (0x20, Some(0xB)), (0x30, Some(0xD))], 0x40, there), [0x10, 0x40]);
+        // stop_all uses the same check as the runs (director::still_there), not a slot check alone
+        let src = include_str!("moves.rs");
+        let body = &src[src.find("pub fn stop_all(g: &Game)").unwrap()..];
+        assert!(body[..body.find("\n}").unwrap()].contains("to_put_back(&posed, mine, crate::director::still_there)"));
     }
 
     #[test]

@@ -42,7 +42,7 @@ Notes:
 | `/mood` | | `/mood <mood>` | Sets your facial mood. No mood lists them. |
 | `/act` | | `/act <name> [all] \| <dance family> ...` | Plays a game animation by name, on you or on everyone near. |
 | `/group` | | `/group <activity> \| list` | Starts a group activity with the nearest people. |
-| `/move` | | `/move ...` | Dev commands for the custom moves. |
+| `/move` | | `/move <name> [speed] \| move stop \| move list \| move probe` | A custom workout move on you (`list` names them; speed 0.25 to 3), stop it, or show the skeleton hook's last report (`probe`). |
 
 ## Teleports and map
 
@@ -83,7 +83,7 @@ Notes:
 | `/speedo` | | `/speedo [both\|kmh\|mph]` | Sets what the speedometer shows: km/h with mph below (both), km/h only or mph only. Saved. Nothing shows the setting. |
 | `/plate` | | `/plate [text]` | Shows your car's plate, or sets it to 1 to 8 letters, digits or spaces. |
 | `/gears` | | `/gears [list\|set <i> <r>\|preset close\|long\|stock]` | Shows the gearbox of your car. `set` and `preset` change only the car you sit in (checked in game on two cars of one model); `preset stock` puts the model's ratios back. |
-| `/handling` | | `/handling ...` | Dev commands for vehicle handling. |
+| `/handling` | | `/handling chain \| handling dump \| handling gears [set <i> <ratio> \| preset close\|long\|stock] [dry] \| handling diff save <tag> \| handling diff <a> <b\|now> \| handling diff list \| handling verify <field\|Part+0xOFF\|all> \| handling preset list \| handling preset <name> [dry] \| handling preset stock \| handling fields [page] \| handling file save [tag] \| handling file load [tag] [dry] \| handling file list` | Dev commands for vehicle handling: read and log the car's handling, gear ratios, snapshots, diffs and presets. |
 | `/vehicle` | | `/vehicle mods ...` | Dev commands for vehicle mods. |
 | `/racers` | `/streetrace` | `/racers <1-4> [cruise\|race\|chase] [100-800] \| clear` | Spawns 1 to 4 street racers at 100 to 800 m, or removes them. |
 
@@ -124,7 +124,7 @@ Notes:
 | `/attach` | | `/attach [list\|<n\|hash>]` | Lists or puts on a mod for the weapon in your hand. |
 | `/detach` | | `/detach <n\|hash>` | Takes a mod off the weapon in your hand. |
 | `/airstrike` | | `/airstrike` | Airstrike gun on or off. |
-| `/combat` | | `/combat ...` | Combat dev commands (for example `combat status`). |
+| `/combat` | | `/combat status \| on\|off <aimbot\|cops\|trigger\|oneshot\|rapid\|norecoil\|gravity\|delete\|force\|teleport> \| bone head\|chest \| targets hostile\|all \| fov <0-4> \| smooth <0-4> \| aim` | The combat options (Weapons > Combat) from chat. |
 
 ## World
 
@@ -136,8 +136,8 @@ Notes:
 | `/timescale` | | `/timescale [1\|0.8\|0.6\|0.4\|0.2\|0.1]` | Sets the game speed. Nothing means normal speed. |
 | `/snow` | | `/snow off\|light\|medium\|heavy` | Sets snow from 0 to 3. |
 | `/lightning` | | `/lightning` | A flash of lightning. |
-| `/event` | | `/event list \| start <name> [force] \| back \| stop ...` | Starts and stops the game's random events; `/event back` returns you to where you were. See [EVENTS.md](EVENTS.md). |
-| `/rob` | | `/rob list \| start <name> [stack] [force] \| tp <name> [force] \| stop ...` | Starts and stops robberies. Starts and `tp` take `force` as the last word to pass the mission check, which does not detect missions yet. |
+| `/event` | | `/event list\|stop\|running [all]\|scene [m [x y]]\|spots\|random\|auto <min>\|info <name>\|tp <name> [force]\|tpstart <name> [force]\|go <name> [force]\|back [force]\|entries <name>\|defs [name\|0x hash\|near [m]]\|map <name>\|start <name\|0x hash> [which] [force]\|<name> [entry, decimal or 0x hex] [force]` | Starts and stops the game's random events; `/event back` returns you to where you were. See [EVENTS.md](EVENTS.md). |
+| `/rob` | | `/rob list\|check\|status\|stop\|keep <n>\|start <program> [stack] [force]\|sched off\|sched every <min>\|sched hour <h>\|sched now\|pick rotate\|random\|<program>\|cooldown <min>\|reset [program]\|tp <program> [force]` | Starts and stops robberies. Starts and `tp` take `force` as the last word to pass the mission check, which does not detect missions yet. |
 | `/dir` | | `/dir list \| ...` | Director dev commands (place people, props and vehicles). |
 
 ## Story and saves
@@ -146,7 +146,7 @@ Notes:
 |---|---|---|---|
 | `/passmission` | | `/passmission confirm` | Passes the current mission. Without `confirm` it only says what it would do: this cannot be undone. |
 | `/skipobj` | | `/skipobj confirm` | Skips the current mission objective. Without `confirm` it only says what it would do: this cannot be undone. |
-| `/objective` | | `/objective ...` | Dev commands for the mission objective. |
+| `/objective` | | `/objective` | Teleports you to the mission objective, as `/tp objective` and Teleport > To mission objective. |
 | `/unlock` | | `/unlock map\|skills` | Reveals the map or unlocks skills. |
 | `/maxskills` | | `/maxskills` | Sets every skill to the maximum. |
 | `/nosave` | | `/nosave on\|off\|status` | `on` blocks game saves, `off` allows them again. `status`, or nothing, only shows the switch and whether saves are blocked right now; nothing also shows the usage. |
@@ -170,7 +170,7 @@ These commands are listed by the core but run by the altify-lua plugin. Without 
 | `/perf` | | `/perf [reset]` | Shows the timings of the hooks and the worker, or resets them. |
 | `/cam` | | `/cam off \| <angle> <distance> <z> <pitch>` | Sets a fixed camera, or turns it off. |
 | `/nat` | | `/nat <native hash> [args]` | Calls a game native on your ped. For testing. |
-| `/menu` | | `/menu ...` | Menu dev commands. |
+| `/menu` | | `/menu up\|down\|left\|right\|select\|back\|open\|close\|rows \| menu goto <section> [row \| #id]` | Drives the menu as its keys do, or jumps to a section and row. |
 | `/mark` | | `/mark` | Writes a marker line in the log. |
-| `/pedtest` | | `/pedtest ...` | Person spawn test commands. |
-| `/stress` | | `/stress ...` | Stress test commands. |
+| `/pedtest` | | `/pedtest <n> [female\|male\|any] [seed] \| stop \| status` | Person spawn test commands. |
+| `/stress` | | `/stress spawn\|toggle\|reload [n] [seconds] \| status \| stop` | Stress test commands. |
