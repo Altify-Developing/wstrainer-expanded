@@ -186,6 +186,12 @@ All untested in game. Built only from game commands the trainer already uses els
 - **Key binder:** `/bind <key> <command>` (for example `/bind F9 /heal`, `/bind Num1 /car "Grotti Cheetah"`), `/unbind <key>|all`, `/binds`; Menu > Key bindings lists them. Keys: F1 to F12, Num0 to Num9, Num*, Num/, Insert, Delete, Pause. The trainer's own keys (menu, prompt, chat, first person, the map and Lua plugin keys, the menu's navigation keys) are refused, and a key the trainer takes later stops firing its binding. A bound key runs its command while the menu and the chat are closed. Up to 12, saved; Reset everything keeps them.
 - **Vehicle spawn options:** Vehicles > Spawn: sit in the new vehicle, Spawn: every upgrade fitted, Spawn: remove the car spawned before (switches, saved), or `/spawnopt inside|upgraded|replace [on|off]`. They apply to `/car`, `/givecar` and the menu's vehicle list when the real (drivable) spawn works; variant and upgrade respawns, unique looks, saved vehicle slots and the cheat spawns keep their own look and are left alone. Replace never removes a car you sit in.
 
+## Trainer parity (part 4)
+
+All untested in game. Built only from game commands and memory the trainer already uses elsewhere.
+
+- **Run and swim speed:** Player > Fast run speed (1.1x, 1.25x, 1.5x, 1.75x, 2x) and Player > Fast swim speed (1.2x, 1.5x, 1.8x, 2.1x, 2.4x), or `/runspeed <x>` and `/swimspeed <x>`. Saved. They set how fast the existing Fast run and Fast swim switches make you go; the defaults are the old fixed speeds (1.5x, 1.8x). Turning a switch off, Reset everything (which also puts the sliders back to the defaults) and unloading put the game's own speed back. Status: untested in game.
+
 ## Other additions
 
 These are described as additions in the notes. Status from the same notes:

@@ -209,6 +209,7 @@ pub fn tick(g: &Game) {
     crate::vehtune::tick();
     crate::tpx::tick();
     crate::trainerz::tick(g);
+    crate::trainerq::tick(g);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     if now < NEXT.load(Ordering::Relaxed) {
         return;
@@ -323,6 +324,7 @@ pub fn reset_all() {
     crate::trainerx::reset();
     crate::trainerfx::reset();
     crate::trainerz::reset();
+    crate::trainerq::reset();
 }
 
 /// Unload (worker stopped, script thread still open): reset and undo now, not on a later tick.
@@ -335,6 +337,7 @@ pub fn shutdown() {
     crate::trainerx::shutdown();
     crate::trainerfx::shutdown();
     crate::trainerz::shutdown();
+    crate::trainerq::shutdown();
     let undo = UNDO.swap(0, Ordering::Relaxed);
     if undo != 0 {
         crate::scriptthread::call(move || {
@@ -362,6 +365,7 @@ pub fn frame() {
     crate::trainerx::frame();
     crate::trainerfx::frame();
     crate::trainerz::frame();
+    crate::trainerq::frame();
     // last: the map camera holds time at 0 after the time scale rows had their say
 }
 
