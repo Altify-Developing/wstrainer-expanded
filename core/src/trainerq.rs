@@ -3,7 +3,7 @@
 //! Trainer extras, part 4 (ids 4440..4480, its own block; menu.rs dispatch): run and swim speed
 //! sliders for the existing Fast run and Fast swim switches; the clock set to the minute, stepped
 //! by the hour and frozen from chat; named saved positions (`named-positions.txt`); favourite
-//! vehicles with their look (`favourite-vehicles.txt`).
+//! vehicles with their look (`favourite-vehicles.txt`); chat command macros (`chat-macros.txt`).
 //! Experimental: not tested in game.
 //!
 //! Each feature is also a plain `pub fn` so chat commands can call it.
@@ -42,7 +42,9 @@ pub const POS_ROWS: usize = 12;
 pub const FAV_ADD: usize = POS0 + POS_ROWS;
 pub const FAV0: usize = FAV_ADD + 1;
 pub const FAV_ROWS: usize = 12;
-pub const END: usize = FAV0 + FAV_ROWS;
+/// Chat macros: lists them (they are made with /macro).
+pub const MACROS_ROW: usize = FAV0 + FAV_ROWS;
+pub const END: usize = MACROS_ROW + 1;
 pub const IDS: [usize; END - BASE] = {
     let mut v = [0; END - BASE];
     let mut i = 0;
@@ -716,6 +718,271 @@ fn fav_row(i: usize) -> Option<(String, Fav)> {
     (FAV0..FAV0 + FAV_ROWS).contains(&i).then(|| with_favs(|v| v.get(i - FAV0).cloned())).flatten()
 }
 
+// ---------- chat macros ----------
+
+const MACRO_FILE: &str = "chat-macros.txt";
+const MACRO_MAX: usize = 30;
+const MACRO_STEPS: usize = 20;
+/// The longest wait of one step and the most a macro may wait in all (ms).
+const WAIT_STEP_MAX: u64 = 10_000;
+const WAIT_TOTAL_MAX: u64 = 60_000;
+/// A step's command line is at most this long (the chat box takes about as much).
+const STEP_MAX: usize = 120;
+/// Words that are not macro names (they are /macro's own).
+const MACRO_WORDS: [&str; 9] = ["run", "list", "del", "delete", "remove", "stop", "show", "rm", "macro"];
+
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    /// a chat line, with its slash
+    Cmd(String),
+    /// milliseconds
+    Wait(u64),
+}
+
+/// The saved macros (name, steps), sorted by name; read from the file once.
+static MACROS: Mutex<Option<Vec<(String, Vec<Step>)>>> = Mutex::new(None);
+
+/// The macro running: its name, steps, the next step and when it may run.
+struct Running {
+    name: String,
+    steps: Vec<Step>,
+    at: usize,
+    due: std::time::Instant,
+}
+static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
+/// A macro step is running (a step cannot start a macro, whatever path it takes).
+static IN_STEP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn macro_name_ok(n: &str) -> bool {
+    (1..=NAME_MAX).contains(&n.chars().count()) && n.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-')) && !MACRO_WORDS.contains(&n.to_lowercase().as_str())
+}
+
+/// One step as typed: `wait <ms>` or a chat command (with or without its slash).
+fn parse_macro_step(t: &str) -> Result<Step, String> {
+    let t = t.trim();
+    let mut w = t.split_whitespace();
+    let first = w.next().unwrap_or("").trim_start_matches('/').to_ascii_lowercase();
+    if first == "wait" {
+        let ms = w.next().and_then(|n| n.trim_end_matches("ms").parse::<u64>().ok());
+        return match (ms, w.next()) {
+            (Some(ms), None) if (1..=WAIT_STEP_MAX).contains(&ms) => Ok(Step::Wait(ms)),
+            _ => Err(tr("wait takes 1 to 10000 ms").into()),
+        };
+    }
+    if first.is_empty() {
+        return Err(tr("a step is empty").into());
+    }
+    if matches!(first.as_str(), "macro" | "macros" | "chat") {
+        return Err(tr("a macro cannot run /macro").into());
+    }
+    if crate::chat::CONFIRM_VERBS.contains(&first.as_str()) {
+        return Err(format!("/{first}: {}", tr("commands that need the word confirm cannot be in a macro")));
+    }
+    if t.chars().count() > STEP_MAX || t.chars().any(char::is_control) {
+        return Err(tr("that command line is too long").into());
+    }
+    Ok(Step::Cmd(format!("/{}", t.trim_start_matches('/').trim())))
+}
+
+/// The steps of `cmd1 ; cmd2 ; wait 500 ; cmd3`, checked: 1..=MACRO_STEPS steps, at least one
+/// command, waits within their limits.
+fn parse_steps(body: &str) -> Result<Vec<Step>, String> {
+    let steps: Vec<Step> = body.split(';').map(str::trim).filter(|t| !t.is_empty()).map(parse_macro_step).collect::<Result<_, _>>()?;
+    if !steps.iter().any(|s| matches!(s, Step::Cmd(_))) {
+        return Err(tr("a macro needs at least one command").into());
+    }
+    if steps.len() > MACRO_STEPS {
+        return Err(tr("a macro has at most 20 steps").into());
+    }
+    if waited(&steps) > WAIT_TOTAL_MAX {
+        return Err(tr("a macro waits at most 60 s in all").into());
+    }
+    Ok(steps)
+}
+
+fn waited(steps: &[Step]) -> u64 {
+    steps.iter().map(|s| if let Step::Wait(ms) = s { *ms } else { 0 }).sum()
+}
+
+fn steps_text(steps: &[Step]) -> String {
+    steps.iter().map(|s| match s {
+        Step::Cmd(c) => c.clone(),
+        Step::Wait(ms) => format!("wait {ms}"),
+    }).collect::<Vec<_>>().join(" ; ")
+}
+
+fn macros_of(text: &str) -> Vec<(String, Vec<Step>)> {
+    let mut v: Vec<(String, Vec<Step>)> = Vec::new();
+    for l in text.lines() {
+        let Some((n, body)) = l.split_once('\t') else { continue };
+        let (n, Ok(steps)) = (n.trim(), parse_steps(body)) else { continue };
+        if macro_name_ok(n) && exact(&v, n).is_none() && v.len() < MACRO_MAX {
+            v.push((n.to_string(), steps));
+        }
+    }
+    v.sort_by_key(|e| e.0.to_lowercase());
+    v
+}
+
+fn with_macros<R>(f: impl FnOnce(&mut Vec<(String, Vec<Step>)>) -> R) -> R {
+    let mut g = MACROS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let v = g.get_or_insert_with(|| macros_of(&read_file(MACRO_FILE).unwrap_or_default()));
+    f(v)
+}
+
+fn save_macros(v: &[(String, Vec<Step>)]) -> bool {
+    if read_file(MACRO_FILE).is_err() {
+        return false;
+    }
+    let text: String = v.iter().map(|(n, st)| format!("{n}\t{}\n", steps_text(st))).collect();
+    write_file(MACRO_FILE, &text)
+}
+
+/// `/macro <name> = cmd1 ; cmd2 ; wait 500 ; cmd3`.
+fn macro_define(name: &str, body: &str) -> String {
+    let name = name.trim();
+    if !macro_name_ok(name) {
+        return tr("a macro name is 1 to 24 letters, digits, _ or -, and not run, list, del, stop or show").into();
+    }
+    let steps = match parse_steps(body) {
+        Ok(s) => s,
+        Err(e) => return format!("{} {name}: {e}", tr("macro")),
+    };
+    let n = steps.len();
+    let r = with_macros(|v| {
+        let r = put(v, name, steps, MACRO_MAX);
+        (r, r != Put::Full && save_macros(v))
+    });
+    match r {
+        (Put::Full, _) => tr("30 macros are saved: /macro del one first").into(),
+        (_, false) => tr("could not write the file").into(),
+        (r, true) => format!("{} {} {name}: {n} {}", if r == Put::Replaced { tr("replaced") } else { tr("saved") }, tr("macro"), tr("steps")),
+    }
+}
+
+/// `/macro run <name>`: starts it; its steps run one per worker tick, waits in between.
+pub fn macro_run(name: &str) -> String {
+    if IN_STEP.load(Ordering::Relaxed) {
+        return tr("a macro cannot run /macro").into();
+    }
+    let r = with_macros(|v| exact(v, name).map(|i| v[i].clone()).ok_or_else(|| pick(v, name).err().unwrap_or_default()));
+    let (n, steps) = match r {
+        Ok(m) => m,
+        Err(c) => return format!("{} {name}; {}: {}", tr("no macro named"), tr("closest"), closest_text(&c)),
+    };
+    let mut run = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(r) = run.as_ref() {
+        return format!("{} {} (/macro stop)", tr("a macro is running:"), r.name);
+    }
+    let len = steps.len();
+    *run = Some(Running { name: n.clone(), steps, at: 0, due: std::time::Instant::now() });
+    format!("{} {n}: {len} {}", tr("macro"), tr("steps"))
+}
+
+/// Stops the running macro (also /panic and unload). Its name, if one ran.
+pub(crate) fn macro_stop() -> Option<String> {
+    RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().map(|r| r.name)
+}
+
+/// What a worker tick does with the running macro: nothing yet, run a command, or it is done.
+#[derive(Debug, PartialEq)]
+enum Tick {
+    Idle,
+    Run(String),
+    Done(String),
+}
+
+/// Takes the running macro's next step when it is due: a wait moves the time on (and the next
+/// step waits for it), a command is handed back to run.
+fn macro_next(run: &mut Option<Running>, now: std::time::Instant) -> Tick {
+    loop {
+        let Some(r) = run.as_mut() else { return Tick::Idle };
+        if now < r.due {
+            return Tick::Idle;
+        }
+        let Some(step) = r.steps.get(r.at).cloned() else {
+            let name = r.name.clone();
+            *run = None;
+            return Tick::Done(name);
+        };
+        r.at += 1;
+        match step {
+            Step::Wait(ms) => r.due = now + std::time::Duration::from_millis(ms),
+            Step::Cmd(c) => return Tick::Run(c),
+        }
+    }
+}
+
+/// Worker tick (chat::tick): runs the next due step of the running macro through the chat's own
+/// path, one command a tick.
+pub fn macro_tick(g: &Game) {
+    let t = macro_next(&mut RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner), std::time::Instant::now());
+    match t {
+        Tick::Idle => {}
+        Tick::Done(n) => crate::chat::say(&format!("{} {n}: {}", tr("macro"), tr("done"))),
+        Tick::Run(line) => {
+            IN_STEP.store(true, Ordering::Relaxed);
+            crate::chat::run_shown(g, &line);
+            IN_STEP.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
+pub fn macro_list() -> String {
+    with_macros(|v| {
+        if v.is_empty() {
+            return tr("no macros (/macro <name> = cmd ; wait 500 ; cmd)").into();
+        }
+        v.iter().map(|(n, st)| format!("{n} ({})", st.len())).collect::<Vec<_>>().join(", ")
+    })
+}
+
+fn macro_show(name: &str) -> String {
+    with_macros(|v| match exact(v, name) {
+        Some(i) => format!("{} = {}", v[i].0, steps_text(&v[i].1)),
+        None => format!("{} {name}; {}: {}", tr("no macro named"), tr("closest"), closest_text(&pick(v, name).err().unwrap_or_default())),
+    })
+}
+
+fn macro_del(name: &str) -> String {
+    let r = with_macros(|v| match exact(v, name) {
+        Some(i) => {
+            let n = v.remove(i).0;
+            Ok((n, save_macros(v)))
+        }
+        None => Err(pick(v, name).err().unwrap_or_default()),
+    });
+    match r {
+        Ok((n, true)) => format!("{}: {n}", tr("removed")),
+        Ok((_, false)) => tr("could not write the file").into(),
+        Err(c) => format!("{} {name}; {}: {}", tr("no macro named"), tr("closest"), closest_text(&c)),
+    }
+}
+
+const MACRO_USAGE: &str = "usage: /macro <name> = cmd1 ; cmd2 ; wait 500 ; cmd3, /macro run|show|del <name>, /macro stop, /macro list";
+
+/// `/macro ...` with `rest` as typed (case kept).
+pub fn macro_cmd(rest: &str) -> String {
+    let rest = rest.trim();
+    if let Some((name, body)) = rest.split_once('=') {
+        return macro_define(name, body);
+    }
+    let w: Vec<&str> = rest.split_whitespace().collect();
+    match w.as_slice() {
+        [] => macro_list(),
+        [v] if v.eq_ignore_ascii_case("list") => macro_list(),
+        [v] if v.eq_ignore_ascii_case("stop") => match macro_stop() {
+            Some(n) => format!("{} {n}: {}", tr("macro"), tr("stopped")),
+            None => tr("no macro is running").into(),
+        },
+        [v, n] if v.eq_ignore_ascii_case("run") => macro_run(n),
+        [v, n] if v.eq_ignore_ascii_case("show") => macro_show(n),
+        [v, n] if ["del", "delete", "remove", "rm"].iter().any(|x| v.eq_ignore_ascii_case(x)) => macro_del(n),
+        [n] if !MACRO_WORDS.contains(&n.to_lowercase().as_str()) => macro_show(n),
+        _ => MACRO_USAGE.into(),
+    }
+}
+
 fn pos_row(i: usize) -> Option<(String, Spot)> {
     (POS0..POS0 + POS_ROWS).contains(&i).then(|| with_positions(|v| v.get(i - POS0).cloned())).flatten()
 }
@@ -752,6 +1019,7 @@ pub fn label(i: usize) -> String {
         POS_SAVE => format!("{} ({})", tr("Save where I stand as a named position"), with_positions(|v| v.len())),
         t if (POS0..POS0 + POS_ROWS).contains(&t) => pos_row(t).map_or_else(String::new, |(n, s)| if s.car { format!("{n} {}", tr("(car)")) } else { n }),
         FAV_ADD => format!("{} ({})", tr("Add this car to my favourites"), with_favs(|v| v.len())),
+        MACROS_ROW => format!("{}: {}", tr("Chat macros"), with_macros(|v| v.len())),
         t if (FAV0..FAV0 + FAV_ROWS).contains(&t) => fav_row(t).map_or_else(String::new, |(n, f)| if crate::chat::norm(&n) == crate::chat::norm(&f.look.name) { n } else { format!("{n} ({})", f.look.name) }),
         _ => String::new(),
     }
@@ -765,6 +1033,7 @@ pub fn help(i: usize) -> &'static str {
         CLOCK_BACK => tr("Moves the time of day one hour back, to the minute (/time -1h)"),
         POS_SAVE => tr("Saves where you stand (or your car) as Spot 1, Spot 2...; /pos save <name>, /pos rename, /pos del, /pos list"),
         t if (POS0..POS0 + POS_ROWS).contains(&t) => tr("Enter: go there, with your car when you are in one (/pos go <name>)"),
+        MACROS_ROW => tr("Enter lists them. /macro <name> = cmd1 ; wait 500 ; cmd2 makes one, /macro run <name> runs it; bind it with /bind"),
         FAV_ADD => tr("Keeps the car you are in or next to: model, paint, parts and plate; /fav add <name>, /fav del, /fav list"),
         t if (FAV0..FAV0 + FAV_ROWS).contains(&t) => tr("Enter: spawns this favourite in front of you with its paint, parts and plate (/fav spawn <n|name>)"),
         _ => "",
@@ -807,6 +1076,7 @@ pub fn activate(g: &Game, i: usize, fwd: bool) -> String {
             None => tr("no named position there").into(),
         },
         FAV_ADD => fav_add(g, ""),
+        MACROS_ROW => macro_list(),
         t if (FAV0..FAV0 + FAV_ROWS).contains(&t) => match fav_row(t) {
             Some((n, f)) => spawn_fav(g, &n, &f),
             None => tr("no favourite there").into(),
@@ -821,9 +1091,11 @@ pub fn reset() {
     SWIM_K.store(SWIM_DEFAULT, Ordering::Relaxed);
 }
 
-/// Unload. The run multiplier and the swim rate themselves are put back by toggles.rs and
-/// playerx.rs, which wrote them.
-pub fn shutdown() {}
+/// Unload: a running macro stops. The run multiplier and the swim rate themselves are put back by
+/// toggles.rs and playerx.rs, which wrote them.
+pub fn shutdown() {
+    macro_stop();
+}
 
 /// Worker tick (worldx::tick).
 pub fn tick(_g: &Game) {}
@@ -990,6 +1262,69 @@ mod tests {
         assert_eq!(fav_name_from("a/b (c)"), "a b c");
         assert_eq!(fav_name_from("!!!"), "Car");
         assert_eq!(fav_name_from("abcdefghijklmnopqrstuvwxyz0123").chars().count(), NAME_MAX);
+    }
+
+    #[test]
+    fn macro_steps_are_checked() {
+        assert_eq!(parse_steps("/heal ; wait 500 ; armor"), Ok(vec![Step::Cmd("/heal".into()), Step::Wait(500), Step::Cmd("/armor".into())]));
+        assert_eq!(parse_steps(" car \"Grotti Cheetah\" ;; wait 10000ms "), Ok(vec![Step::Cmd("/car \"Grotti Cheetah\"".into()), Step::Wait(10_000)]));
+        assert!(parse_steps("wait 500").is_err(), "no command");
+        assert!(parse_steps("/heal ; wait 10001").is_err(), "a step waits 10 s at most");
+        assert!(parse_steps("/heal ; wait 0").is_err());
+        assert!(parse_steps("/heal ; wait").is_err());
+        assert!(parse_steps("/heal ; wait 5 s").is_err());
+        let seven = vec!["wait 9000"; 7].join(" ; ");
+        assert!(parse_steps(&format!("/heal ; {seven}")).is_err(), "63 s in all");
+        assert!(parse_steps(&format!("/heal ; {}", vec!["wait 9000"; 6].join(" ; "))).is_ok(), "54 s");
+        assert!(parse_steps(&vec!["/heal"; 21].join(";")).is_err(), "21 steps");
+        assert!(parse_steps(&vec!["/heal"; 20].join(";")).is_ok());
+        for bad in ["/macro run x", "macro x = /heal", "/MACROS", "/chat macro run x", "/passmission confirm", "skipobj confirm"] {
+            assert!(parse_steps(bad).is_err(), "{bad}");
+        }
+        assert!(parse_steps(&format!("/me {}", "a".repeat(130))).is_err(), "too long");
+        assert!(macro_name_ok("night_run") && macro_name_ok("A-1"));
+        for bad in ["", "two words", "run", "LIST", "semi;", &"x".repeat(25)] {
+            assert!(!macro_name_ok(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn macro_lines_round_trip() {
+        let steps = parse_steps("/heal ; wait 500 ; /tp \"strip club\"").unwrap();
+        let text = format!("a\t{}\nbad line\nrun\t/heal\nB\t/heal ; /macro run a\nb\t/armor\n", steps_text(&steps));
+        let v = macros_of(&text);
+        assert_eq!(v.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["a", "b"], "a reserved name and a step that runs /macro are dropped");
+        assert_eq!(v[0].1, steps);
+    }
+
+    #[test]
+    fn macro_runner_waits_and_runs_one_command_a_tick() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let steps = parse_steps("/heal ; wait 500 ; /armor ; /god").unwrap();
+        let mut run = Some(Running { name: "m".into(), steps, at: 0, due: t0 });
+        assert_eq!(macro_next(&mut run, t0), Tick::Run("/heal".into()));
+        // the wait is taken on the next tick and the command after it waits for it
+        assert_eq!(macro_next(&mut run, t0), Tick::Idle);
+        assert_eq!(macro_next(&mut run, t0 + Duration::from_millis(499)), Tick::Idle);
+        assert_eq!(macro_next(&mut run, t0 + Duration::from_millis(500)), Tick::Run("/armor".into()));
+        assert_eq!(macro_next(&mut run, t0 + Duration::from_millis(500)), Tick::Run("/god".into()));
+        assert_eq!(macro_next(&mut run, t0 + Duration::from_millis(500)), Tick::Done("m".into()));
+        assert!(run.is_none());
+        assert_eq!(macro_next(&mut run, t0), Tick::Idle);
+    }
+
+    #[test]
+    fn macro_words() {
+        // no file in tests: defining answers that the file could not be written, the checks come first
+        assert!(macro_cmd("x y = /heal").contains("a macro name is 1 to 24"));
+        assert!(macro_cmd("stop = /heal").contains("a macro name is 1 to 24"));
+        assert!(macro_cmd("m = wait 100").contains(tr("a macro needs at least one command")));
+        assert!(macro_cmd("m = /passmission confirm").contains(tr("commands that need the word confirm cannot be in a macro")));
+        assert_eq!(macro_cmd("run a b"), MACRO_USAGE);
+        IN_STEP.store(true, Ordering::Relaxed);
+        assert_eq!(macro_run("anything"), tr("a macro cannot run /macro"), "no recursion");
+        IN_STEP.store(false, Ordering::Relaxed);
     }
 
     #[test]

@@ -198,6 +198,8 @@ All untested in game. Built only from game commands and memory the trainer alrea
 
 - **Favourite vehicles:** Vehicles > Favourite vehicles (Add this car to my favourites, then one row per favourite, the first 12 by name; Enter spawns it), or `/fav add [name]`, `/fav add model <model>`, `/fav spawn <n|name>`, `/fav del <n|name>`, `/fav list`. A favourite keeps the model and what the trainer can read back: paint, finish, the fitted parts (as the 5 saved vehicle slots do) and the plate text. Kept in `favourite-vehicles.txt` beside the settings (up to 30); Reset everything keeps them. Spawning one does not use the spawn options (as the saved vehicle slots). Status: untested in game.
 
+- **Chat macros:** `/macro <name> = cmd1 ; cmd2 ; wait 500 ; cmd3` saves a macro, `/macro run <name>` runs it, `/macro show|del <name>`, `/macro stop`, `/macro list`; Menu > Chat macros lists them. Each step goes through the normal chat command path (the same checks as a typed line). `wait` is in milliseconds, at most 10 s a step and 60 s a macro. A macro cannot run `/macro` or a command that needs `confirm`. Bindable: `/bind F9 /macro run <name>`. Kept in `chat-macros.txt` beside the settings (up to 30); Reset everything keeps them. Status: untested in game.
+
 ## Other additions
 
 These are described as additions in the notes. Status from the same notes:
