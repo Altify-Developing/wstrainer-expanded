@@ -8,7 +8,7 @@ Read the warnings first.
 
 - **Not during a mission.** Every way in (the menu, random and auto starts, `event start`, `event go`, `event tp`, `event tpstart`, `event back`, `event <name>` and spot visits) refuses while a mission runs. Add `force` as the last word to do it anyway. Do not do that in a mission you care about.
 - **Saves are blocked while an event runs.** A save request followed each yard sale start in testing. Game saves are now blocked from the moment an event start arms until the event is let go (it ends, `event stop`, you go more than 250 m away, 20 minutes, or unload), and for 60 seconds after that. The same holds for event programs started with `event <name>`. If the save blocker cannot be installed, no event is started. Keep a backup of your saves anyway: a save queued before the start is not undone.
-- **It may teleport you.** A start point more than 120 m away moves you to a road about 80 m short of it.
+- **It may teleport you.** A start point more than 120 m away moves you to a road about 80 m short of it. `event back` takes you back to where you were; every reply that moved you says so.
 - **Results are mostly from the log.** In round 16 the game window was minimized. A "pass" means the event's script ran and script people or vehicles stood at its point. Nothing was judged by eye except the yard sale (round 14).
 - **`force` is not tested in game.** Its cooldown lift and restore never ran live.
 - Earlier builds crashed the game on some far teleports. That was fixed, but treat this feature as experimental.
@@ -42,7 +42,9 @@ Type these in the chat box (`/event ...`) or as a line in `devcmd.txt`. Write `s
 | `event random` | Starts a random event near you, like the menu row. |
 | `event auto <minutes>` | Starts a random event every N minutes. 0 turns it off. |
 | `event info <name>` | Name, program, info and known spots of one event. |
-| `event tp <name>` | Teleports you to the next known spot of an event. |
+| `event tp <name> [force]` | Teleports you to the next known spot of an event. |
+| `event go <name> [force]` / `event tpstart <name> [force]` | Teleport to a spot, then watch for the game to start it / start its program there. |
+| `event back [force]` | Takes you (and the vehicle you are in) back to where you were before the first event teleport. Several starts in a row go back to where the first one began. |
 
 How a name is found: the exact program or friendly name (any case; spaces and punctuation do not count, and a name in quotes is one word), or the start of a name when only one event fits, or the `0x` hash of an unnamed program. Anything else starts nothing: the answer names the three closest events. A command word (`tp`, `go`, `stop` ...) is never read as a name, so `event tp` with the name left out shows the usage.
 

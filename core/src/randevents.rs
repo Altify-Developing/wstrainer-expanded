@@ -431,7 +431,45 @@ pub fn to_spot(g: &Game, i: usize) -> Result<String, String> {
         return Err(format!("{name}: {}{}", tr("no spot known (eventspots.txt)"), need(i).map(|n| format!("; {}: {}", tr("needs"), need_name(n))).unwrap_or_default()));
     }
     let k = next_spot(i, s.len());
-    Ok(crate::teleports::to_point(g, s[k], &format!("{name} {}", tr("spot {n} of {total}").replacen("{n}", &(k + 1).to_string(), 1).replacen("{total}", &s.len().to_string(), 1))))
+    remember_here(g);
+    Ok(format!("{}; {}", crate::teleports::to_point(g, s[k], &format!("{name} {}", tr("spot {n} of {total}").replacen("{n}", &(k + 1).to_string(), 1).replacen("{total}", &s.len().to_string(), 1))), back_note()))
+}
+
+/// Where the player was before the first event teleport since the last `event back` (None:
+/// no event has moved them).
+static BACK: Mutex<Option<[f32; 3]>> = Mutex::new(None);
+
+/// Before an event moves the player: keeps where they are, unless a place is kept already, so
+/// several starts in a row go back to where the first one began.
+pub(crate) fn remember_here(g: &Game) {
+    if let Some(p) = crate::game::player_ped(g).ok().and_then(crate::game::world_position) {
+        remember(p);
+    }
+}
+
+fn remember(p: [f32; 3]) {
+    if p.iter().all(|v| v.is_finite()) {
+        BACK.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert(p);
+    }
+}
+
+/// The reply text's pointer to `event back`, after every event teleport.
+pub(crate) fn back_note() -> &'static str {
+    tr("event back takes you back")
+}
+
+/// `event back`: to where the player was before the first event teleport, with the vehicle they
+/// are in. The place is let go once there; a failed teleport keeps it for another try.
+fn back(g: &Game, force: bool) -> String {
+    if let Err(e) = mission_guard("event back", force) {
+        return e;
+    }
+    let Some(p) = BACK.lock().unwrap_or_else(|p| p.into_inner()).take() else { return tr("no place to go back to: no event has moved you").into() };
+    let out = crate::teleports::to_point(g, p, tr("where you were before the event"));
+    if out == tr("teleport failed") || out == tr("no player") {
+        remember(p);
+    }
+    out
 }
 
 /// The one mission check of every way an event is started or reached: menu rows, random and auto
@@ -1044,7 +1082,8 @@ pub fn go(g: &Game, i: usize, force: bool) -> String {
                 return e;
             }
             let k = next_spot(i, alt.len());
-            crate::teleports::to_point(g, alt[k].1, &format!("{name} ({})", alt[k].0))
+            remember_here(g);
+            format!("{}; {}", crate::teleports::to_point(g, alt[k].1, &format!("{name} ({})", alt[k].0)), back_note())
         }
     };
     let t0 = Instant::now();
@@ -1097,6 +1136,7 @@ fn visit(g: &Game, i: usize, force: bool) -> String {
         return format!("{prog}: none of its definitions is loaded and no spot is known");
     }
     let k = next_spot(i, s.len());
+    remember_here(g);
     let moved = crate::teleports::to_point_short(g, s[k], VISIT_SHORT, &format!("{name} {}", tr("spot {n} of {total}").replacen("{n}", &(k + 1).to_string(), 1).replacen("{total}", &s.len().to_string(), 1)));
     let want: Vec<u64> = std::iter::once(u64::from(program_hash(prog))).chain(HOSTED.iter().filter(|h| h.0 == prog).map(|h| u64::from(h.1))).collect();
     let t0 = Instant::now();
@@ -1109,8 +1149,8 @@ fn visit(g: &Game, i: usize, force: bool) -> String {
     }
     let scene = crate::eventlaunch::scene(g, VISIT_SHORT, Some([s[k][0], s[k][1]]));
     let out = match seen {
-        Some((h, v)) => format!("{moved}; {} running (thread {v:?}) after {:.1} s; {scene}", program_name(h as u32), t0.elapsed().as_secs_f32()),
-        None => format!("{moved}; none of its scripts within 20 s (the game starts this one itself, try the next spot or another hour); {scene}"),
+        Some((h, v)) => format!("{moved}; {} running (thread {v:?}) after {:.1} s; {scene}; {}", program_name(h as u32), t0.elapsed().as_secs_f32(), back_note()),
+        None => format!("{moved}; none of its scripts within 20 s (the game starts this one itself, try the next spot or another hour); {scene}; {}", back_note()),
     };
     log!("events: visit {prog}: {out}");
     out
@@ -1240,6 +1280,8 @@ enum Act {
     Go { i: usize, force: bool },
     Tp { i: usize, force: bool },
     TpStart { i: usize, force: bool },
+    /// `event back`: to where the first event teleport took the player from.
+    Back { force: bool },
     /// Nothing is done: this is the answer (an unknown name, a bad argument).
     Say(String),
     /// A read-only command (or the usage): run_line's own table.
@@ -1280,6 +1322,7 @@ fn plan(w: &[&str]) -> Act {
             let force = !f.is_empty();
             resolve(name).map_or_else(Act::Say, |i| Act::TpStart { i, force })
         }
+        ["event", "back", f @ ..] if is_force(f) => Act::Back { force: !f.is_empty() },
         // a command word with the wrong arguments: the usage, never a start
         ["event", c, ..] if SUBCOMMANDS.contains(c) => Act::Other,
         ["event", name, rest @ ..] => {
@@ -1309,6 +1352,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
         Act::Launch { i, label, h, nth, force } => return launch(g, i, &label, h, nth, force, None),
         Act::Go { i, force } => return go(g, i, force),
         Act::Tp { i, force } => return tp(g, i, force),
+        Act::Back { force } => return back(g, force),
         Act::TpStart { i, force } => {
             return match mission_guard(EVENTS[i].0, force).and_then(|()| to_spot(g, i)) {
                 Ok(s) => {
@@ -1382,7 +1426,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             }
             Err(e) => e.into(),
         },
-        _ => "usage: event list|stop|running [all]|scene [m [x y]]|spots|random|auto <min>|info <name>|tp <name> [force]|tpstart <name> [force]|go <name> [force]|entries <name>|defs [name|0x hash|near [m]]|map <name>|start <name|0x hash> [which] [force]|<name> [entry, decimal or 0x hex] [force]".into(),
+        _ => "usage: event list|stop|running [all]|scene [m [x y]]|spots|random|auto <min>|info <name>|tp <name> [force]|tpstart <name> [force]|go <name> [force]|back [force]|entries <name>|defs [name|0x hash|near [m]]|map <name>|start <name|0x hash> [which] [force]|<name> [entry, decimal or 0x hex] [force]".into(),
     }
 }
 
@@ -1462,12 +1506,36 @@ mod tests {
         assert!(is_force(&[]) && is_force(&["force"]) && !is_force(&["now"]) && !is_force(&["force", "x"]));
         // every start and teleport goes through mission_guard (a source check, as the game is not here)
         let src = include_str!("randevents.rs");
-        for f in ["pub fn start(", "pub fn go(", "fn visit(", "fn tp(", "fn start_bg(", "fn go_bg("] {
+        for f in ["pub fn start(", "pub fn go(", "fn visit(", "fn tp(", "fn start_bg(", "fn go_bg(", "fn back("] {
             let at = src.find(f).unwrap_or_else(|| panic!("{f}"));
             let body = &src[at..at + src[at..].find("\n}").unwrap()];
             assert!(body.contains("mission_guard("), "{f} has no mission check");
         }
         assert!(include_str!("eventlaunch.rs").contains("crate::randevents::mission_guard(name, force)?"));
+    }
+
+    #[test]
+    fn back_goes_to_where_the_first_event_teleport_began() {
+        use super::{Act, BACK, plan, remember};
+        assert_eq!(plan(&["event", "back"]), Act::Back { force: false });
+        assert_eq!(plan(&["event", "back", "force"]), Act::Back { force: true });
+        assert_eq!(plan(&["event", "back", "now"]), Act::Other, "the usage");
+        let take = || BACK.lock().unwrap().take();
+        take();
+        remember([1.0, 2.0, 3.0]);
+        remember([9.0, 9.0, 9.0]);
+        assert_eq!(take(), Some([1.0, 2.0, 3.0]), "the first start's place is kept");
+        assert_eq!(take(), None, "let go once used");
+        remember([f32::NAN, 0.0, 0.0]);
+        assert_eq!(take(), None);
+        // every event teleport keeps the place first and says how to come back
+        let src = include_str!("randevents.rs");
+        for f in ["pub fn to_spot(", "fn visit("] {
+            let at = src.find(f).unwrap();
+            let body = &src[at..at + src[at..].find("\n}").unwrap()];
+            assert!(body.contains("remember_here(g)") && body.contains("back_note()"), "{f}");
+        }
+        assert!(include_str!("eventlaunch.rs").contains("crate::randevents::remember_here(g);"));
     }
 
     #[test]
