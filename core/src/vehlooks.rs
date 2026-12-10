@@ -141,6 +141,10 @@ pub fn plate_cmd(g: &Game, rest: &str) -> String {
     let Some(v) = car(g) else { return tr("get in or next to a car first").into() };
     let g = *g;
     crate::gamethread::call(move || unsafe {
+        // the car was found on the worker: on the game thread it can be gone, or its slot reused
+        if !crate::spawn::is_live_vehicle(&g, v) {
+            return "plate: the car is gone".to_string();
+        }
         let comp_of: unsafe extern "system" fn(u32) -> u64 = std::mem::transmute(g.base + COMP_OF);
         let comp = comp_of(crate::mem::read::<u32>(v + 0x9c).unwrap_or(0));
         if !crate::mem::ptr_ok(comp) {
