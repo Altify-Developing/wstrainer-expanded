@@ -565,6 +565,7 @@ pub fn reset_auto() {
 /// Worker tick: the auto random event.
 pub fn tick(g: &Game) {
     crate::eventlaunch::tick(g);
+    saves_tick(g);
     refresh_places(g);
     let m = AUTO_MIN.load(Ordering::Relaxed);
     if m == 0 || crate::stopping() {
@@ -778,8 +779,15 @@ pub fn start(g: &Game, i: usize, stack: u64, force: bool) -> String {
     if crate::stopping() {
         return format!("{name}: {}", tr("unloading, not started"));
     }
+    // a forced program start blocks game saves while it runs: without the save hooks, no start
+    if !crate::nosave::install() {
+        return format!("{name}: {}", tr("not done: the save blocker could not be installed, so nothing was changed"));
+    }
     // Always the game's sequence: request, then START as its continuation (request_and_start).
-    let r = match request_and_start(g, h, stack, "events", move |t| started().push((i, t))) {
+    let r = match request_and_start(g, h, stack, "events", move |t| {
+        started().push((i, t));
+        hold_saves();
+    }) {
         Ok(t) => Some(t),
         Err(e) => return format!("{name}: {e}"),
     };
@@ -812,9 +820,61 @@ pub fn stop_all(g: Option<&Game>) -> String {
         }
         n
     });
+    if r.is_some() {
+        let_go_of_saves("event stop");
+    }
     match r {
         Some(n) => tr("stopped {n} event(s)").replacen("{n}", &(n + usize::from(let_go && n == 0)).to_string(), 1),
         None => tr("events not stopped, script thread busy ({n} kept)").replacen("{n}", &started().len().to_string(), 1),
+    }
+}
+
+/// When the save hold for the programs we started went up (None: not held).
+static SAVES_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+/// The longest the programs' save hold lasts, as eventlaunch's hold on an instance.
+const SAVES_FOR: Duration = Duration::from_secs(20 * 60);
+
+/// A program we started runs: game saves blocked until it ends, `event stop`, unload or SAVES_FOR.
+fn hold_saves() {
+    match crate::nosave::hold_for_event(crate::nosave::EVENT_PROGRAMS, true, 0) {
+        Ok(()) => {
+            SAVES_SINCE.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Instant::now);
+        }
+        Err(e) => log!("events: {e}"),
+    }
+}
+
+fn let_go_of_saves(why: &str) {
+    if SAVES_SINCE.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() || crate::nosave::event_held(crate::nosave::EVENT_PROGRAMS) {
+        log!("events: save hold for started programs let go: {why}");
+    }
+    let _ = crate::nosave::hold_for_event(crate::nosave::EVENT_PROGRAMS, false, crate::eventlaunch::SAVE_GRACE);
+}
+
+/// Why the programs' save hold should end now (pure): `listed` programs on the started list,
+/// `live` of them still running (None: the threads cannot be read in this build).
+fn saves_hold_over(listed: usize, live: Option<usize>, age: Duration) -> Option<&'static str> {
+    if listed == 0 {
+        Some("no started program left")
+    } else if live == Some(0) {
+        Some("the started programs ended")
+    } else if age >= SAVES_FOR {
+        Some("time is up")
+    } else {
+        None
+    }
+}
+
+/// Worker tick: ends the programs' save hold once nothing we started runs.
+fn saves_tick(g: &Game) {
+    if !crate::nosave::event_held(crate::nosave::EVENT_PROGRAMS) {
+        return;
+    }
+    let ids: Vec<u64> = started().iter().map(|s| s.1).collect();
+    let live = all_threads(g).map(|t| ids.iter().filter(|&&id| t.iter().any(|t| u64::from(t.0) == id)).count());
+    let age = SAVES_SINCE.lock().unwrap_or_else(|p| p.into_inner()).map_or(Duration::ZERO, |t| t.elapsed());
+    if let Some(why) = saves_hold_over(ids.len(), live, age) {
+        let_go_of_saves(why);
     }
 }
 
@@ -1003,6 +1063,7 @@ pub fn go(g: &Game, i: usize, force: bool) -> String {
     let out = match seen {
         Some(v) => {
             started().extend(v.iter().map(|&t| (i, u64::from(t))));
+            hold_saves();
             format!("{tp}; {name} running (thread {v:?}) after {:.1} s", t0.elapsed().as_secs_f32())
         }
         None if threads_of(g, h).is_none() => format!("{tp}; {name}: cannot watch threads in this game build"),
@@ -1407,6 +1468,27 @@ mod tests {
             assert!(body.contains("mission_guard("), "{f} has no mission check");
         }
         assert!(include_str!("eventlaunch.rs").contains("crate::randevents::mission_guard(name, force)?"));
+    }
+
+    #[test]
+    fn started_programs_hold_saves_until_they_end() {
+        use super::{SAVES_FOR, saves_hold_over};
+        use std::time::Duration;
+        let s = Duration::from_secs;
+        assert_eq!(saves_hold_over(1, Some(1), s(5)), None);
+        assert_eq!(saves_hold_over(2, None, s(60)), None, "threads unreadable: kept until stop or timeout");
+        assert!(saves_hold_over(0, None, s(5)).is_some(), "event stop emptied the list");
+        assert!(saves_hold_over(2, Some(0), s(5)).is_some(), "they ended by themselves");
+        assert!(saves_hold_over(1, Some(1), SAVES_FOR).is_some(), "time is up");
+        // every start path that can leave a program running puts the hold up, and stop lets go
+        let src = include_str!("randevents.rs");
+        assert_eq!(src.lines().filter(|l| l.trim() == "hold_saves();").count(), 2, "the program start and go");
+        let stop = &src[src.find("pub fn stop_all(").unwrap()..];
+        assert!(stop[..stop.find("\n}").unwrap()].contains("let_go_of_saves("));
+        let el = include_str!("eventlaunch.rs");
+        assert!(el.contains("hold_for_event(crate::nosave::EVENT_INSTANCE, true, 0)"));
+        let rel = &el[el.find("pub(crate) fn release(").unwrap()..];
+        assert!(rel[..rel.find("\n}").unwrap()].contains("hold_for_event(crate::nosave::EVENT_INSTANCE, false"));
     }
 
     #[test]
