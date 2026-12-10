@@ -49,25 +49,25 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 110] = [
+const COMMANDS: [&str; 112] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "callcar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "face", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
     "passmission", "skipobj", "unlock", "maxskills", "nosave", "freeroam", "perf",
     // dev verbs (bodyscale::run_line, director, moves, ...)
-    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds", "spawnopt", "runspeed", "swimspeed", "pos", "fav", "macro", "panic",
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds", "spawnopt", "runspeed", "swimspeed", "pos", "fav", "macro", "panic", "outfit", "profile",
 ];
 
 const HELP: [&str; 10] = [
     "/passmission confirm, /skipobj confirm, /unlock map|skills, /maxskills, /nosave on|off|status (block game saves), /freeroam on|off, /perf [reset]",
-    "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
-    "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /fav add|spawn|del|list, /spawnopt, /callcar [list|n], /dv, /fix, /clean, /flip",
+    "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /emote, /emotes [filter], /dance, /pose, /scene, /walk <style>, /mood <x>",
+    "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /fav add|spawn|del|list, /spawnopt, /callcar [list|n], /dv, /fix, /clean, /dirty, /flip, /objective",
     "/panic (stops every trainer effect now), /heal, /armor, /god, /revive, /wanted <0-5> [hold], /noclip, /freeze, /weather <type>, /time <hh[:mm]>|+1h|-1h|freeze on|off, /giveweapon, /ammo, /runspeed <1.1-2>, /swimspeed <1.2-2.4>",
-    "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
-    "/bind <key> <command>, /unbind <key>, /binds, /macro <name> = cmd ; wait 500 ; cmd, /macro run|del <name>, /macro list, /me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
+    "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /outfit save|load|del <name>, /outfit rename <old> <new>, /outfit list, /spawnped <model>, /event, /rob, /combat",
+    "/help [page|command], /help search <word>, /bind <key> <command>, /unbind <key>, /binds, /profile save|load|del <name>, /profile list, /macro <name> = cmd ; wait 500 ; cmd, /macro run|del <name>, /macro list, /me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /detach <n|hash>, /clear, /chatkey slash|t",
     "/flip auto, /loadout save|load|name <n>, /loadout list, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /seat [n], /door <door>, /cruise [km/h], /speedo both|kmh|mph, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
     "/sky, /skyv (300 m up; in vehicle), /tpv [x y z [heading]] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /lastcar, /pos save|go|del <name>, /pos rename <old> <new>, /pos list, /map (Altify M.A.P)",
     "/lua <code> (one line of Lua), /luarun <file> (scripts/<file>.lua), /luastop, /luaconsole (the Lua console window, F4)",
-    "anything else runs as a dev command: /act, /group, /dir, /cam, /nat, /menu, /restore ...",
+    "anything else runs as a dev command: /act, /group, /move, /dir, /cam, /nat, /menu, /handling, /vehicle mods, /heading, /playas, /pedtest, /stress, /mark, /restore ...",
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -706,6 +706,7 @@ fn run(g: &Game, line: &str) -> String {
         ("heal", _) => row(g, "Heal"),
         ("armor" | "armour", _) => row(g, "Armor"),
         ("god", _) => row(g, "Invincible (god mode)"),
+        ("objective", []) => row(g, "To mission objective"),
         ("revive", _) => match me(g) {
             Some((ped, ..)) if crate::player::heal(g, ped) => "revived: full health".into(),
             Some(_) => "could not heal".into(),
@@ -798,6 +799,8 @@ fn run(g: &Game, line: &str) -> String {
         ("fav" | "favs" | "favourite" | "favorite", _) => crate::trainerq::fav_cmd(g, rest),
         ("macro" | "macros", _) => crate::trainerq::macro_cmd(rest),
         ("panic", _) => crate::trainerq::panic(g),
+        ("outfit" | "outfits", _) => crate::trainerp::outfit_cmd(g, rest),
+        ("profile" | "profiles", _) => crate::trainerp::profile_cmd(rest),
         ("runspeed", _) => crate::trainerq::speed_cmd(false, rest),
         ("swimspeed", _) => crate::trainerq::speed_cmd(true, rest),
         ("attach", [] | ["list"]) => crate::weaponmods::devcmd(&["attach", "list"]),
@@ -904,11 +907,12 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["height"], "/height <k> | partner <k> | selected <k> | near <k> | off"),
     (&["undress"], "/undress"),
     (&["dress"], "/dress: back into your clothes"),
+    (&["outfit", "outfits"], "/outfit save|load|del <name>, /outfit rename <old> <new>, /outfit list: named outfits, kept per character (quote names with spaces; one saved on another character is not put on)"),
     (&["walk"], "/walk <style>: no style lists them"),
     (&["mood"], "/mood <mood>: no mood lists them"),
-    (&["event"], "/event list | start <name> | stop ..."),
-    (&["rob"], "/rob list | start <name> | stop ..."),
-    (&["combat"], "/combat ...: the combat dev commands"),
+    (&["event"], "/event list|stop|running [all]|scene [m [x y]]|spots|random|auto <min>|info <name>|tp <name> [force]|tpstart <name> [force]|go <name> [force]|back [force]|entries <name>|defs [name|0x hash|near [m]]|map <name>|start <name|0x hash> [which] [force]|<name> [entry, decimal or 0x hex] [force]: the game's random events"),
+    (&["rob"], "/rob list|check|status|stop|keep <n>|start <program> [stack] [force]|sched off|sched every <min>|sched hour <h>|sched now|pick rotate|random|<program>|cooldown <min>|reset [program]|tp <program> [force]: robberies"),
+    (&["combat"], "/combat status | on|off <aimbot|cops|trigger|oneshot|rapid|norecoil|gravity|delete|force|teleport> | bone head|chest | targets hostile|all | fov <0-4> | smooth <0-4> | aim: the combat options"),
     (&["me"], "/me <text>: an action line"),
     (&["ooc"], "/ooc <text>: an out of character line"),
     (&["report"], "/report <text>: noted in the worldsmith log"),
@@ -933,20 +937,20 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["perf"], "/perf [reset]: timings of the hooks and the worker"),
     (&["act"], "/act <name> [all] | <dance family> ..."),
     (&["group"], "/group <activity> | list"),
-    (&["move"], "/move ...: the move dev commands"),
+    (&["move"], "/move <name> [speed] | move stop | move list | move probe: a custom workout move on you (speed 0.25 to 3; list names the moves)"),
     (&["restore"], "/restore: puts every changed outfit back"),
     (&["dir"], "/dir list | ...: the Director dev commands"),
     (&["cam"], "/cam off | <angle> <distance> <z> <pitch>"),
     (&["nat"], "/nat <native hash> [args]: calls a native on your ped"),
-    (&["menu"], "/menu ...: the menu dev commands"),
+    (&["menu"], "/menu up|down|left|right|select|back|open|close|rows | menu goto <section> [row | #id]: drives the menu as its keys do"),
     (&["heading"], "/heading <degrees>"),
     (&["playas"], "/playas <model hex> <name>"),
-    (&["handling"], "/handling ...: the handling dev commands"),
+    (&["handling"], "/handling chain | handling dump | handling gears [set <i> <ratio> | preset close|long|stock] [dry] | handling diff save <tag> | handling diff <a> <b|now> | handling diff list | handling verify <field|Part+0xOFF|all> | handling preset list | handling preset <name> [dry] | handling preset stock | handling fields [page] | handling file save [tag] | handling file load [tag] [dry] | handling file list"),
     (&["vehicle"], "/vehicle mods ..."),
     (&["mark"], "/mark: a marker line in the log"),
-    (&["pedtest"], "/pedtest ..."),
-    (&["stress"], "/stress ..."),
-    (&["objective"], "/objective ..."),
+    (&["pedtest"], "/pedtest <n> [female|male|any] [seed] | stop | status"),
+    (&["stress"], "/stress spawn|toggle|reload [n] [seconds] | status | stop"),
+    (&["objective"], "/objective: to the mission objective (as /tp objective)"),
     (&["attach"], "/attach [list|<n|hash>]: a mod on the weapon in your hand"),
     (&["detach"], "/detach <n|hash>: takes a mod off the weapon in your hand"),
     (&["loadout"], "/loadout save|load <1-3>, /loadout name <1-3> [text] (no text clears it), /loadout list"),
@@ -964,6 +968,7 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["bind"], "/bind <key> <command>: the key (F1-F12, Num0-Num9, Insert, Delete, Pause...) runs the chat command; not the trainer's own keys"),
     (&["unbind"], "/unbind <key>|all: removes a key binding"),
     (&["binds"], "/binds: lists the key bindings"),
+    (&["profile", "profiles"], "/profile save|load|del <name>, /profile list: settings profiles, the safe switches and sliders only (vehicle switches, speedometer, HUD, spawn options, run, swim and fly speed, field of view, key bindings)"),
     (&["panic"], "/panic: stops actions, poses, events and robberies the trainer started, racers, cruise control, a running macro and the unsaved effects at once; saved switches, god mode and body sizes stay"),
     (&["macro", "macros"], "/macro <name> = cmd1 ; cmd2 ; wait 500 ; cmd3 (wait in ms, up to 10 s a step, 60 s a macro), /macro run|show|del <name>, /macro stop, /macro list"),
     (&["speedo"], "/speedo [both|kmh|mph]: what the speedometer shows (saved)"),
@@ -1286,6 +1291,50 @@ mod tests {
                 assert!(seen.insert(*n), "{n} has two usage lines");
             }
         }
+    }
+
+    #[test]
+    fn every_command_is_on_a_help_page() {
+        let all: usize = HELP.iter().map(|l| wrap(l).len()).sum();
+        let shown: String = (1..=all.div_ceil(HELP_PAGE_LINES)).map(|n| help_page(n, &[])).collect::<Vec<_>>().join("\n");
+        let on_page = |c: &str| {
+            let tag = format!("/{c}");
+            shown.match_indices(&tag).any(|(i, _)| !shown[i + tag.len()..].starts_with(|ch: char| ch.is_ascii_lowercase()))
+        };
+        for c in COMMANDS {
+            assert!(on_page(c), "/{c} is on no /help page");
+        }
+        // this week's commands, named so a later edit of COMMANDS cannot drop one quietly
+        for c in ["seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds", "spawnopt", "runspeed", "swimspeed", "time", "pos", "fav", "macro", "panic", "outfit", "profile"] {
+            assert!(COMMANDS.contains(&c) && on_page(c) && !help_for(c).starts_with("unknown"), "/{c}");
+        }
+    }
+
+    #[test]
+    fn dev_command_usage_is_the_parsers_own() {
+        // /help for the dev commands shows what their parsers take, word for word
+        for (cmd, parser) in [
+            ("move", crate::moves::USAGE),
+            ("menu", crate::menu::DEV_USAGE),
+            ("handling", crate::handling_vi::USAGE),
+            ("handling", crate::handling_lab::USAGE),
+            ("handling", crate::handling_file::USAGE),
+            ("pedtest", crate::pedtest::USAGE),
+            ("stress", crate::stress::USAGE),
+            ("combat", crate::combat::USAGE),
+            ("event", crate::events::USAGE),
+            ("rob", crate::robbery::USAGE),
+        ] {
+            let u = help_for(cmd);
+            assert!(u.starts_with(&format!("/{parser}")) || u.contains(&format!(" | {parser}")), "/help {cmd}: {u} does not hold {parser}");
+        }
+        for cmd in ["move", "menu", "handling", "pedtest", "stress", "objective", "combat", "event", "rob"] {
+            let u = help_for(cmd);
+            assert!(!u.contains("...") && !u.contains("dev commands"), "/help {cmd} is still a placeholder: {u}");
+        }
+        // /objective has no parser of its own: it is the To mission objective row
+        let src = include_str!("chat.rs");
+        assert!(src.contains(concat!("(\"objective\", []) => row(g, \"To mission", " objective\"),")));
     }
 
     #[test]

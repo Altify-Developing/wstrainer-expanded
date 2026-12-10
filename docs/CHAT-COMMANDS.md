@@ -11,6 +11,7 @@ Notes:
 - A word the chat does not know is run as a dev command line (the same lines `devcmd.txt` takes). If nothing handles it, the chat answers `unknown command`.
 - Plugins add their own commands (for example `/host` and `/join` from Altify MP). `/help` lists them at the end.
 - Status of each feature (verified in game, by log only, or untested) is in [FEATURES.md](FEATURES.md).
+- The first time the menu opens after an update, a three line tip points at `/help`, `/help search` and these docs. It shows once per version.
 
 ## Chat and help
 
@@ -22,6 +23,7 @@ Notes:
 | `/bind` | | `/bind <key> <command>` | Binds a chat command to a key: F1 to F12, Num0 to Num9, Num*, Num/, Insert, Delete, Pause. The key runs the command while the menu and the chat are closed. The trainer's own keys (menu, prompt, chat, first person, map and Lua keys, and the menu's navigation keys Num8, Num2, Num4, Num6, Num5, Num0, Home, End, Page Up, Page Down) are refused. Up to 12, saved. |
 | `/unbind` | | `/unbind <key>\|all` | Removes a key binding, or all of them. |
 | `/binds` | | `/binds` | Lists the key bindings. |
+| `/profile` | `/profiles` | `/profile save\|load\|del <name>`, `/profile list` | Settings profiles, kept in `settings-profiles.txt` beside the settings (up to 20; Reset everything keeps them). A profile holds only harmless switches and sliders: Unlimited nitrous, Invincible vehicle, Auto-repair vehicle, Always clean vehicle, Infinite fuel, Speedometer and its units, Fast run, Hide HUD, No black bars, Hide prompts, Coordinates & FPS, the spawn options, run, swim and fly speed, field of view, No camera shake and the key bindings. It never holds body sizes, face, height, partner or Play as, god mode, never wanted or the wanted hold, save blocking, freeroam, language, multiplayer or plugin settings, or the event and robbery schedulers; such lines in a hand edited file are dropped. `load` sets each value through its own setter (the key bindings in it replace yours) and says how many were applied. `load` and `del` take the exact name only; a typo lists the closest names. Also Menu > Settings profiles. |
 | `/macro` | `/macros` | `/macro <name> = cmd1 ; cmd2 ; wait 500 ; cmd3`, `/macro run\|show\|del <name>`, `/macro stop`, `/macro list` | Chat command macros, kept in `chat-macros.txt` beside the settings (up to 30, 20 steps each; Reset everything keeps them). Steps are split by `;` and run one after another through the normal chat command path, the same as typed lines. `wait <ms>` pauses 1 to 10000 ms; a macro waits at most 60 s in all. A step cannot run `/macro` (no macro inside a macro) or a command that needs the word `confirm` (`/passmission`, `/skipobj`). One macro runs at a time; `/macro stop` and `/panic` stop it. `/macro <name>` alone shows its steps. Names: 1 to 24 letters, digits, `_` or `-`. Bind one to a key with `/bind F9 /macro run <name>`. |
 | `/me` | | `/me <text>` | Shows an action line. |
 | `/ooc` | | `/ooc <text>` | Shows an out of character line. |
@@ -41,7 +43,7 @@ Notes:
 | `/mood` | | `/mood <mood>` | Sets your facial mood. No mood lists them. |
 | `/act` | | `/act <name> [all] \| <dance family> ...` | Plays a game animation by name, on you or on everyone near. |
 | `/group` | | `/group <activity> \| list` | Starts a group activity with the nearest people. |
-| `/move` | | `/move ...` | Dev commands for the custom moves. |
+| `/move` | | `/move <name> [speed] \| move stop \| move list \| move probe` | A custom workout move on you (`list` names them; speed 0.25 to 3), stop it, or show the skeleton hook's last report (`probe`). |
 
 ## Teleports and map
 
@@ -82,7 +84,7 @@ Notes:
 | `/speedo` | | `/speedo [both\|kmh\|mph]` | Sets what the speedometer shows: km/h with mph below (both), km/h only or mph only. Saved. Nothing shows the setting. |
 | `/plate` | | `/plate [text]` | Shows your car's plate, or sets it to 1 to 8 letters, digits or spaces. |
 | `/gears` | | `/gears [list\|set <i> <r>\|preset close\|long\|stock]` | Shows the gearbox of your car. `set` and `preset` change only the car you sit in (checked in game on two cars of one model); `preset stock` puts the model's ratios back. |
-| `/handling` | | `/handling ...` | Dev commands for vehicle handling. |
+| `/handling` | | `/handling chain \| handling dump \| handling gears [set <i> <ratio> \| preset close\|long\|stock] [dry] \| handling diff save <tag> \| handling diff <a> <b\|now> \| handling diff list \| handling verify <field\|Part+0xOFF\|all> \| handling preset list \| handling preset <name> [dry] \| handling preset stock \| handling fields [page] \| handling file save [tag] \| handling file load [tag] [dry] \| handling file list` | Dev commands for vehicle handling: read and log the car's handling, gear ratios, snapshots, diffs and presets. |
 | `/vehicle` | | `/vehicle mods ...` | Dev commands for vehicle mods. |
 | `/racers` | `/streetrace` | `/racers <1-4> [cruise\|race\|chase] [100-800] \| clear` | Spawns 1 to 4 street racers at 100 to 800 m, or removes them. |
 
@@ -106,6 +108,7 @@ Notes:
 | `/height` | | `/height <k> \| partner <k> \| selected <k> \| near <k> \| off` | Sets a height factor for you, your partner, the selected or nearest person, or turns it off. |
 | `/undress` | | `/undress` | Takes your clothes off. |
 | `/dress` | | `/dress` | Puts your clothes back on. |
+| `/outfit` | `/outfits` | `/outfit save\|load\|del <name>`, `/outfit rename <old> <new>`, `/outfit list` | Named outfits, kept in `named-outfits.txt` beside the settings (up to 40; Reset everything keeps them). `save` keeps every piece you wear now (body parts left out) with the character you are; the same name again replaces it. `load` puts the pieces on and then takes off whatever you wear that is not in the outfit; it is refused on another character than the one it was saved on, and while your clothes are off (`/dress` first). `load`, `del` and `rename` take the exact name only; a typo lists the closest names. `list` marks outfits saved on another character. Quote names with spaces. Names: 1 to 24 letters, digits, spaces, `_`, `-`, `.`. Also Character & body > Clothes > Named outfits. |
 | `/restore` | | `/restore` | Puts every changed outfit back. |
 | `/playas` | | `/playas <model hex> <name>` | Plays as another character model. |
 | `/spawnped` | `/ped` | `/spawnped <model>` | Spawns a person (names from ped-models.tsv). |
@@ -122,7 +125,7 @@ Notes:
 | `/attach` | | `/attach [list\|<n\|hash>]` | Lists or puts on a mod for the weapon in your hand. |
 | `/detach` | | `/detach <n\|hash>` | Takes a mod off the weapon in your hand. |
 | `/airstrike` | | `/airstrike` | Airstrike gun on or off. |
-| `/combat` | | `/combat ...` | Combat dev commands (for example `combat status`). |
+| `/combat` | | `/combat status \| on\|off <aimbot\|cops\|trigger\|oneshot\|rapid\|norecoil\|gravity\|delete\|force\|teleport> \| bone head\|chest \| targets hostile\|all \| fov <0-4> \| smooth <0-4> \| aim` | The combat options (Weapons > Combat) from chat. |
 
 ## World
 
@@ -134,8 +137,8 @@ Notes:
 | `/timescale` | | `/timescale [1\|0.8\|0.6\|0.4\|0.2\|0.1]` | Sets the game speed. Nothing means normal speed. |
 | `/snow` | | `/snow off\|light\|medium\|heavy` | Sets snow from 0 to 3. |
 | `/lightning` | | `/lightning` | A flash of lightning. |
-| `/event` | | `/event list \| start <name> [force] \| back \| stop ...` | Starts and stops the game's random events; `/event back` returns you to where you were. See [EVENTS.md](EVENTS.md). |
-| `/rob` | | `/rob list \| start <name> [stack] [force] \| tp <name> [force] \| stop ...` | Starts and stops robberies. Starts and `tp` take `force` as the last word to pass the mission check, which does not detect missions yet. |
+| `/event` | | `/event list\|stop\|running [all]\|scene [m [x y]]\|spots\|random\|auto <min>\|info <name>\|tp <name> [force]\|tpstart <name> [force]\|go <name> [force]\|back [force]\|entries <name>\|defs [name\|0x hash\|near [m]]\|map <name>\|start <name\|0x hash> [which] [force]\|<name> [entry, decimal or 0x hex] [force]` | Starts and stops the game's random events; `/event back` returns you to where you were. See [EVENTS.md](EVENTS.md). |
+| `/rob` | | `/rob list\|check\|status\|stop\|keep <n>\|start <program> [stack] [force]\|sched off\|sched every <min>\|sched hour <h>\|sched now\|pick rotate\|random\|<program>\|cooldown <min>\|reset [program]\|tp <program> [force]` | Starts and stops robberies. Starts and `tp` take `force` as the last word to pass the mission check, which does not detect missions yet. |
 | `/dir` | | `/dir list \| ...` | Director dev commands (place people, props and vehicles). |
 
 ## Story and saves
@@ -144,7 +147,7 @@ Notes:
 |---|---|---|---|
 | `/passmission` | | `/passmission confirm` | Passes the current mission. Without `confirm` it only says what it would do: this cannot be undone. |
 | `/skipobj` | | `/skipobj confirm` | Skips the current mission objective. Without `confirm` it only says what it would do: this cannot be undone. |
-| `/objective` | | `/objective ...` | Dev commands for the mission objective. |
+| `/objective` | | `/objective` | Teleports you to the mission objective, as `/tp objective` and Teleport > To mission objective. |
 | `/unlock` | | `/unlock map\|skills` | Reveals the map or unlocks skills. |
 | `/maxskills` | | `/maxskills` | Sets every skill to the maximum. |
 | `/nosave` | | `/nosave on\|off\|status` | `on` blocks game saves, `off` allows them again. `status`, or nothing, only shows the switch and whether saves are blocked right now; nothing also shows the usage. |
@@ -168,7 +171,7 @@ These commands are listed by the core but run by the altify-lua plugin. Without 
 | `/perf` | | `/perf [reset]` | Shows the timings of the hooks and the worker, or resets them. |
 | `/cam` | | `/cam off \| <angle> <distance> <z> <pitch>` | Sets a fixed camera, or turns it off. |
 | `/nat` | | `/nat <native hash> [args]` | Calls a game native on your ped. For testing. |
-| `/menu` | | `/menu ...` | Menu dev commands. |
+| `/menu` | | `/menu up\|down\|left\|right\|select\|back\|open\|close\|rows \| menu goto <section> [row \| #id]` | Drives the menu as its keys do, or jumps to a section and row. |
 | `/mark` | | `/mark` | Writes a marker line in the log. |
-| `/pedtest` | | `/pedtest ...` | Person spawn test commands. |
-| `/stress` | | `/stress ...` | Stress test commands. |
+| `/pedtest` | | `/pedtest <n> [female\|male\|any] [seed] \| stop \| status` | Person spawn test commands. |
+| `/stress` | | `/stress spawn\|toggle\|reload [n] [seconds] \| status \| stop` | Stress test commands. |

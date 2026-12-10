@@ -264,7 +264,7 @@ const PARTNER_CLEAR: usize = 801;
 const SUB: usize = 900;
 const TOP: usize = 13;
 
-const SECTIONS: [(&str, &str, &[usize]); 55] = [
+const SECTIONS: [(&str, &str, &[usize]); 57] = [
     ("Player", "Invincible, damage proofs, stamina, focus, fast run, strength, no ragdoll, noclip, fly, heal, armor, super jump, fast swim, invisible, opacity, explosive melee, low gravity", &[26, SUB + 38, 28, TOGGLE + 3, TOGGLE + 32, crate::trainerq::RUN_SPEED, TOGGLE + 38, TOGGLE + 1, TOGGLE + 23, TOGGLE + 39, 43, 29, 51, TOGGLE + 16, crate::playerx::SUPER_JUMP, crate::playerx::FAST_SWIM, crate::trainerq::SWIM_SPEED, crate::playerx::INVISIBLE, crate::playerx::ALPHA, crate::playerx::MELEE_BLAST, crate::playerx::MOON, crate::trainerx::FORCE_FIELD, crate::trainerx::KILL_ME, crate::trainerfx::RAGDOLL, SUB + 46, SUB + 47]),
     ("Weapons", "Give all weapons, infinite ammo, no reload, bullets, weapons anywhere, damage multiplier, one-shot kill, rapid fire, delete gun, no recoil", &[49, crate::trainerz::AMMO, 27, TOGGLE, SUB + 13, SUB + 44, TOGGLE + 24, crate::combat::DAMAGE, crate::combat::ONE_SHOT, crate::combat::RAPID, crate::combat::DELETE, crate::combat::NO_RECOIL, crate::weaponmods::TINT, crate::weaponmods::LIGHT, crate::weaponmods::PART, crate::weaponmods::PART_TOGGLE, crate::trainerx::LOADOUT_SLOT, crate::trainerx::LOADOUT_SAVE, crate::trainerx::LOADOUT_LOAD, crate::trainerx::AIRSTRIKE, SUB + ATTACHMENTS]),
     ("Vehicles", "My vehicles, tuning, looks, controls; spawn, bring, lock, remove; saved vehicles", &[SUB + 14, SUB + 15, SUB + 16, SUB + 25, SUB + 17, 2, crate::trainerz::SPAWN_INSIDE, crate::trainerz::SPAWN_UPGRADED, crate::trainerz::SPAWN_REPLACE, 10, 3, 40, 4, 11, crate::race::ID, crate::vehx::SLOT, crate::vehx::SAVE, crate::vehx::LOAD, SUB + 54, crate::vehx::CALLBACK]),
@@ -276,7 +276,7 @@ const SECTIONS: [(&str, &str, &[usize]); 55] = [
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip checkpoint, pass mission, auto-skip on fail, skip cutscenes, reveal map, max skills, block saves", &[62, crate::storyx::PASS, TOGGLE + 28, TOGGLE + 27, crate::storyx::MAP, crate::storyx::SKILLS, crate::storyx::BLOCK_SAVES, crate::storyx::FREEROAM, SUB + 42]),
     ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, see-through me, no black bars, vignette off or a colour", &[8, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, TOGGLE + crate::toggles::HIDE_PROMPTS, TOGGLE + 33, TOGGLE + 42, TOGGLE + 43, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE]),
-    ("Menu", "Menu position, language, keys, plugins, reset everything, unload worldsmith", &[42, 98, SUB + 24, crate::trainerz::BINDS_ROW, crate::trainerq::MACROS_ROW, SUB + 52, crate::trainerq::PANIC, 80, 91]),
+    ("Menu", "Menu position, language, keys, plugins, reset everything, unload worldsmith", &[42, 98, SUB + 24, crate::trainerz::BINDS_ROW, crate::trainerq::MACROS_ROW, SUB + 56, SUB + 52, crate::trainerq::PANIC, 80, 91]),
     ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
     ("Bullets", "Fire bullets, explosive bullets", &[TOGGLE + 37, TOGGLE + 10]),
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot", &[71, crate::vehx::CALLBACK, 22, 34, 20, 21, 32, 72]),
@@ -284,7 +284,7 @@ const SECTIONS: [(&str, &str, &[usize]); 55] = [
     ("Vehicle looks", "Clean or filthy, random looks, paint, rainbow paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, 19, 14, crate::vehx::RAINBOW, 15, 18, 16, 17, 12, crate::vehlooks::IDS[0], crate::vehlooks::IDS[1], crate::vehlooks::IDS[2], crate::vehlooks::IDS[3], crate::vehlooks::IDS[4]]),
     ("Controls", "Engine, lights, doors, hazard lights, speedometer", &[67, 68, 69, 70, crate::trainerz::SEAT, crate::trainerz::DOOR, crate::trainerz::DOOR_GO, crate::trainerx::WINDOWS, crate::trainerfx::RADIO, crate::trainerfx::RADIO_SKIP, TOGGLE + 31, crate::trainerz::SPEED_UNITS]),
     ("Playable characters", "Play as Vicki, Mandy, or back to yourself; phone off", &[81, 82, 78, crate::phone::PHONE_OFF]),
-    ("Clothes", "Take off / put back; outfit next, remove piece, put piece back", &[60, 90, 57, 58, 59, 144]),
+    ("Clothes", "Take off / put back; outfit next, remove piece, put piece back", &[60, 90, 57, 58, 59, 144, SUB + 55]),
     ("Body", "Chest and butt jiggle, muscle, weight, body type, apply", &[83, 84, 95, 94, 96, 97]),
     ("Traffic", "Remove people, remove traffic, aggressive, kill near, clear area", &[TOGGLE + 5, TOGGLE + 6, TOGGLE + 34, 73, 75]),
     ("Spawn", "Props and buildings", &[0, 1]),
@@ -332,6 +332,10 @@ const SECTIONS: [(&str, &str, &[usize]); 55] = [
     ("Named positions", "Places you saved by name: go there (with your car), save where you stand; /pos save, go, rename, del, list", &crate::trainerq::POS_IDS),
     // trainerq.rs: section 54, listed in Vehicles
     ("Favourite vehicles", "Cars you keep with their paint, parts and plate: spawn one, add the car you are in; /fav add, spawn, del, list", &crate::trainerq::FAV_IDS),
+    // trainerp.rs: section 55, listed in Clothes
+    ("Named outfits", "Clothes you saved by name, kept per character: wear one, save what you wear; /outfit save, load, rename, del, list", &crate::trainerp::OUTFIT_IDS),
+    // trainerp.rs: section 56, listed in Menu
+    ("Settings profiles", "Vehicle switches, speedometer, HUD, spawn options, speeds, field of view and key bindings saved by name; body, god mode, saves, language and plugins stay out", &crate::trainerp::PROFILE_IDS),
 ];
 
 /// Body sizes > Face (bodyscale.rs): FACE_BASE.. for you, then the partner, then reset.
@@ -426,7 +430,7 @@ fn chain(k: usize) -> Vec<usize> {
 
 fn item_row(i: usize) -> Row {
     // Only SUB..SUB + SECTIONS.len() are sections; the module ids above (actions 2000, moves 2700,
-    // height 2900, robbery 3200, combat 3600, extras 4000..4400 incl. playerx 4240, vehx 4260, guardx 4280, phone 4290, trainerz 4400, trainerq 4440, dances 5000, events 6000) are actions.
+    // height 2900, robbery 3200, combat 3600, extras 4000..4400 incl. playerx 4240, vehx 4260, guardx 4280, phone 4290, trainerz 4400, trainerq 4440, trainerp 4600, dances 5000, events 6000) are actions.
     if (SUB..SUB + SECTIONS.len()).contains(&i) { Row::Section(i - SUB) } else { Row::Action(i) }
 }
 
@@ -779,6 +783,7 @@ fn row_label(m: &Menu, r: &Row) -> String {
             t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_label(t),
             t @ crate::trainerz::BASE..crate::trainerz::END => crate::trainerz::label(t),
             t @ crate::trainerq::BASE..crate::trainerq::END => crate::trainerq::label(t),
+            t @ crate::trainerp::BASE..crate::trainerp::END => crate::trainerp::label(t),
             t @ crate::events::BASE..crate::events::END => crate::events::label(t),
             t @ crate::plugin::BASE..crate::plugin::END => crate::plugin::label(t),
             t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::label(t),
@@ -964,6 +969,7 @@ pub(crate) fn run_action(g: &Game, i: usize) -> String {
         t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_activate(g, t),
         t @ crate::trainerz::BASE..crate::trainerz::END => crate::trainerz::activate(g, t, true),
         t @ crate::trainerq::BASE..crate::trainerq::END => crate::trainerq::activate(g, t, true),
+        t @ crate::trainerp::BASE..crate::trainerp::END => crate::trainerp::activate(g, t, true),
         t @ crate::events::BASE..crate::events::END => crate::events::activate(g, t),
         t @ crate::plugin::BASE..crate::plugin::END => crate::plugin::activate(t),
         t @ crate::bodyscale::ACTIONS..crate::bodyscale::RESET => crate::bodyscale::step(g, t, true),
@@ -1307,6 +1313,7 @@ fn slider(i: usize) -> Option<(Option<usize>, usize)> {
         t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_slider(t),
         t @ crate::trainerz::BASE..crate::trainerz::END => crate::trainerz::slider(t),
         t @ crate::trainerq::BASE..crate::trainerq::END => crate::trainerq::slider(t),
+        t @ crate::trainerp::BASE..crate::trainerp::END => crate::trainerp::slider(t),
         t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::slider(t),
         t @ crate::racers::BASE..crate::racers::END => crate::racers::slider(t),
         t @ crate::events::BASE..crate::events::END => crate::events::slider(t),
@@ -1344,6 +1351,7 @@ fn slide_back(g: &Game, i: usize) -> String {
         t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_slide_back(g, t),
         t @ crate::trainerz::BASE..crate::trainerz::END => crate::trainerz::activate(g, t, false),
         t @ crate::trainerq::BASE..crate::trainerq::END => crate::trainerq::activate(g, t, false),
+        t @ crate::trainerp::BASE..crate::trainerp::END => crate::trainerp::activate(g, t, false),
         t @ crate::robbery::BASE..crate::robbery::END => crate::robbery::step(t, false),
         t @ crate::racers::BASE..crate::racers::END => crate::racers::step(t, false),
         t @ crate::events::BASE..crate::events::END => crate::events::step(t, false),
@@ -1495,6 +1503,7 @@ fn applies(i: usize, h: &Here) -> bool {
         t @ crate::weaponmods::SLOT0..crate::weaponmods::END => crate::weaponmods::shown(t),
         t @ crate::plugin::BASE..crate::plugin::END => crate::plugin::shown(t),
         t @ crate::trainerq::BASE..crate::trainerq::END => crate::trainerq::shown(t),
+        t @ crate::trainerp::BASE..crate::trainerp::END => crate::trainerp::shown(t),
         _ => true,
     }
 }
@@ -1649,6 +1658,10 @@ pub fn tick(g: &Game) {
             if m.open && let Some((_, section, action)) = prompt() {
                 *PROMPT.lock().unwrap() = None;
                 go_to(&mut m, section, Row::Action(action));
+            }
+            // the first open after an update (or a first run): where to read first, once
+            if m.open && let Some(tip) = crate::trainerp::first_open_tip(crate::settings::loaded()) {
+                m.status = tip;
             }
         }
         if !m.open {
@@ -1959,6 +1972,7 @@ fn help_en(m: &Menu, r: &Row) -> &'static str {
             t @ crate::worldx::EXT_BASE..crate::worldx::EXT_END => crate::worldx::ext_help(t),
             t @ crate::trainerz::BASE..crate::trainerz::END => crate::trainerz::help(t),
             t @ crate::trainerq::BASE..crate::trainerq::END => crate::trainerq::help(t),
+            t @ crate::trainerp::BASE..crate::trainerp::END => crate::trainerp::help(t),
             t @ crate::events::BASE..crate::events::END => crate::events::help(t),
             t @ crate::plugin::BASE..crate::plugin::END => crate::plugin::help(t),
             crate::bodyscale::ACTIONS..crate::bodyscale::RESET => "Left / Right: size of this part, saved for this character",
@@ -2315,7 +2329,8 @@ fn paint_menu(client_h: i32, title: String, lines: Vec<(bool, String, Tail, bool
         let s = |v: i32| (v as f32 * k).round() as i32;
         let pw = s(440);
         let (head, bar, rh, foot, gap, toast_h) = (banner_height(pw).unwrap_or(s(96)), s(36), s(38), s(34), s(10), s(46));
-        let wrap_lines = |t: &str, per: usize| t.chars().count().max(1).div_ceil(per);
+        // a line break starts a new line (the first run tip has three)
+        let wrap_lines = |t: &str, per: usize| t.split('\n').map(|l| l.chars().count().max(1).div_ceil(per)).sum::<usize>();
         let hint_h = if hint.is_empty() { 0 } else { s(12) + s(20) * wrap_lines(hint, 54) as i32 };
         let toast_h = match &toast { Some(t) => s(18) + s(26) * wrap_lines(t, 38) as i32, None => toast_h };
         let rows_h = rh * (lines.len().max(1) as i32) + hint_h;
@@ -2989,6 +3004,9 @@ pub fn search_remote(text: &str) -> String {
     if out.is_empty() { tr("Nothing matches. Try wanted, car, teleport").into() } else { out.join(" | ") }
 }
 
+/// What devcmd takes (also `/help menu`).
+pub(crate) const DEV_USAGE: &str = "menu up|down|left|right|select|back|open|close|rows | menu goto <section> [row | #id]";
+
 /// devcmd `menu <key>`: up | down | left | right | select | back | open | close | rows, any key
 /// `remote` takes, or `menu goto <section> [row]` (case-insensitive English labels, or `#<id>`
 /// for a row by its number). Lets testers drive HUD, FOV, Cheats and handling Extras rows by script.
@@ -2997,7 +3015,7 @@ pub fn devcmd(g: &Game, w: &[&str]) -> String {
         ["goto", rest @ ..] if !rest.is_empty() => goto(g, rest),
         ["select"] => remote("run"),
         [k] => remote(k),
-        _ => "usage: menu up|down|left|right|select|back|open|close|rows | menu goto <section> [row | #id]".into(),
+        _ => format!("usage: {DEV_USAGE}"),
     }
 }
 
@@ -3065,6 +3083,7 @@ fn why_hidden(i: usize) -> &'static str {
         t if (crate::weaponmods::SLOT0..crate::weaponmods::END).contains(&t) => "the weapon in your hand has no such attachment",
         t if (crate::plugin::BASE..crate::plugin::END).contains(&t) => "no plugin row there",
         t if (crate::trainerq::BASE..crate::trainerq::END).contains(&t) => "nothing saved there",
+        t if (crate::trainerp::BASE..crate::trainerp::END).contains(&t) => "nothing saved there",
         _ => "not shown here",
     }
 }
@@ -3484,6 +3503,7 @@ mod tests {
             ("extras", worldx::EXT_BASE, worldx::EXT_END),
             ("trainer extras 3", trainerz::BASE, trainerz::END),
             ("trainer extras 4", trainerq::BASE, trainerq::END),
+            ("trainer extras 5", trainerp::BASE, trainerp::END),
             ("face", bodyscale::FACE_BASE, bodyscale::FACE_END),
             ("dances", dances::BASE, dances::END),
             ("events", events::BASE, events::END),
@@ -3501,7 +3521,7 @@ mod tests {
             }
         }
         // inside the extras block each module's own block is checked in worldx; the ids each module lists are its own
-        for (ids, lo, hi) in [(&trainerx::IDS[..], trainerx::BASE, trainerx::END), (&trainerfx::IDS[..], trainerfx::BASE, trainerfx::END), (&tpx::IDS[..], tpx::BASE, tpx::END), (&racers::IDS[..], racers::BASE, racers::END), (&storyx::IDS[..], storyx::BASE, storyx::END), (&dances::IDS[..], dances::BASE, dances::END), (&trainerz::IDS[..], trainerz::BASE, trainerz::END), (&trainerq::IDS[..], trainerq::BASE, trainerq::END)] {
+        for (ids, lo, hi) in [(&trainerx::IDS[..], trainerx::BASE, trainerx::END), (&trainerfx::IDS[..], trainerfx::BASE, trainerfx::END), (&tpx::IDS[..], tpx::BASE, tpx::END), (&racers::IDS[..], racers::BASE, racers::END), (&storyx::IDS[..], storyx::BASE, storyx::END), (&dances::IDS[..], dances::BASE, dances::END), (&trainerz::IDS[..], trainerz::BASE, trainerz::END), (&trainerq::IDS[..], trainerq::BASE, trainerq::END), (&trainerp::IDS[..], trainerp::BASE, trainerp::END)] {
             assert!(ids.iter().all(|i| (lo..hi).contains(i)) && ids.len() == hi - lo, "{lo}..{hi}");
         }
     }

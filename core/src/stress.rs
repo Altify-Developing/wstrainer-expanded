@@ -34,7 +34,7 @@ const BATCH: usize = 8;
 const TICK: Duration = Duration::from_millis(250);
 const HOLD: Duration = Duration::from_secs(3);
 const LOG_FILE: &str = "stress.tsv";
-const USAGE: &str = "stress spawn|toggle|reload [n] [seconds] | status | stop";
+pub(crate) const USAGE: &str = "stress spawn|toggle|reload [n] [seconds] | status | stop";
 
 pub const HEADER: [&str; 12] = ["time", "scenario", "cycle", "entities", "own", "mod_threads", "proc_threads", "handles", "hooks", "ws_mb", "private_mb", "errors"];
 

@@ -263,28 +263,28 @@ pub fn time_cmd(g: &Game, args: &[&str]) -> String {
 // ---------- named lists (positions, favourite vehicles, macros) ----------
 
 /// Names are 1..=NAME_MAX letters, digits, spaces, `_`, `-` or `.`, not only spaces.
-const NAME_MAX: usize = 24;
+pub(crate) const NAME_MAX: usize = 24;
 
-fn valid_name(n: &str) -> bool {
+pub(crate) fn valid_name(n: &str) -> bool {
     let n = n.trim();
     !n.is_empty() && n.chars().count() <= NAME_MAX && n.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.'))
 }
 
 /// The entry whose name is `q` (case, spaces and signs ignored, as the chat compares names).
-fn exact<T>(list: &[(String, T)], q: &str) -> Option<usize> {
+pub(crate) fn exact<T>(list: &[(String, T)], q: &str) -> Option<usize> {
     let q = crate::chat::norm(q);
     (!q.is_empty()).then(|| list.iter().position(|e| crate::chat::norm(&e.0) == q)).flatten()
 }
 
 /// The entry `q` names for a command that moves you or spawns: as /tp, the exact name, else the
 /// one name that starts with it, else the one that contains it; Err holds the closest names.
-fn pick<T>(list: &[(String, T)], q: &str) -> Result<usize, Vec<String>> {
+pub(crate) fn pick<T>(list: &[(String, T)], q: &str) -> Result<usize, Vec<String>> {
     let names: Vec<&str> = list.iter().map(|e| e.0.as_str()).collect();
     crate::chat::strict_match(&names, q).map_err(|c| c.into_iter().map(|i| names[i].to_string()).collect())
 }
 
 /// The names to offer when `q` is not an exact name: the one it would pick, else the closest.
-fn suggest<T>(list: &[(String, T)], q: &str) -> Vec<String> {
+pub(crate) fn suggest<T>(list: &[(String, T)], q: &str) -> Vec<String> {
     match pick(list, q) {
         Ok(i) => vec![list[i].0.clone()],
         Err(c) => c,
@@ -293,7 +293,7 @@ fn suggest<T>(list: &[(String, T)], q: &str) -> Vec<String> {
 
 /// A file beside the settings as text; a missing file is empty, bad bytes are replaced. Err when
 /// it is there but cannot be read (it is then never written over).
-fn read_file(name: &str) -> Result<String, ()> {
+pub(crate) fn read_file(name: &str) -> Result<String, ()> {
     let Some(p) = crate::log::beside(name) else { return Ok(String::new()) };
     match std::fs::read(&p) {
         Ok(b) => Ok(String::from_utf8_lossy(&b).into_owned()),
@@ -302,7 +302,7 @@ fn read_file(name: &str) -> Result<String, ()> {
     }
 }
 
-fn write_file(name: &str, text: &str) -> bool {
+pub(crate) fn write_file(name: &str, text: &str) -> bool {
     let Some(p) = crate::log::beside(name) else { return false };
     let ok = std::fs::write(&p, text).is_ok();
     if !ok {
@@ -312,7 +312,7 @@ fn write_file(name: &str, text: &str) -> bool {
 }
 
 /// The two names of `/pos rename <old> <new>`: words, a quoted part being one word.
-fn two_names(rest: &str) -> Option<(String, String)> {
+pub(crate) fn two_names(rest: &str) -> Option<(String, String)> {
     match crate::chat::split_args(rest).as_slice() {
         [a, b] => Some((a.trim().to_string(), b.trim().to_string())),
         _ => None,
@@ -320,13 +320,13 @@ fn two_names(rest: &str) -> Option<(String, String)> {
 }
 
 /// The text after the first word of `rest` (the verb), case kept, quotes around it dropped.
-fn after_verb(rest: &str) -> &str {
+pub(crate) fn after_verb(rest: &str) -> &str {
     let t = rest.trim_start();
     let t = t.split_once(char::is_whitespace).map_or("", |(_, r)| r).trim();
     t.strip_prefix('"').and_then(|x| x.strip_suffix('"')).filter(|x| !x.contains('"')).unwrap_or(t)
 }
 
-fn closest_text(c: &[String]) -> String {
+pub(crate) fn closest_text(c: &[String]) -> String {
     if c.is_empty() { tr("none saved").into() } else { c.join(", ") }
 }
 
@@ -385,14 +385,14 @@ fn save_positions(v: &[(String, Spot)]) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Put {
+pub(crate) enum Put {
     Added,
     Replaced,
     Full,
 }
 
 /// Adds or replaces (same name) a saved entry, keeping the list sorted.
-fn put<T>(v: &mut Vec<(String, T)>, name: &str, t: T, max: usize) -> Put {
+pub(crate) fn put<T>(v: &mut Vec<(String, T)>, name: &str, t: T, max: usize) -> Put {
     if let Some(i) = exact(v, name) {
         v[i] = (name.trim().to_string(), t);
         return Put::Replaced;
@@ -533,7 +533,7 @@ pub fn pos_cmd(g: &Game, rest: &str) -> String {
 }
 
 /// The text after the verb, untouched (for commands that split it themselves).
-fn after_verb_raw(rest: &str) -> &str {
+pub(crate) fn after_verb_raw(rest: &str) -> &str {
     rest.trim_start().split_once(char::is_whitespace).map_or("", |(_, r)| r)
 }
 
@@ -1333,9 +1333,9 @@ mod tests {
         assert!(parse_steps("/heal ; wait 0").is_err());
         assert!(parse_steps("/heal ; wait").is_err());
         assert!(parse_steps("/heal ; wait 5 s").is_err());
-        let seven = vec!["wait 9000"; 7].join(" ; ");
+        let seven = ["wait 9000"; 7].join(" ; ");
         assert!(parse_steps(&format!("/heal ; {seven}")).is_err(), "63 s in all");
-        assert!(parse_steps(&format!("/heal ; {}", vec!["wait 9000"; 6].join(" ; "))).is_ok(), "54 s");
+        assert!(parse_steps(&format!("/heal ; {}", ["wait 9000"; 6].join(" ; "))).is_ok(), "54 s");
         assert!(parse_steps(&vec!["/heal"; 21].join(";")).is_err(), "21 steps");
         assert!(parse_steps(&vec!["/heal"; 20].join(";")).is_ok());
         for bad in ["/macro run x", "macro x = /heal", "/MACROS", "/chat macro run x", "/passmission confirm", "skipobj confirm"] {

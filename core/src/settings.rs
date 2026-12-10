@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static LOADED: AtomicBool = AtomicBool::new(false);
 static LAST: Mutex<String> = Mutex::new(String::new());
 
-fn current() -> String {
+pub(crate) fn current() -> String {
     let b = |f: &AtomicBool| u8::from(f.load(Ordering::Relaxed));
     format!(
         "toggles={:x}\npeople={}\ntraffic={}\ngod={}\nammo={}\nstamina={}\nnever_wanted={}\nmenu_corner={}\nfly_speed={}\nguards={}\nbody_physics={}\nbody_physics2={}\nkey_open={:x}\nkey_act={:x}\nvignette={}\nlang={}\nlang_chosen=1\nkey_fp={:x}\npad_first_person={:x}\n",
@@ -46,6 +46,7 @@ fn current() -> String {
         + &crate::freeroam::to_settings()
         + &crate::trainerz::to_settings()
         + &crate::trainerq::to_settings()
+        + &crate::trainerp::to_settings()
 }
 
 fn reputation() -> String {
@@ -76,6 +77,11 @@ pub fn save_tick() {
     }
     NEXT.store(now + 1000, Ordering::Relaxed);
     save();
+}
+
+/// settings.txt has been read (what is saved from now on is what was loaded plus changes).
+pub fn loaded() -> bool {
+    LOADED.load(Ordering::Relaxed)
 }
 
 pub fn save() {
@@ -137,6 +143,7 @@ pub fn load(g: &Game) {
     crate::freeroam::from_settings(g, get("freeroam"));
     crate::trainerz::from_settings(&|k| get(k).map(str::to_string));
     crate::trainerq::from_settings(&|k| get(k).map(str::to_string));
+    crate::trainerp::from_settings(&|k| get(k).map(str::to_string));
     let fkey = |k: &str| get(k).and_then(|v| u16::from_str_radix(v, 16).ok()).filter(|v| (0x70..=0x7b).contains(v));
     if let (Some(o), Some(a)) = (fkey("key_open"), fkey("key_act"))
         && o != a

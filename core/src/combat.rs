@@ -434,6 +434,9 @@ pub fn devcmd_file() {
     }
 }
 
+/// What run_line takes (also `/help combat`).
+pub(crate) const USAGE: &str = "combat status | on|off <aimbot|cops|trigger|oneshot|rapid|norecoil|gravity|delete|force|teleport> | bone head|chest | targets hostile|all | fov <0-4> | smooth <0-4> | aim";
+
 /// One command line, as the file channel and the chat box run it.
 pub(crate) fn run_line(line: &str) -> String {
     let w: Vec<&str> = line.split_whitespace().collect();
@@ -464,7 +467,7 @@ pub(crate) fn run_line(line: &str) -> String {
             label(SMOOTH)
         }
         ["combat", "aim"] => crate::scriptthread::call(probe).unwrap_or_else(|| "script thread not ready".into()),
-        _ => "usage: combat status | on|off <aimbot|cops|trigger|oneshot|rapid|norecoil|gravity|delete|force|teleport> | bone head|chest | targets hostile|all | fov <0-4> | smooth <0-4> | aim".into(),
+        _ => format!("usage: {USAGE}"),
     }
 }
 
