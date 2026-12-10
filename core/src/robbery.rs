@@ -19,6 +19,10 @@
 //! Availability (in the game files, loaded) is refreshed on the script thread by the status row,
 //! Check, and every 30 s while the scheduler or keep-running is on. Settings and last starts are
 //! saved in settings.txt (`robbery=` and `robbery_last=`).
+//!
+//! Save guard: as events do, a robbery we started holds game saves blocked (nosave.rs
+//! ROBBERY_PROGRAMS) until it ends, `rob stop`, unload or SAVES_FOR; when the save blocker cannot
+//! be installed, no robbery starts.
 
 use crate::lang::tr;
 use crate::locate::Game;
@@ -478,13 +482,20 @@ pub fn start(g: Option<&Game>, i: usize, stack: u64, force: bool) -> String {
     if crate::stopping() {
         return format!("{kind} {name}: {}", tr("unloading, not started"));
     }
+    // a started robbery blocks game saves while it runs: without the save hooks, no start
+    if !crate::nosave::install() {
+        return format!("{kind} {name}: {}", tr("not done: the save blocker could not be installed, so nothing was changed"));
+    }
     // With a Game: the game's launcher sequence (request, then START as the request's continuation
     // on the requesting script thread while the task is held, then NO_LONGER_NEEDED), shared with
     // events. Starting later from another thread got thread 0 ("not loaded") every time.
     let r = if let Some(g) = g {
         let exists = on_thread(move || native(DOES_SCRIPT_WITH_NAME_HASH_EXIST, &[h]).map(|r| r[0] & 0xff != 0));
         match exists {
-            Some(Some(true)) => Some(crate::randevents::request_and_start(g, h, stack, "robbery", move |t| started().push((i, t)))),
+            Some(Some(true)) => Some(crate::randevents::request_and_start(g, h, stack, "robbery", move |t| {
+                started().push((i, t));
+                hold_saves();
+            })),
             Some(Some(false)) => Some(Err(tr("program not in the game files"))),
             Some(None) => Some(Err(tr("command not bound"))),
             None => None,
@@ -505,6 +516,7 @@ pub fn start(g: Option<&Game>, i: usize, stack: u64, force: bool) -> String {
         native(SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, &[h]);
         if t != 0 {
             started().push((i, t));
+            hold_saves();
         }
         Ok(t)
     })
@@ -550,9 +562,62 @@ pub fn stop_all() -> String {
         }
         ids.len()
     });
+    if r.is_some() {
+        let_go_of_saves("robbery stop");
+    }
     match r {
         Some(n) => tr("stopped {n} started robberies").replacen("{n}", &n.to_string(), 1),
         None => tr("robberies not stopped, script thread busy ({n} kept)").replacen("{n}", &started().len().to_string(), 1),
+    }
+}
+
+/// When the save hold for the robberies we started went up (None: not held).
+static SAVES_SINCE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// The longest the robberies' save hold lasts (a bank job runs longer than an event).
+const SAVES_FOR: Duration = Duration::from_secs(30 * 60);
+
+/// A robbery we started runs: game saves blocked until it ends, `rob stop`, unload or SAVES_FOR.
+/// Runs on the script thread right after the start (start checked the hooks went in first).
+fn hold_saves() {
+    match crate::nosave::hold_for_event(crate::nosave::ROBBERY_PROGRAMS, true, 0) {
+        Ok(()) => {
+            SAVES_SINCE.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(std::time::Instant::now);
+        }
+        Err(e) => log!("robbery: {e}"),
+    }
+}
+
+fn let_go_of_saves(why: &str) {
+    if SAVES_SINCE.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() || crate::nosave::event_held(crate::nosave::ROBBERY_PROGRAMS) {
+        log!("robbery: save hold for started robberies let go: {why}");
+    }
+    let _ = crate::nosave::hold_for_event(crate::nosave::ROBBERY_PROGRAMS, false, crate::eventlaunch::SAVE_GRACE);
+}
+
+/// Why the robberies' save hold should end now (pure): `listed` robberies on the started list,
+/// `live` of them still running (None: the threads cannot be read in this build).
+fn saves_hold_over(listed: usize, live: Option<usize>, age: Duration) -> Option<&'static str> {
+    if listed == 0 {
+        Some("no started robbery left")
+    } else if live == Some(0) {
+        Some("the started robberies ended")
+    } else if age >= SAVES_FOR {
+        Some("time is up")
+    } else {
+        None
+    }
+}
+
+/// Worker tick: ends the robberies' save hold once nothing we started runs (read only).
+fn saves_tick(g: &Game) {
+    if !crate::nosave::event_held(crate::nosave::ROBBERY_PROGRAMS) {
+        return;
+    }
+    let ids: Vec<u64> = started().iter().map(|s| s.1).collect();
+    let live = crate::randevents::all_threads(g).map(|t| ids.iter().filter(|&&id| t.iter().any(|t| u64::from(t.0) == id)).count());
+    let age = SAVES_SINCE.lock().unwrap_or_else(|p| p.into_inner()).map_or(Duration::ZERO, |t| t.elapsed());
+    if let Some(why) = saves_hold_over(ids.len(), live, age) {
+        let_go_of_saves(why);
     }
 }
 
@@ -627,8 +692,9 @@ pub fn activate(g: &Game, t: usize) -> String {
     }
 }
 
-/// Worker tick: keep-running, then the scheduler.
+/// Worker tick: the save hold, keep-running, then the scheduler.
 pub fn tick(g: &Game) {
+    saves_tick(g);
     keep_tick();
     if !crate::stopping() {
         sched_tick(g);
@@ -855,6 +921,45 @@ mod tests {
             assert!(body.contains("mission_guard("), "{f}");
         }
         assert!(src.contains("[\"rob\", \"tp\", name, f @ ..]"));
+    }
+
+    #[test]
+    fn started_robberies_hold_saves_until_they_end() {
+        use super::{SAVES_FOR, saves_hold_over};
+        use std::time::Duration;
+        let s = Duration::from_secs;
+        assert_eq!(saves_hold_over(1, Some(1), s(5)), None);
+        assert_eq!(saves_hold_over(2, None, s(60)), None, "threads unreadable: kept until stop or timeout");
+        assert!(saves_hold_over(0, None, s(5)).is_some(), "rob stop emptied the list");
+        assert!(saves_hold_over(2, Some(0), s(5)).is_some(), "they ended by themselves");
+        assert!(saves_hold_over(1, Some(1), SAVES_FOR).is_some(), "time is up");
+        // both start paths put the hold up once a thread is listed, and stop and the tick let go
+        let src = include_str!("robbery.rs");
+        let body = |f: &str| {
+            let at = src.find(f).unwrap();
+            &src[at..at + src[at..].find("\n}").unwrap()]
+        };
+        let start = body("pub fn start(");
+        assert_eq!(start.matches("hold_saves();").count(), 2, "the loaded start and the resident restart");
+        assert!(start.find("nosave::install()").unwrap() < start.find("request_and_start(").unwrap(), "no hooks, no start");
+        assert!(body("pub fn stop_all(").contains("let_go_of_saves("));
+        assert!(body("pub fn tick(").contains("saves_tick(g)"));
+        // unload: stop_all at unload, then nosave::remove drops every hold
+        assert!(include_str!("lib.rs").contains("(&robbery::pending, &robbery::stop_all)"));
+    }
+
+    #[test]
+    fn no_robbery_starts_without_the_save_blocker() {
+        // no game here, so the save hooks cannot go in: refused before anything is tried or noted
+        let i = super::index("bankheistfinale").unwrap();
+        let before = super::runs()[i];
+        let said = super::start(None, i, super::DEFAULT_STACK, true);
+        assert!(said.contains(crate::lang::tr("not done: the save blocker could not be installed, so nothing was changed")), "{said}");
+        assert_eq!(super::runs()[i], before, "a refused start is not a failed try");
+        assert!(!crate::nosave::event_held(crate::nosave::ROBBERY_PROGRAMS));
+        // letting go of a hold that is not on does nothing and never puts the hooks in
+        super::let_go_of_saves("test");
+        assert!(!crate::nosave::event_held(crate::nosave::ROBBERY_PROGRAMS));
     }
 
     #[test]

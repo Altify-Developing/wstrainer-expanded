@@ -145,7 +145,7 @@ Cannot be undone: Empty the bank, Remove an owned car, what Delete gun hits, Kil
 - **Use:** Story > Block game saves (the row switches it). Chat: `/nosave on`, `/nosave off`; `/nosave status` or plain `/nosave` only shows how it stands and changes nothing. Saved.
 - **What it does:** the game's save requests are blocked but reported to the game as done, so no error dialog shows.
 - **Status:** verified in game.
-- **Limits:** saves are not blocked before the trainer hooks in at game start, and for a moment while the core reloads. One autosave got through in that gap. Keep a backup of your saves. Events and freeroam hold the guard up on their own while they run, even with the switch off; mission skips put it up for a few minutes.
+- **Limits:** saves are not blocked before the trainer hooks in at game start, and for a moment while the core reloads. One autosave got through in that gap. Keep a backup of your saves. Events, robberies and freeroam hold the guard up on their own while they run, even with the switch off (a robbery for at most 30 minutes, then it lets go; no robbery starts if the guard cannot be installed); mission skips put it up for a few minutes.
 
 ## Performance
 
