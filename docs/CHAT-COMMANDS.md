@@ -22,6 +22,7 @@ Notes:
 | `/bind` | | `/bind <key> <command>` | Binds a chat command to a key: F1 to F12, Num0 to Num9, Num*, Num/, Insert, Delete, Pause. The key runs the command while the menu and the chat are closed. The trainer's own keys (menu, prompt, chat, first person, map and Lua keys, and the menu's navigation keys Num8, Num2, Num4, Num6, Num5, Num0, Home, End, Page Up, Page Down) are refused. Up to 12, saved. |
 | `/unbind` | | `/unbind <key>\|all` | Removes a key binding, or all of them. |
 | `/binds` | | `/binds` | Lists the key bindings. |
+| `/macro` | `/macros` | `/macro <name> = cmd1 ; cmd2 ; wait 500 ; cmd3`, `/macro run\|show\|del <name>`, `/macro stop`, `/macro list` | Chat command macros, kept in `chat-macros.txt` beside the settings (up to 30, 20 steps each; Reset everything keeps them). Steps are split by `;` and run one after another through the normal chat command path, the same as typed lines. `wait <ms>` pauses 1 to 10000 ms; a macro waits at most 60 s in all. A step cannot run `/macro` (no macro inside a macro) or a command that needs the word `confirm` (`/passmission`, `/skipobj`). One macro runs at a time; `/macro stop` and `/panic` stop it. `/macro <name>` alone shows its steps. Names: 1 to 24 letters, digits, `_` or `-`. Bind one to a key with `/bind F9 /macro run <name>`. |
 | `/me` | | `/me <text>` | Shows an action line. |
 | `/ooc` | | `/ooc <text>` | Shows an out of character line. |
 | `/report` | | `/report <text>` | Writes the text to the worldsmith log. Nobody else reads it in single player. |

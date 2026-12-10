@@ -307,7 +307,7 @@ const SECTIONS: [(&str, &str, &[usize]); 71] = [
     ("Money & Jason & Lucia", "Money; relationship status; Jason's and Lucia's criminal profile", &[SUB + 23, 50, 65, 79]),
     ("Story", "Skip checkpoint, pass mission, auto-skip on fail, skip cutscenes, reveal map, max skills, block saves", &[62, crate::storyx::PASS, TOGGLE + 28, TOGGLE + 27, crate::storyx::MAP, crate::storyx::SKILLS, crate::storyx::BLOCK_SAVES, crate::storyx::FREEROAM, SUB + 42, 232, 245, 246]),
     ("Camera & GUI", "First person, free camera, hide HUD, hide prompts, see-through me, no black bars, vignette off or a colour", &[MNK, TOGGLE + 29, TOGGLE + 35, TOGGLE + 36, 161, TOGGLE + 33, TOGGLE + 42, crate::hud::COORDS, crate::camerafov::FOV, crate::camerafov::SHAKE, 144, 145, 180, 244, 146, SUB + 53]),
-    ("Menu", "Menu position, language, game speed with the menu open, keys, every value, reset everything, unload worldsmith", &[42, 98, SUB + 24, crate::trainerz::BINDS_ROW, SUB + 68, 80, 91, NUMBER + crate::values::MENU_SPEED, SUB + ALL_VALUES]),
+    ("Menu", "Menu position, language, game speed with the menu open, keys, every value, reset everything, unload worldsmith", &[42, 98, SUB + 24, crate::trainerz::BINDS_ROW, crate::trainerq::MACROS_ROW, SUB + 68, 80, 91, NUMBER + crate::values::MENU_SPEED, SUB + ALL_VALUES]),
     ("Director", "Place people, props, buildings and vehicles; move, rotate, freeze; actions, scenes, poses; free camera; save / load", &DIRECTOR),
     ("Bullets", "Fire, explosive and nuke bullets, teleport gun, fun guns", &[TOGGLE + 37, TOGGLE + 10, 193, 196, 201]),
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot, map mark", &[71, crate::vehx::CALLBACK, 22, 34, 20, 21, 32, 72, 208, 209]),

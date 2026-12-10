@@ -49,12 +49,12 @@ fn chat() -> std::sync::MutexGuard<'static, Chat> {
 }
 
 /// Every command name Tab completes and /help lists (aliases first, then the dev verbs).
-const COMMANDS: [&str; 108] = [
+const COMMANDS: [&str; 109] = [
     "help", "clear", "e", "emote", "emotes", "dance", "pose", "scene", "stop", "tp", "car", "givecar", "callcar", "dv", "fix", "clean", "flip", "heal", "armor", "god", "noclip", "weather", "time", "freeze",
     "size", "face", "height", "undress", "dress", "walk", "mood", "event", "rob", "combat", "me", "ooc", "report", "revive", "giveweapon", "spawnped", "bring", "goto", "chatkey", "sky", "skyv", "tpv", "tpnear", "map",
     "passmission", "skipobj", "unlock", "maxskills", "nosave", "freeroam", "perf",
     // dev verbs (bodyscale::run_line, director, moves, ...)
-    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds", "spawnopt", "runspeed", "swimspeed", "pos", "fav",
+    "act", "group", "move", "restore", "dir", "cam", "nat", "menu", "heading", "playas", "handling", "vehicle", "mark", "pedtest", "stress", "dirty", "objective", "attach", "loadout", "giveall", "forcefield", "timescale", "getin", "kill", "airstrike", "snow", "lightning", "windows", "hop", "detach", "gears", "plate", "racers", "streetrace", "lua", "luarun", "luastop", "luaconsole", "seat", "door", "cruise", "wanted", "ammo", "lastcar", "speedo", "bind", "unbind", "binds", "spawnopt", "runspeed", "swimspeed", "pos", "fav", "macro",
 ];
 
 const HELP: [&str; 10] = [
@@ -63,7 +63,7 @@ const HELP: [&str; 10] = [
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /fav add|spawn|del|list, /spawnopt, /callcar [list|n], /dv, /fix, /clean, /flip",
     "/heal, /armor, /god, /revive, /wanted <0-5> [hold], /noclip, /freeze, /weather <type>, /time <hh[:mm]>|+1h|-1h|freeze on|off, /giveweapon, /ammo, /runspeed <1.1-2>, /swimspeed <1.2-2.4>",
     "/size <part> <k>, /face <part> <x> (lips 1.5), /height <k>, /undress, /dress, /spawnped <model>, /event, /rob, /combat",
-    "/bind <key> <command>, /unbind <key>, /binds, /me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
+    "/bind <key> <command>, /unbind <key>, /binds, /macro <name> = cmd ; wait 500 ; cmd, /macro run|del <name>, /macro list, /me <text>, /ooc <text>, /report <text>, /attach <name|n> (/attach list), /clear, /chatkey slash|t",
     "/flip auto, /loadout save|load|name <n>, /loadout list, /giveall, /forcefield, /timescale <x>, /getin, /kill, /airstrike, /snow <lvl>, /lightning, /windows, /stop, /hop, /seat [n], /door <door>, /cruise [km/h], /speedo both|kmh|mph, /gears [list|set <i> <r>|preset close|long|stock], /plate [text], /racers <1-4> [cruise|race|chase] [100-800] | clear (/streetrace)",
     "/sky, /skyv (300 m up; in vehicle), /tpv [x y z [heading]] (with your vehicle; no numbers: the waypoint), /tpnear <category>, /lastcar, /pos save|go|del <name>, /pos rename <old> <new>, /pos list, /map (Altify M.A.P)",
     "/lua <code> (one line of Lua), /luarun <file> (scripts/<file>.lua), /luastop, /luaconsole (the Lua console window, F4)",
@@ -259,14 +259,24 @@ pub fn queue(line: &str) {
     }
 }
 
-/// Worker tick: runs one typed line.
+/// Worker tick: the next step of a running chat macro (trainerq.rs), then one typed line.
 pub fn tick(g: &Game) {
+    crate::trainerq::macro_tick(g);
     let Some(line) = chat().pending.pop_front() else { return };
-    let out = crate::guard("chat command", || run(g, &line));
-    let (l, o) = loggable(&line, &out);
+    run_shown(g, &line);
+}
+
+/// One line through the chat's own path: run under the panic guard, logged, its answer shown.
+/// Typed lines, key bindings and macro steps all go this way.
+pub(crate) fn run_shown(g: &Game, line: &str) {
+    let out = crate::guard("chat command", || run(g, line));
+    let (l, o) = loggable(line, &out);
     log!("chat: {l} -> {}", o.replace('\n', " | "));
     say(&out);
 }
+
+/// Commands that only act when a `confirm` word follows (a macro may not hold them).
+pub(crate) const CONFIRM_VERBS: [&str; 2] = ["passmission", "skipobj"];
 
 /// What the log may keep of a command line and its answer: a multiplayer /host or /join carries a
 /// pass, and a bare /host answers with the pass it made, so neither reaches the log in clear.
@@ -784,6 +794,7 @@ fn run(g: &Game, line: &str) -> String {
         ("wanted", _) => crate::trainerz::wanted_cmd(g, &args),
         ("pos" | "position" | "positions", _) => crate::trainerq::pos_cmd(g, rest),
         ("fav" | "favs" | "favourite" | "favorite", _) => crate::trainerq::fav_cmd(g, rest),
+        ("macro" | "macros", _) => crate::trainerq::macro_cmd(rest),
         ("runspeed", _) => crate::trainerq::speed_cmd(false, rest),
         ("swimspeed", _) => crate::trainerq::speed_cmd(true, rest),
         ("attach", [] | ["list"]) => crate::weaponmods::devcmd(&["attach", "list"]),
@@ -950,6 +961,7 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["bind"], "/bind <key> <command>: the key (F1-F12, Num0-Num9, Insert, Delete, Pause...) runs the chat command; not the trainer's own keys"),
     (&["unbind"], "/unbind <key>|all: removes a key binding"),
     (&["binds"], "/binds: lists the key bindings"),
+    (&["macro", "macros"], "/macro <name> = cmd1 ; cmd2 ; wait 500 ; cmd3 (wait in ms, up to 10 s a step, 60 s a macro), /macro run|show|del <name>, /macro stop, /macro list"),
     (&["speedo"], "/speedo [both|kmh|mph]: what the speedometer shows (saved)"),
     (&["pos", "position", "positions"], "/pos save|go|del <name>, /pos rename <old> <new>, /pos list: named saved positions (quote names with spaces; go takes your car along)"),
     (&["fav", "favs", "favourite", "favorite"], "/fav add [name] (the car you are in or next to; on foot: a model), /fav add model <model>, /fav spawn <n|name>, /fav del <n|name>, /fav list: favourite vehicles with their paint, parts and plate"),
@@ -1130,6 +1142,21 @@ mod tests {
             assert!(help_for(c).contains("confirm"));
         }
         assert!(src.contains("mission_guard(\"/dv\", !args.is_empty())"));
+    }
+
+    #[test]
+    fn every_confirm_command_is_kept_out_of_macros() {
+        // a command arm that waits for the word confirm must be listed in CONFIRM_VERBS
+        let src = include_str!("chat.rs");
+        let tag = concat!(", [", "\"confirm\"", "]) =>");
+        let mut n = 0;
+        for (i, _) in src.match_indices(tag) {
+            let start = src[..i].rfind("(\"").unwrap() + 2;
+            let verb = &src[start..i - 1];
+            assert!(CONFIRM_VERBS.contains(&verb), "{verb} needs confirm but is not in CONFIRM_VERBS");
+            n += 1;
+        }
+        assert_eq!(n, CONFIRM_VERBS.len());
     }
 
     #[test]
