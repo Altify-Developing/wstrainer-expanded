@@ -139,6 +139,18 @@ pub fn heading_dir(h: f32) -> [f32; 2] {
     [-r.sin(), r.cos()]
 }
 
+/// A forward vector read from the player's matrix, as a unit vector on the ground; north when it
+/// is unreadable, not finite or too short to point anywhere (straight up or down, garbage), so no
+/// NaN or far-off spot reaches a spawn or a teleport.
+pub(crate) fn flat_forward(v: Option<[f32; 2]>) -> [f32; 2] {
+    let Some([x, y]) = v else { return [0.0, 1.0] };
+    let n = x.hypot(y);
+    if !n.is_finite() || n < 0.1 {
+        return [0.0, 1.0];
+    }
+    [x / n, y / n]
+}
+
 /// The road node closest to `xy` and its forward direction, turned to agree with `fw`.
 pub(crate) fn road_node(g: &Game, xy: [f32; 2], z: f32, fw: [f32; 2]) -> Option<([f32; 3], [f32; 2])> {
     let at = crate::scriptthread::v3([xy[0], xy[1], z]);
@@ -190,7 +202,7 @@ pub fn start(g: &Game, n: usize, mode: Mode, dist: u32) -> String {
 fn spawn_all(g: &Game, n: usize, mode: Mode, dist: f32, cars: &[(String, u64)]) -> usize {
     let Ok(me) = crate::game::player_ped(g) else { return 0 };
     let Some(p) = crate::game::world_position(me) else { return 0 };
-    let fw = crate::mem::read::<[f32; 2]>(me + 0x50).unwrap_or([0.0, 1.0]);
+    let fw = flat_forward(crate::mem::read::<[f32; 2]>(me + 0x50));
     let goal = match mode {
         Mode::Race => Some(crate::spawn::waypoint(g).map_or_else(
             || {
@@ -483,6 +495,18 @@ mod tests {
         assert!(d[0].abs() < 1e-6 && (d[1] - 1.0).abs() < 1e-6);
         let d = heading_dir(90.0);
         assert!((d[0] + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn forward_from_memory_is_sane() {
+        assert_eq!(flat_forward(None), [0.0, 1.0]);
+        assert_eq!(flat_forward(Some([f32::NAN, 1.0])), [0.0, 1.0]);
+        assert_eq!(flat_forward(Some([f32::INFINITY, 0.0])), [0.0, 1.0]);
+        assert_eq!(flat_forward(Some([0.0, 0.01])), [0.0, 1.0], "pointing straight up: no direction");
+        let [x, y] = flat_forward(Some([0.0, -0.5]));
+        assert!(x.abs() < 1e-6 && (y + 1.0).abs() < 1e-6, "a tilted ped still faces south");
+        let [x, y] = flat_forward(Some([0.6, 0.8]));
+        assert!((x - 0.6).abs() < 1e-6 && (y - 0.8).abs() < 1e-6);
     }
 
     #[test]
