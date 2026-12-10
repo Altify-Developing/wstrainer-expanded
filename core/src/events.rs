@@ -634,8 +634,43 @@ fn has_request_type() -> bool {
 }
 
 pub fn index(name: &str) -> Option<usize> {
-    let n = name.to_ascii_lowercase();
-    EVENTS.iter().position(|e| e.1 == n).or_else(|| EVENTS.iter().position(|e| e.1.contains(&n) || e.0.to_ascii_lowercase().contains(&n)))
+    resolve(name).ok()
+}
+
+/// How a typed name picks an event: its exact program or friendly name (any case; spaces and
+/// punctuation do not count), a start of one that fits a single event, or an unnamed program's
+/// 0x hash. Anything else picks nothing and names the three closest events: the first event whose
+/// name merely contained the text used to be started, so a typo could start an event.
+pub(crate) fn resolve(name: &str) -> Result<usize, String> {
+    let q = crate::chat::norm(name);
+    let keys = |i: usize| [crate::chat::norm(EVENTS[i].1), crate::chat::norm(EVENTS[i].0)];
+    if !q.is_empty() {
+        if let Some(i) = (0..EVENTS.len()).find(|&i| keys(i).contains(&q)) {
+            return Ok(i);
+        }
+        let fits: Vec<usize> = (0..EVENTS.len()).filter(|&i| keys(i).iter().any(|k| k.starts_with(&q))).collect();
+        match fits.as_slice() {
+            [i] => return Ok(*i),
+            [] => {}
+            _ => {
+                return Err(tr("{name} fits {n} events: {names}; type more of the name").replacen("{name}", name, 1).replacen("{n}", &fits.len().to_string(), 1).replacen("{names}", &closest(&q, &fits).join(", "), 1));
+            }
+        }
+    }
+    let all: Vec<usize> = (0..EVENTS.len()).collect();
+    Err(tr("no event {name}; closest: {names} (event list shows them all)").replacen("{name}", name, 1).replacen("{names}", &closest(&q, &all).join(", "), 1))
+}
+
+/// The program names of the three events among `among` nearest to `q` by edit distance (to the
+/// whole name, or to its start as long as `q`, whichever is nearer; program or friendly name).
+fn closest(q: &str, among: &[usize]) -> Vec<&'static str> {
+    let d = |k: &str| {
+        let head: String = k.chars().take(q.chars().count()).collect();
+        crate::chat::distance(q, k).min(crate::chat::distance(q, &head) + 1)
+    };
+    let mut v: Vec<(usize, usize)> = among.iter().map(|&i| (d(&crate::chat::norm(EVENTS[i].1)).min(d(&crate::chat::norm(EVENTS[i].0))), i)).collect();
+    v.sort_unstable();
+    v.into_iter().take(3).map(|(_, i)| EVENTS[i].1).collect()
 }
 
 /// Script-thread wait for our calls (start threads, menu Stop, Reset everything, unload): a job not
@@ -1128,16 +1163,110 @@ pub(crate) fn entries(g: &Game, h: u64) -> String {
     out
 }
 
+/// The words after `event` that are commands. One of them is never read as an event's name, so
+/// `event tp` with the name left out answers with the usage instead of starting an event whose
+/// name holds "tp" (it used to start the abandoned research outpost).
+const SUBCOMMANDS: [&str; 18] = ["list", "map", "scene", "stop", "spots", "random", "auto", "info", "entries", "go", "tp", "tpstart", "dump", "running", "defs", "start", "back", "force"];
+
+/// What a command line that starts an event or moves the player does, worked out before anything
+/// is done (pure: tested without the game).
+#[derive(Debug, PartialEq)]
+enum Act {
+    /// The plain program start (`event <name> [entry] [force]`).
+    Start { i: usize, entry: u64, force: bool },
+    /// `event start`: the game's own launch of definition `nth`; `i` when the program is listed.
+    Launch { i: Option<usize>, label: String, h: u32, nth: usize, force: bool },
+    Go { i: usize, force: bool },
+    Tp { i: usize, force: bool },
+    TpStart { i: usize, force: bool },
+    /// Nothing is done: this is the answer (an unknown name, a bad argument).
+    Say(String),
+    /// A read-only command (or the usage): run_line's own table.
+    Other,
+}
+
+fn plan(w: &[&str]) -> Act {
+    match w {
+        ["event", "start", name, rest @ ..] => {
+            let (rest, force) = split_force(rest);
+            let nth = match rest {
+                [] => Some(0),
+                [n] => n.parse::<usize>().ok().filter(|n| (1..=64).contains(n)).map(|n| n - 1),
+                _ => None,
+            };
+            let Some(nth) = nth else { return Act::Say("event start <name or 0x hash> [which definition, 1 = nearest] [force]".into()) };
+            match crate::eventlaunch::parse_pick(&[name]) {
+                Ok(crate::eventlaunch::Pick::Hash(h)) => {
+                    let i = EVENTS.iter().position(|e| program_hash(e.1) == h);
+                    Act::Launch { i, label: i.map_or_else(|| format!("{h:#x}"), |i| EVENTS[i].1.to_string()), h, nth, force }
+                }
+                Ok(crate::eventlaunch::Pick::Name(n)) => match resolve(&n) {
+                    Ok(i) => Act::Launch { i: Some(i), label: EVENTS[i].1.to_string(), h: program_hash(EVENTS[i].1), nth, force },
+                    Err(e) => Act::Say(e),
+                },
+                _ => Act::Say(resolve(name).err().unwrap_or_default()),
+            }
+        }
+        ["event", "go", name, f @ ..] if is_force(f) => {
+            let force = !f.is_empty();
+            resolve(name).map_or_else(Act::Say, |i| Act::Go { i, force })
+        }
+        ["event", "tp", name, f @ ..] if is_force(f) => {
+            let force = !f.is_empty();
+            resolve(name).map_or_else(Act::Say, |i| Act::Tp { i, force })
+        }
+        ["event", "tpstart", name, f @ ..] if is_force(f) => {
+            let force = !f.is_empty();
+            resolve(name).map_or_else(Act::Say, |i| Act::TpStart { i, force })
+        }
+        // a command word with the wrong arguments: the usage, never a start
+        ["event", c, ..] if SUBCOMMANDS.contains(c) => Act::Other,
+        ["event", name, rest @ ..] => {
+            let usage = || Act::Say(format!("event <name> [entry, decimal or 0x hex] [force]: {}", resolve(name).map_or_else(|e| e, |i| EVENTS[i].1.to_string())));
+            match split_force(rest) {
+                ([], force) => resolve(name).map_or_else(Act::Say, |i| Act::Start { i, entry: DEFAULT_STACK, force }),
+                ([e], force) => match (resolve(name), parse_entry(e)) {
+                    (Ok(i), Some(entry)) => Act::Start { i, entry, force },
+                    (Err(e), _) => Act::Say(e),
+                    _ => usage(),
+                },
+                _ => usage(),
+            }
+        }
+        _ => Act::Other,
+    }
+}
+
 pub(crate) fn run_line(g: &Game, line: &str) -> String {
-    let w: Vec<&str> = line.split_whitespace().collect();
+    // quoted names (`event start "yard sale"`) are one word; command words match in any case
+    let low: Vec<String> = crate::chat::split_args(line).iter().map(|w| w.to_lowercase()).collect();
+    let w: Vec<&str> = low.iter().map(String::as_str).collect();
+    match plan(&w) {
+        Act::Say(s) => return s,
+        Act::Start { i, entry, force } => return start(g, i, entry, force),
+        Act::Launch { i: Some(i), nth: _, force, .. } if { refresh_places(g); places(i) == 0 } && !spots(EVENTS[i].1).is_empty() => return visit(g, i, force),
+        Act::Launch { i, label, h, nth, force } => return launch(g, i, &label, h, nth, force, None),
+        Act::Go { i, force } => return go(g, i, force),
+        Act::Tp { i, force } => return tp(g, i, force),
+        Act::TpStart { i, force } => {
+            return match mission_guard(EVENTS[i].0, force).and_then(|()| to_spot(g, i)) {
+                Ok(s) => {
+                    crate::nap(Duration::from_secs(3));
+                    format!("{s}; {}", start(g, i, DEFAULT_STACK, force))
+                }
+                Err(e) => e,
+            };
+        }
+        Act::Other => {}
+    }
     match w.as_slice() {
         ["event", "list"] => {
             refresh_places(g);
             let n = (0..EVENTS.len()).filter(|&i| places(i) != 0).count();
             format!("{n} of {} startable (event start <name>): {}", EVENTS.len(), EVENTS.iter().enumerate().map(|(i, e)| format!("{}{}={} [{}]", if places(i) != 0 { "+" } else { "-" }, e.1, e.0, info(i))).collect::<Vec<_>>().join(", "))
         }
-        ["event", "map", name] => match index(name) {
-            Some(i) => {
+        ["event", "map", name] => match resolve(name) {
+            Ok(i) => {
                 PLACES_AT.store(0, Ordering::Relaxed);
                 refresh_places(g);
                 let h = program_hash(EVENTS[i].1);
@@ -1145,7 +1274,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
                 let rows: Vec<String> = std::iter::once(h).chain(crate::eventmap::ids(h)).map(|e| format!("{e:#x}: {}", p.as_ref().and_then(|m| m.get(&e)).copied().unwrap_or(0))).collect();
                 format!("{} ({h:#x}): places per event {}", EVENTS[i].1, rows.join(", "))
             }
-            None => format!("no event {name}"),
+            Err(e) => e,
         },
         ["event", "scene", rest @ ..] => crate::eventlaunch::scene(g, rest.first().and_then(|r| r.parse::<f32>().ok()).filter(|r| (5.0..=400.0).contains(r)).unwrap_or(60.0), match rest { [_, x, y] => x.parse::<f32>().ok().zip(y.parse::<f32>().ok()).map(|(x, y)| [x, y]), _ => None }),
         ["event", "stop"] => stop_all(Some(g)),
@@ -1155,31 +1284,13 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             Ok(m) if m <= 1440 => set_auto(m),
             _ => "minutes 0 (off) to 1440".into(),
         },
-        ["event", "info", name] => match index(name) {
-            Some(i) => format!("{} ({}): {}; spots {:?}", EVENTS[i].0, EVENTS[i].1, info(i), spots(EVENTS[i].1)),
-            None => format!("no event {name}"),
+        ["event", "info", name] => match resolve(name) {
+            Ok(i) => format!("{} ({}): {}; spots {:?}", EVENTS[i].0, EVENTS[i].1, info(i), spots(EVENTS[i].1)),
+            Err(e) => e,
         },
-        ["event", "entries", name] => match index(name) {
-            Some(i) => entries(g, hash(i)),
-            None => format!("no event {name}"),
-        },
-        ["event", "go", name, f @ ..] if is_force(f) => match index(name) {
-            Some(i) => go(g, i, !f.is_empty()),
-            None => format!("no event {name}"),
-        },
-        ["event", "tp", name, f @ ..] if is_force(f) => match index(name) {
-            Some(i) => tp(g, i, !f.is_empty()),
-            None => format!("no event {name}"),
-        },
-        ["event", "tpstart", name, f @ ..] if is_force(f) => match index(name) {
-            Some(i) => match mission_guard(EVENTS[i].0, !f.is_empty()).and_then(|()| to_spot(g, i)) {
-                Ok(s) => {
-                    crate::nap(Duration::from_secs(3));
-                    format!("{s}; {}", start(g, i, DEFAULT_STACK, !f.is_empty()))
-                }
-                Err(e) => e,
-            },
-            None => format!("no event {name}"),
+        ["event", "entries", name] => match resolve(name) {
+            Ok(i) => entries(g, hash(i)),
+            Err(e) => e,
         },
         ["event", "dump", h] => match h.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) {
             Some(h) => crate::eventlaunch::dump(g, h),
@@ -1200,40 +1311,15 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             Ok(p) => {
                 let h = match &p {
                     crate::eventlaunch::Pick::Hash(h) => Some(*h),
-                    crate::eventlaunch::Pick::Name(n) => index(n).map(|i| program_hash(EVENTS[i].1)),
+                    crate::eventlaunch::Pick::Name(n) => match resolve(n) {
+                        Ok(i) => Some(program_hash(EVENTS[i].1)),
+                        Err(e) => return e,
+                    },
                     _ => None,
                 };
                 crate::eventlaunch::report(g, &p, h)
             }
             Err(e) => e.into(),
-        },
-        ["event", "start", name, rest @ ..] => {
-            let (rest, force) = split_force(rest);
-            let nth = match rest {
-                [] => Some(0),
-                [n] => n.parse::<usize>().ok().filter(|n| (1..=64).contains(n)).map(|n| n - 1),
-                _ => None,
-            };
-            let target = match crate::eventlaunch::parse_pick(&[name]) {
-                Ok(crate::eventlaunch::Pick::Hash(h)) => Some((None, format!("{h:#x}"), h)),
-                Ok(crate::eventlaunch::Pick::Name(n)) => index(&n).map(|i| (Some(i), EVENTS[i].1.to_string(), program_hash(EVENTS[i].1))),
-                _ => None,
-            };
-            match (target, nth) {
-                (Some((Some(i), _, _)), Some(_)) if { refresh_places(g); places(i) == 0 } && !spots(EVENTS[i].1).is_empty() => visit(g, i, force),
-                (Some((i, label, h)), Some(nth)) => launch(g, i, &label, h, nth, force, None),
-                (None, _) => format!("no event {name}"),
-                (_, None) => "event start <name or 0x hash> [which definition, 1 = nearest] [force]".into(),
-            }
-        }
-        ["event", name, rest @ ..] => match (index(name), split_force(rest)) {
-            (Some(i), ([], force)) => start(g, i, DEFAULT_STACK, force),
-            (Some(i), ([e], force)) => match parse_entry(e) {
-                Some(e) => start(g, i, e, force),
-                None => format!("event {name} [entry, decimal or 0x hex] [force]"),
-            },
-            (Some(_), _) => format!("event {name} [entry, decimal or 0x hex] [force]"),
-            (None, _) => format!("no event {name}"),
         },
         _ => "usage: event list|stop|running [all]|scene [m [x y]]|spots|random|auto <min>|info <name>|tp <name> [force]|tpstart <name> [force]|go <name> [force]|entries <name>|defs [name|0x hash|near [m]]|map <name>|start <name|0x hash> [which] [force]|<name> [entry, decimal or 0x hex] [force]".into(),
     }
@@ -1321,6 +1407,49 @@ mod tests {
             assert!(body.contains("mission_guard("), "{f} has no mission check");
         }
         assert!(include_str!("eventlaunch.rs").contains("crate::events::mission_guard(name, force)?"));
+    }
+
+    #[test]
+    fn names_are_exact_a_unique_start_or_a_hash() {
+        use super::resolve;
+        let ys = super::EVENTS.iter().position(|e| e.1 == "yardsale").unwrap();
+        assert_eq!(resolve("yardsale"), Ok(ys));
+        assert_eq!(resolve("Yard Sale"), Ok(ys), "the friendly name, any case and spacing");
+        assert_eq!(resolve("yardsa"), Ok(ys), "a start that fits one event");
+        assert_eq!(resolve("0x1e17f5a3").map(|i| super::EVENTS[i].1), Ok("0x1E17F5A3"));
+        let typo = resolve("yardsael").unwrap_err();
+        assert!(typo.contains("yardsale"), "{typo}");
+        assert_eq!(typo.matches(", ").count(), 2, "three closest names: {typo}");
+        // the old lookup started any event whose name held the text
+        assert!(resolve("tp").is_err(), "outpost holds tp");
+        assert!(resolve("sale").is_err());
+        assert!(resolve("").is_err());
+        let many = resolve("haunted").unwrap_err();
+        assert!(many.contains("hauntedfreeway") || many.contains("hauntedwarehouse"), "{many}");
+    }
+
+    #[test]
+    fn command_words_never_start_an_event() {
+        use super::{Act, plan};
+        let ys = super::index("yardsale").unwrap();
+        let acts = |a: &Act| matches!(a, Act::Start { .. } | Act::Launch { .. } | Act::Go { .. } | Act::Tp { .. } | Act::TpStart { .. });
+        for c in super::SUBCOMMANDS {
+            for w in [vec!["event", c], vec!["event", c, "x", "y", "z"], vec!["event", c, "force"]] {
+                assert!(!acts(&plan(&w)), "{w:?}: {:?}", plan(&w));
+            }
+        }
+        for w in [["event", "tp"].as_slice(), &["event", "go"], &["event", "start"], &["event", "stop", "now"], &["event", "tpstart", "yardsale", "now"], &["event", "yardsael"], &["event", "yardsale", "junk"], &["event", "yardsale", "1", "2"]] {
+            assert!(!acts(&plan(w)), "{w:?}: {:?}", plan(w));
+        }
+        assert_eq!(plan(&["event", "yardsale"]), Act::Start { i: ys, entry: 0, force: false });
+        assert_eq!(plan(&["event", "yardsale", "0x10", "force"]), Act::Start { i: ys, entry: 16, force: true });
+        assert_eq!(plan(&["event", "tp", "yardsale", "force"]), Act::Tp { i: ys, force: true });
+        assert_eq!(plan(&["event", "go", "yardsale"]), Act::Go { i: ys, force: false });
+        assert_eq!(plan(&["event", "start", "yardsale", "2", "force"]), Act::Launch { i: Some(ys), label: "yardsale".into(), h: 0x6853_100B, nth: 1, force: true });
+        assert_eq!(plan(&["event", "start", "0x6853100b"]), Act::Launch { i: Some(ys), label: "yardsale".into(), h: 0x6853_100B, nth: 0, force: false });
+        assert!(matches!(plan(&["event", "start", "0x12345678"]), Act::Launch { i: None, .. }), "an unlisted hash is still allowed");
+        assert!(matches!(plan(&["event", "start", "yardsael"]), Act::Say(_)));
+        assert!(matches!(plan(&["event", "start", "yardsale", "99"]), Act::Say(_)));
     }
 
     #[test]

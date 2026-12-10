@@ -44,7 +44,7 @@ Type these in the chat box (`/event ...`) or as a line in `devcmd.txt`. Write `s
 | `event info <name>` | Name, program, info and known spots of one event. |
 | `event tp <name>` | Teleports you to the next known spot of an event. |
 
-How a name is found: an exact program name first, then the first event whose program or friendly name contains the text. A short word can pick an event you did not mean. Use `event list` and copy the program name.
+How a name is found: the exact program or friendly name (any case; spaces and punctuation do not count, and a name in quotes is one word), or the start of a name when only one event fits, or the `0x` hash of an unnamed program. Anything else starts nothing: the answer names the three closest events. A command word (`tp`, `go`, `stop` ...) is never read as a name, so `event tp` with the name left out shows the usage.
 
 When an event has no start point loaded but has known spots, `event start` takes you to the next spot and watches for the game to start it there. `which` and `force` do nothing in that case.
 

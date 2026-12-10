@@ -262,11 +262,11 @@ pub fn tick(g: &Game) {
 // ---------------------------------------------------------------------------------------------
 // matching
 
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-fn distance(a: &str, b: &str) -> usize {
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.chars().enumerate() {
@@ -752,7 +752,7 @@ fn unquote(s: &str) -> &str {
 
 /// Words split on spaces (any number of them), a "quoted part" being one word without its quotes.
 /// An unclosed quote runs to the end of the line.
-fn split_args(s: &str) -> Vec<String> {
+pub(crate) fn split_args(s: &str) -> Vec<String> {
     let (mut out, mut cur, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
     for c in s.chars() {
         match c {
