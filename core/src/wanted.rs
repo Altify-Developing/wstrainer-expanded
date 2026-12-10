@@ -86,6 +86,11 @@ pub fn set_never(g: &Game, ped: u64, on: bool) {
     }
 }
 
+/// Unload: the game's maximum wanted level back, NEVER left as it is for settings.txt.
+pub fn release(g: &Game) {
+    set_max(g, MAX_LEVEL);
+}
+
 pub fn tick(g: &Game) {
     if NEVER.load(Ordering::Relaxed) && read::<i32>(g.base + MAX_LEVEL_GLOBAL).is_some_and(|m| m != 0) {
         set_max(g, 0);
