@@ -313,7 +313,7 @@ const SECTIONS: [(&str, &str, &[usize]); 69] = [
     ("My vehicles", "Your own cars: bring, claim, call, copy, remove, tracker, autopilot, map mark", &[71, crate::vehx::CALLBACK, 22, 34, 20, 21, 32, 72, 208, 209]),
     ("Vehicle tuning", "Repair, flip, max out, boost, refuel, fuel, invincible, auto-repair, nitrous, drift, seat belt, drive on water, horn boost", &[30, 36, 37, 38, TOGGLE + 21, TOGGLE + 11, TOGGLE + 12, TOGGLE + 7, crate::vehx::DRIFT, crate::vehx::BELT, crate::vehx::WATER, crate::vehx::HORN, crate::trainerx::AUTO_FLIP, crate::trainerz::CRUISE, crate::trainerx::STOP_CAR, crate::trainerx::CAR_HOP, crate::trainerfx::VEH_GUNS, crate::trainerfx::VEH_GUN_WEAPON, 207, 205]),
     ("Vehicle looks", "Clean or filthy, random looks, paint, rainbow paint, finish, unique looks, variants, dirt colour", &[TOGGLE + 13, 39, crate::vehx::RAINBOW, 18, 16, 17, 12, crate::vehlooks::IDS[0], crate::vehlooks::IDS[1], crate::vehlooks::IDS[2], crate::vehlooks::IDS[3], crate::vehlooks::IDS[4], 206]),
-    ("Controls", "Engine, lights, doors, hazard lights, speedometer, flying car", &[67, 68, 69, 70, crate::trainerz::SEAT, crate::trainerz::DOOR, crate::trainerz::DOOR_GO, crate::trainerx::WINDOWS, crate::trainerfx::RADIO, crate::trainerfx::RADIO_SKIP, TOGGLE + 31, 219]),
+    ("Controls", "Engine, lights, doors, hazard lights, speedometer, flying car", &[67, 68, 69, 70, crate::trainerz::SEAT, crate::trainerz::DOOR, crate::trainerz::DOOR_GO, crate::trainerx::WINDOWS, crate::trainerfx::RADIO, crate::trainerfx::RADIO_SKIP, TOGGLE + 31, crate::trainerz::SPEED_UNITS, 219]),
     ("Playable characters", "Play as Vicki, Mandy, or back to yourself; phone off", &[81, 82, 78, crate::phone::PHONE_OFF]),
     ("Clothes", "Your outfits, wardrobe, appearance and saved looks; take off / put back; the nearby person's outfit and pieces", &[60, 90, 57, 58, 59, LOWER_DETAIL, 160, 173, 175, 170, 243, 171, 172, 174]),
     ("Body", "Body shape, chest and butt jiggle, the game's fitness levels", &[83, 84, 183, SUB + 57, SUB + 58]),
@@ -3762,7 +3762,9 @@ fn dial(w: i32) -> std::sync::Arc<Dial> {
     d
 }
 
-fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u32>)> {
+fn render_gauge(client_h: i32, kmh: f32, top_kmh: f32) -> Option<(i32, i32, Vec<u32>)> {
+    // Controls > Speedometer units (trainerz.rs): the number and dial in km/h or mph
+    let (speed, top, unit, second) = crate::trainerz::dial(kmh, top_kmh);
     static NEEDLE: Mutex<f32> = Mutex::new(0.0);
     let shown = {
         let mut n = NEEDLE.lock().unwrap();
@@ -3812,8 +3814,10 @@ fn render_gauge(client_h: i32, speed: f32, top: f32) -> Option<(i32, i32, Vec<u3
             v += step * if top >= 320.0 { 2.0 } else { 1.0 };
         }
         put(&format!("{speed:.0}"), cx, cy + r0 * 0.30, big);
-        put("km/h", cx, cy + r0 * 0.56, small);
-        put(&format!("{:.0} mph", speed / 1.609), cx, cy + r0 * 0.74, small);
+        put(unit, cx, cy + r0 * 0.56, small);
+        if let Some(t) = &second {
+            put(t, cx, cy + r0 * 0.74, small);
+        }
         GdiFlush();
         let n = cover.len();
         cover.copy_from_slice(std::slice::from_raw_parts(bits as *const u32, n));
