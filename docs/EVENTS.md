@@ -59,7 +59,7 @@ A started event is kept until it ends, you go more than 250 m away, you run `eve
 
 The game has 218 startable programs in this list. How many have a start point loaded depends on where you are (152 and then 165 of 218 in round 16). Events that need a freeway, water, or your own car are not picked by random or auto starts.
 
-Results from test round 16 (log only, see the warnings):
+Results from test rounds 16 and 25 (log only, see the warnings):
 
 | Event (name for `event start`) | Result | Note |
 |---|---|---|
@@ -75,14 +75,28 @@ Results from test round 16 (log only, see the warnings):
 | `bridgejumpers` | pass | Script ran until `event stop`. |
 | `runawaycow` | pass | Vehicles, trailer and one person. |
 | `streetracermeet` | pass | Started by the game's own race script after a spot visit; six tuner cars. |
-| `carcrash` | weak | Script ran, one car with a person, no wreck shown. In round 15 it quit at once when started standing on the point. |
+| `carcrash` | weak | Round 25: runs for minutes since the start switches the event's mode on; a car with four people in it 20 m from the point, no wreck shown by the numbers. A start right after a long teleport can still end at once: start it again from where you stand. |
 | `freewaychallenge` | weak | Script ran on foot and in a car; the challenger's car was not identified. Needs a freeway. |
 | `vehicleracing` | weak | The game runs it by itself near its spots; a race under way was not confirmed. |
 | `dronerace` | fail | No script at its one spot. |
-| `hopoutambush` | fail | The game made it, but no script ran. |
-| `drivebyplayer` | fail | The script ends itself after 0.3 s. |
-| `vehiclehitsquad` | fail | The script ends itself after 0.8 s. |
+| `hopoutambush` | fail | The game made it, but no script ran (rounds 16, 19 and 25, on foot and in a car). |
+| `drivebyplayer` | weak | Round 25, in your own car: the script runs and stays; whether the gang car came is not clear. On foot no script starts. |
+| `vehiclehitsquad` | fail | The script ends itself within a second, standing or driving (round 25). |
 | `freewayprotests` | fail | No script ran. |
+| `gangexecution` | pass | Round 25: people at the point, 2 vehicles. |
+| `gasfillupconfrontation` | pass | Round 25: ran 45 s. |
+| `huntingaccident` | pass | Round 25: a hurt person near the point. |
+| `stuckvehicle` | pass | Round 25: a car and 3 people. |
+| `drivebyai` | pass | Round 25: 19 people, 4 vehicles. |
+| `copscatter` | pass | Round 25: 15 people, a car on the point. |
+| `seniorvigilante` | pass | Round 25: 6 people. |
+| `separatedcouple` | pass | Round 25: a car with a person in it, 7 people. |
+| `couchloader` | pass | Round 25: a car on the point, one person. |
+| `dirtycopshakedownfoundcash` | pass | Round 25: a person on the point, a car next to it. |
+| `carbomb` | weak | Round 25: script ran 29 s. |
+| `alleyambush` | weak | Round 25: script ran, nothing seen near the point. |
+| `dumpsterped` | fail | Round 25: the script ends itself within 2 s. |
+| `nervousclerk`, `cashierquits` | fail | Round 25: the game made it, but no script ran. |
 
 "Weak" means the script ran but the numbers cannot show that the event really happened. Every other event in `event list` is untested.
 
