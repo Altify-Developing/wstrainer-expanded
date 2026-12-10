@@ -434,6 +434,9 @@ const ENTER_RANGE: f32 = 12.0;
 
 /// Plugin peds that got sizes of their own: (handle, address), let go when the ped is deleted.
 static SIZED: Mutex<Vec<([u64; 2], u64)>> = Mutex::new(Vec::new());
+/// Plugin peds whose look was set: (handle, address), so a delete can drop the records bodyscale
+/// keeps by address (the address is not known any more once the ped is gone).
+static LOOKED: Mutex<Vec<([u64; 2], u64)>> = Mutex::new(Vec::new());
 const MAX_LOOK: usize = 2048;
 const MAX_KITS: usize = 96;
 
@@ -1326,6 +1329,11 @@ unsafe extern "C" fn api_ped_look(h: *mut c_void, e0: u64, e1: u64, look: Str) -
     let Some(g) = game() else { return ERR_NOT_READY };
     let ped = [e0, e1];
     let Some(addr) = crate::outfit::entity_of(&g, ped) else { return 0 };
+    {
+        let mut looked = lock(&LOOKED);
+        looked.retain(|x| x.0 != ped);
+        looked.push((ped, addr));
+    }
     if let Some(code) = sizes {
         let model = crate::bodyscale::model_of(&g, addr).unwrap_or(0);
         if !crate::bodyscale::set_ped_sizes(addr, model, (!code.is_empty()).then_some(code.as_str())) {
@@ -1436,10 +1444,26 @@ unsafe extern "C" fn api_delete_entity(h: *mut c_void, e0: u64, e1: u64) -> i32 
         !crate::people::delete([e0, e1]).contains("still there")
     };
     lock(&PEDS).retain(|&(p, e, _)| !(p == plugin && e == [e0, e1]));
+    if !vehicle {
+        forget_ped_looks([e0, e1], sized);
+    }
     // nothing still waits for it or remembers it: the game hands the handle out again, and the
     // next ped with it must not come out armed, aiming or with an old order
     forget_entity([e0, e1]);
     i32::from(gone)
+}
+
+/// A deleted plugin ped's clothes and body records (outfit.rs by handle, bodyscale.rs by
+/// address), dropped without a native on it: they stayed behind and a new ped given the same
+/// handle could be dressed back in the old one's pieces. `sized` is its size slot's address.
+fn forget_ped_looks(ped: [u64; 2], sized: Option<u64>) {
+    crate::outfit::forget(ped);
+    let mut addrs: Vec<u64> = lock(&LOOKED).iter().filter(|x| x.0 == ped).map(|x| x.1).collect();
+    addrs.extend(sized);
+    for a in addrs {
+        crate::bodyscale::forget_entity(a);
+    }
+    lock(&LOOKED).retain(|x| x.0 != ped);
 }
 
 unsafe extern "C" fn api_place_entity(h: *mut c_void, e0: u64, e1: u64, pos: *const f32, heading: f32, vel: *const f32) -> i32 {
@@ -1783,6 +1807,7 @@ fn forget_entity(e: [u64; 2]) {
     lock(&AIM_TASKED).retain(|m| m.0 != e);
     lock(&HARMLESS).retain(|m| *m != e);
     lock(&WALKING).retain(|m| *m != e);
+    lock(&LOOKED).retain(|m| m.0 != e);
 }
 
 fn forget(index: usize) {
@@ -1833,6 +1858,7 @@ pub fn unload_all() {
     lock(&AIM_TASKED).clear();
     lock(&HARMLESS).clear();
     lock(&WALKING).clear();
+    lock(&LOOKED).clear();
     for (_, a) in std::mem::take(&mut *lock(&SIZED)) {
         crate::bodyscale::set_ped_sizes(a, 0, None);
     }
@@ -2201,6 +2227,34 @@ mod tests {
         EPOCH.fetch_add(1, Ordering::SeqCst);
         assert_eq!(index_of(h), None);
         assert_eq!(index_of(std::ptr::null_mut()), None);
+    }
+
+    #[test]
+    fn deleting_a_ped_drops_its_outfit_and_body_records() {
+        let _serial = serial();
+        // handles and addresses no game hands out, so nothing else here touches them
+        let (ped, other) = ([0x7E57_0001, 0x51], [0x7E57_0002, 0x52]);
+        let (addr, sized, other_addr) = (0x7E57_0000_1000, 0x7E57_0000_2000, 0x7E57_0000_3000);
+        crate::outfit::note_for_test(ped);
+        crate::outfit::note_for_test(other);
+        lock(&LOOKED).extend([(ped, addr), (other, other_addr)]);
+        for a in [addr, sized, other_addr] {
+            crate::bodyscale::outfit_changed(a);
+        }
+        forget_ped_looks(ped, Some(sized));
+        assert!(!crate::outfit::tracks(ped), "outfit records of the deleted ped stayed behind");
+        assert!(!crate::bodyscale::outfit_pending(addr) && !crate::bodyscale::outfit_pending(sized));
+        assert!(!lock(&LOOKED).iter().any(|x| x.0 == ped));
+        // another ped's records are left alone
+        assert!(crate::outfit::tracks(other) && crate::bodyscale::outfit_pending(other_addr));
+        assert!(lock(&LOOKED).iter().any(|x| x.0 == other));
+        forget_ped_looks(other, None);
+        assert!(!crate::outfit::tracks(other) && !crate::bodyscale::outfit_pending(other_addr));
+        // the delete runs it for peds, before the handle's other notes go
+        let src = include_str!("plugin.rs");
+        let at = src.find("unsafe extern \"C\" fn api_delete_entity(").unwrap();
+        let body = &src[at..at + src[at..].find("\n}").unwrap()];
+        assert!(body.contains("forget_ped_looks([e0, e1], sized)"));
     }
 
     #[test]

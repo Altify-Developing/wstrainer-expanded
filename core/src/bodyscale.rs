@@ -2506,6 +2506,24 @@ pub fn outfit_changed(ped: u64) {
 
 static OUTFIT_AT: Mutex<Vec<(u64, std::time::Instant)>> = Mutex::new(Vec::new());
 
+/// The ped at entity address `ped` is gone (a plugin deleted it): its pending clothes-change
+/// resets go, so a new ped the game puts at the same address is not reset for it. Its size slot,
+/// if any, is freed with set_ped_sizes(ped, 0, None).
+pub fn forget_entity(ped: u64) {
+    if ped == 0 {
+        return;
+    }
+    if let Ok(mut p) = OUTFIT_AT.lock() {
+        p.retain(|&(e, _)| e != ped);
+    }
+}
+
+/// Whether a clothes-change reset is still pending for the ped at `ped`.
+#[cfg(test)]
+pub(crate) fn outfit_pending(ped: u64) -> bool {
+    OUTFIT_AT.lock().unwrap().iter().any(|&(e, _)| e == ped)
+}
+
 /// Whether a reset for the ped at `ped` fell due since the last call for it.
 fn outfit_due(ped: u64) -> bool {
     let Ok(mut p) = OUTFIT_AT.try_lock() else { return false };

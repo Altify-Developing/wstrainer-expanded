@@ -58,7 +58,7 @@ const COMMANDS: [&str; 93] = [
 ];
 
 const HELP: [&str; 10] = [
-    "/passmission confirm, /skipobj confirm, /unlock map|skills, /maxskills, /nosave (game saves blocked during story actions), /freeroam on|off, /perf [reset]",
+    "/passmission confirm, /skipobj confirm, /unlock map|skills, /maxskills, /nosave on|off|status (block game saves), /freeroam on|off, /perf [reset]",
     "/e <emote> (/e list [filter], /e stop, /e twerk:<n> | list | random, also pole, dance), /dance, /pose, /scene, /walk <style>, /mood <x>",
     "/tp <landmark|waypoint|x y z>, /goto, /bring, /car <model>, /givecar, /callcar [list|n], /dv, /fix, /clean, /flip",
     "/heal, /armor, /god, /revive, /noclip, /freeze, /weather <type>, /time <hour>, /giveweapon",
@@ -655,7 +655,9 @@ fn run(g: &Game, line: &str) -> String {
         ("maxskills", _) => crate::storyx::max_skills(),
         ("unlock", []) => crate::storyx::unlock(g, ""),
         ("unlock", [w, ..]) => crate::storyx::unlock(g, w),
-        ("nosave", _) => crate::nosave::toggle_hold(),
+        // on and off set the switch; nothing or status only reports (a blind toggle allowed saves
+        // when typed while they were blocked). The menu row still toggles.
+        ("nosave", _) => crate::nosave::command(&args),
         ("freeroam", [] ) => crate::freeroam::status(),
         ("freeroam", [w, ..]) => match w.to_ascii_lowercase().as_str() {
             "on" | "1" => crate::freeroam::set(g, true),
@@ -867,7 +869,7 @@ const USAGE: &[(&[&str], &str)] = &[
     (&["skipobj"], "/skipobj confirm: skips the current mission objective (cannot be undone)"),
     (&["unlock"], "/unlock map|skills"),
     (&["maxskills"], "/maxskills"),
-    (&["nosave"], "/nosave: blocks game saves during story actions, or allows them"),
+    (&["nosave"], "/nosave on|off|status: on blocks game saves, off allows them, status (or nothing) shows which"),
     (&["freeroam"], "/freeroam [on|off]"),
     (&["perf"], "/perf [reset]: timings of the hooks and the worker"),
     (&["act"], "/act <name> [all] | <dance family> ..."),

@@ -51,13 +51,16 @@ static HOLD: AtomicBool = AtomicBool::new(false);
 /// Freeroam mode's own hold (freeroam.rs): separate from the menu switch, so leaving freeroam
 /// never drops a hold the player set, and the player's switch never drops freeroam's.
 static HOLD_FREEROAM: AtomicBool = AtomicBool::new(false);
-/// Events' own holds, one bit each (EVENT_INSTANCE, EVENT_PROGRAMS): saves stay blocked while an
-/// event we forced or hold is alive, so a half finished event is never written into the save.
+/// Events' and robberies' own holds, one bit each (EVENT_INSTANCE, EVENT_PROGRAMS,
+/// ROBBERY_PROGRAMS): saves stay blocked while an event or robbery we forced or hold is alive, so
+/// a half finished one is never written into the save.
 static HOLD_EVENT: AtomicU8 = AtomicU8::new(0);
 /// eventlaunch.rs: an `event start` arming or holding an instance.
 pub const EVENT_INSTANCE: u8 = 1;
 /// events.rs: event programs we started that still run.
 pub const EVENT_PROGRAMS: u8 = 2;
+/// robbery.rs: robbery programs we started that still run (the same kind of hold as events).
+pub const ROBBERY_PROGRAMS: u8 = 4;
 static UNTIL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
 fn stub(back: u64) -> Vec<u8> {
@@ -282,6 +285,43 @@ pub fn toggle_hold() -> String {
     status()
 }
 
+/// Sets the "Block game saves" switch to `on` and says how things stand. Already so, it changes
+/// nothing (`/nosave` used to toggle blindly: typed while saves were blocked, it allowed them).
+/// On without the hooks is refused; a switch already on (from settings) then stays on, as set_hold.
+pub fn set_switch(on: bool) -> String {
+    if on {
+        let was = HOLD.swap(true, Ordering::SeqCst);
+        if let Err(e) = guard(0) {
+            if !was {
+                HOLD.store(false, Ordering::SeqCst);
+            }
+            return e;
+        }
+    } else if HOLD.swap(false, Ordering::SeqCst) {
+        settle();
+    }
+    report()
+}
+
+/// The switch and whether saves are blocked right now (a timed guard or an event can block them
+/// with the switch off).
+pub fn report() -> String {
+    format!("{}: {}; {}", crate::lang::tr("Block game saves"), if held() { crate::lang::tr("on") } else { crate::lang::tr("off") }, status())
+}
+
+pub const USAGE: &str = "usage: /nosave on|off|status";
+
+/// `/nosave [on|off|status]` (words in lower case). Nothing or `status` only reports.
+pub fn command(args: &[&str]) -> String {
+    match args {
+        [] => format!("{}\n{USAGE}", report()),
+        ["status"] => report(),
+        ["on" | "1"] => set_switch(true),
+        ["off" | "0"] => set_switch(false),
+        _ => USAGE.into(),
+    }
+}
+
 pub fn status() -> String {
     let up = BLOCK.load(Ordering::Relaxed) != 0;
     format!(
@@ -341,6 +381,23 @@ mod tests {
         // by hand, without the hooks: refused and left off
         let said = super::toggle_hold();
         assert!(!super::held(), "{said}");
+
+        // `/nosave`: nothing, status and a stray word only answer; on and off set, never flip
+        use super::command;
+        let said = command(&[]);
+        assert!(said.contains("usage: /nosave on|off|status") && !super::held(), "{said}");
+        super::set_hold(true);
+        for args in [&[][..], &["status"], &["bogus"], &["on"]] {
+            let said = command(args);
+            assert!(super::held(), "/nosave {args:?} turned the switch off: {said}");
+        }
+        assert!(command(&["off"]).contains(crate::lang::tr("allowed")));
+        assert!(!super::held());
+        let _ = command(&["off"]);
+        assert!(!super::held(), "off twice stays off");
+        // on without the hooks: refused, left off
+        let said = command(&["on"]);
+        assert!(!super::held() && said.contains(crate::lang::tr("not done: the save blocker could not be installed, so nothing was changed")), "{said}");
     }
 
     #[test]

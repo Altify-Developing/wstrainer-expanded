@@ -285,14 +285,36 @@ pub fn dress_back(g: &Game, ped: [u64; 2]) -> usize {
 }
 
 /// The person is gone (deleted or despawned): drop everything tracked for it without calling
-/// a native on its handle (dress_back would put clothes on a dead handle).
+/// a native on its handle (dress_back would put clothes on a dead handle). The held kits are let
+/// go when this ped's added detail was the last: deleting a ped that had none (a plugin ped that
+/// was never undressed) no longer waits on the lower-detail worker or releases other peds' kits.
 pub fn forget(ped: [u64; 2]) {
     OFF.lock().unwrap().retain(|x| x.0 != ped);
     JOBS.lock().unwrap().retain(|j| j.0 != ped);
-    ADDED.lock().unwrap().retain(|x| x.0 != ped);
-    if ADDED.lock().unwrap().is_empty() {
+    let last = {
+        let mut added = ADDED.lock().unwrap();
+        let n = added.len();
+        added.retain(|x| x.0 != ped);
+        added.len() != n && added.is_empty()
+    };
+    if last {
         release_kits();
     }
+}
+
+/// Tests: records for a ped as undress and add_detail would leave them (no game needed).
+#[cfg(test)]
+pub(crate) fn note_for_test(ped: [u64; 2]) {
+    OFF.lock().unwrap().push((ped, 0x1111, 0x2222));
+    ADDED.lock().unwrap().push((ped, 0x3333));
+    JOBS.lock().unwrap().push((ped, 0x4444, &[]));
+}
+
+/// Whether anything is still recorded for the ped with this handle (pieces taken off, detail
+/// added, a lower-detail job queued).
+#[cfg(test)]
+pub(crate) fn tracks(ped: [u64; 2]) -> bool {
+    OFF.lock().unwrap().iter().any(|x| x.0 == ped) || ADDED.lock().unwrap().iter().any(|x| x.0 == ped) || JOBS.lock().unwrap().iter().any(|j| j.0 == ped)
 }
 
 pub fn dress_default(g: &Game, ped: [u64; 2], model: u64) {
