@@ -192,6 +192,8 @@ All untested in game. Built only from game commands and memory the trainer alrea
 
 - **Run and swim speed:** Player > Fast run speed (1.1x, 1.25x, 1.5x, 1.75x, 2x) and Player > Fast swim speed (1.2x, 1.5x, 1.8x, 2.1x, 2.4x), or `/runspeed <x>` and `/swimspeed <x>`. Saved. They set how fast the existing Fast run and Fast swim switches make you go; the defaults are the old fixed speeds (1.5x, 1.8x). Turning a switch off, Reset everything (which also puts the sliders back to the defaults) and unloading put the game's own speed back. Status: untested in game.
 
+- **Clock:** World > Clock: one hour forward and Clock: one hour back, or `/time <hh[:mm]>` (to the minute), `/time +1h`, `/time -1h`, `/time +30m`, `/time freeze on|off`; `/time` alone shows the time. Lock time at wins: while it holds an hour, the clock is not set. Not saved (the game keeps its own clock). Status: untested in game.
+
 ## Other additions
 
 These are described as additions in the notes. Status from the same notes:
