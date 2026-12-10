@@ -268,7 +268,7 @@ pub fn reset_all(g: &Game) -> String {
     crate::robbery::set_keep(0);
     crate::robbery::reset_sched();
     crate::randevents::reset_auto();
-    crate::log!("settings: reset: {}; {}", crate::robbery::stop_all(), crate::randevents::stop_all());
+    crate::log!("settings: reset: {}; {}", crate::robbery::stop_all(), crate::randevents::stop_all(None));
     esp::MODE.store(0, Ordering::Relaxed);
     esp::RANGE.put(crate::values::BUILTIN[crate::values::ESP_RANGE].default);
     save();

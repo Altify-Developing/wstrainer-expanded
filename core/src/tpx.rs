@@ -535,6 +535,15 @@ pub fn run_line(g: &Game, w: &[&str]) -> String {
             Some((p, heading)) => tpv_facing(g, p, heading, &format!("{:.1}, {:.1}, {:.1}", p[0], p[1], p[2])),
             None => tr("type three numbers: tpv x y z").into(),
         },
+        // dev: puts the map waypoint at a point (for testing the waypoint teleports without the map)
+        ["waypoint", x, y] => match (x.parse::<f32>(), y.parse::<f32>()) {
+            (Ok(x), Ok(y)) if x.is_finite() && y.is_finite() => {
+                let at = crate::scriptthread::v3([x, y, 0.0]);
+                crate::scriptthread::call(move || crate::scriptthread::native(0x43D5_F41A_ED04_7FF0, &[at[0], at[1], 0, 0]));
+                format!("waypoint now {:?}", crate::spawn::waypoint(g))
+            }
+            _ => "waypoint x y".into(),
+        },
         ["sky", ..] => sky(g, false),
         ["skyv", ..] => sky(g, true),
         ["tpnear"] => format!("{}: {}", tr("categories"), cats().join(", ")),

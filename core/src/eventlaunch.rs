@@ -111,6 +111,17 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 /// also the clean stop: the game then ends the event itself.
 static HOLD: AtomicU64 = AtomicU64::new(0);
 static HELD: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+/// The definition whose instance fails the update's condition test (0 = none): `event stop` sets
+/// it until the instance has left. Letting go of the hold ends an event only where one of the
+/// game's own conditions fails by then; where they all hold (seen live with the yard sale started
+/// from 80 m) the event would stay for good.
+static END: AtomicU64 = AtomicU64::new(0);
+/// The definition of the last start, for a stop after its hold is gone.
+static LAST_DEF: AtomicU64 = AtomicU64::new(0);
+/// The test number a stopped instance is ended with: the distance test, as if the player had left.
+const END_TEST: u8 = 15;
+/// How long `event stop` waits for the game to take the instance down.
+const END_WAIT: Duration = Duration::from_secs(15);
 const HOLD_FOR: Duration = Duration::from_secs(20 * 60);
 const HOLD_RANGE: f32 = 250.0;
 
@@ -483,18 +494,26 @@ pub(crate) fn eval_stub(eval: u64, target: u64, fired: u64, back: u64) -> Vec<u8
     c
 }
 
-/// H3: the game's own evaluator call, then for the held definition only: result = "all hold" and
-/// no failed test number. Nothing else is written; r11 is free after a call.
-pub(crate) fn hold_stub(eval: u64, hold: u64, back: u64) -> Vec<u8> {
+/// H3: the game's own evaluator call, then for the held definition: result = "all hold" and no
+/// failed test number; for the definition being stopped: result = "failed", test END_TEST. Nothing
+/// else is written; r11 is free after a call.
+pub(crate) fn hold_stub(eval: u64, hold: u64, end: u64, back: u64) -> Vec<u8> {
     let mut c = vec![0x48, 0xb8];
     c.extend(eval.to_le_bytes()); // mov rax, evaluator
     c.extend([0xff, 0xd0]); // call rax
     c.extend([0x49, 0xbb]);
     c.extend(hold.to_le_bytes()); // mov r11, &HOLD
     c.extend([0x49, 0x3b, 0x1b]); // cmp rbx, [r11]
-    c.extend([0x75, 0x0c]); // jne out
+    c.extend([0x75, 0x0e]); // jne ending
     c.extend([0x41, 0xc6, 0x07, 0x01]); // mov byte [r15], 1
     c.extend([0x41, 0xc7, 0x47, 0x04, 0, 0, 0, 0]); // mov dword [r15+4], 0
+    c.extend([0xeb, 0x1b]); // jmp out
+    c.extend([0x49, 0xbb]); // ending:
+    c.extend(end.to_le_bytes()); // mov r11, &END
+    c.extend([0x49, 0x3b, 0x1b]); // cmp rbx, [r11]
+    c.extend([0x75, 0x0c]); // jne out
+    c.extend([0x41, 0xc6, 0x07, 0x00]); // mov byte [r15], 0
+    c.extend([0x41, 0xc7, 0x47, 0x04, END_TEST, 0, 0, 0]); // mov dword [r15+4], END_TEST
     jmp_abs(&mut c, back); // out
     c
 }
@@ -551,6 +570,7 @@ fn install(g: &Game) -> Result<(), String> {
     let (t, f) = (&TARGET as *const AtomicU64 as u64, &FIRED as *const AtomicU32 as u64);
     let eval = g.base + EVAL;
     let hold = &HOLD as *const AtomicU64 as u64;
+    let end = &END as *const AtomicU64 as u64;
     // the request hook first of all (it covers 7 bytes: two whole instructions), then the update
     // hook: both act only while HOLD names a definition
     // written from the game's own thread, which cannot be between the two instructions then
@@ -558,7 +578,7 @@ fn install(g: &Game) -> Result<(), String> {
     if crate::gamethread::call(move || crate::vmhook::patch_with(base + H4, u64::from_le_bytes(H4_EXPECT), |_, back| place_stub(hold, back), 2)) != Some(true) {
         return Err("could not hook the request".into());
     }
-    if !crate::vmhook::patch_with(g.base + H3, u64::from_le_bytes(H3_EXPECT), |_, back| hold_stub(eval, hold, back), 0) {
+    if !crate::vmhook::patch_with(g.base + H3, u64::from_le_bytes(H3_EXPECT), |_, back| hold_stub(eval, hold, end, back), 0) {
         unsafe { crate::vmhook::store_code(g.base + H4, u64::from_le_bytes(H4_EXPECT)) };
         crate::vmhook::retire(g.base + H4);
         return Err("could not hook the update".into());
@@ -613,6 +633,7 @@ pub(crate) fn last_reason() -> Option<u32> {
 /// Unload: the target is cleared first, then both sites get their bytes back.
 pub fn remove() {
     TARGET.store(0, Ordering::SeqCst);
+    END.store(0, Ordering::SeqCst);
     release("unloading");
     if !HOOKED.swap(false, Ordering::SeqCst) {
         return;
@@ -644,6 +665,38 @@ pub(crate) fn release(why: &str) -> bool {
         log!("events: hold on instance {:#x} released after {:.1} s: {why}", h.inst, h.since.elapsed().as_secs_f32());
     }
     h.is_some()
+}
+
+/// `event stop`: lets go of the hold and has the game end the instance of the last start now (the
+/// update's condition test fails for it until it has left the live table, at most END_WAIT, off
+/// the caller's thread). Returns whether an instance was let go or is being ended.
+pub(crate) fn stop(g: &Game) -> bool {
+    let def = LAST_DEF.load(Ordering::SeqCst);
+    let (inst, key) = (LAST[0].load(Ordering::SeqCst), LAST[1].load(Ordering::SeqCst));
+    let let_go = release("event stop");
+    let live = || inst != 0 && table(&Live, g.base + ACTIVE, 16).is_ok_and(|t| t.iter().any(|s| le64(s, 0) == key && le64(s, 8) == inst));
+    if def == 0 || !HOOKED.load(Ordering::SeqCst) || !live() {
+        return let_go;
+    }
+    END.store(def, Ordering::SeqCst);
+    let g = *g;
+    // off the caller's thread (the menu's row runs this too): the game needs a frame or two
+    let queued = crate::background(move || {
+        let live = || table(&Live, g.base + ACTIVE, 16).is_ok_and(|t| t.iter().any(|s| le64(s, 0) == key && le64(s, 8) == inst));
+        let t0 = Instant::now();
+        while live() && t0.elapsed() < END_WAIT && crate::nap(Duration::from_millis(50)) {}
+        // only our own stop is taken back: a newer stop may have set another definition
+        let _ = END.compare_exchange(def, 0, Ordering::SeqCst, Ordering::SeqCst);
+        let gone = !live();
+        log!("events: stop: instance {inst:#x} {} after {:.1} s", if gone { "ended by the game" } else { "still live (its script holds it)" }, t0.elapsed().as_secs_f32());
+        if gone {
+            let _ = LAST_DEF.compare_exchange(def, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
+    });
+    if !queued {
+        END.store(0, Ordering::SeqCst);
+    }
+    let_go || queued
 }
 
 /// Why a hold should end now, if it should (pure: the caller reads the game).
@@ -1019,6 +1072,7 @@ pub(crate) fn start(g: &Game, name: &str, hash: u32, nth: usize, force: bool, tr
     }
     match inst {
         Some(i) => {
+            LAST_DEF.store(now.at, Ordering::SeqCst);
             LAST[1].store(now.key, Ordering::SeqCst);
             LAST[0].store(i, Ordering::SeqCst);
             *HELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(Held { since: Instant::now(), key: now.key, inst: i, pos: placed(&now).then_some(now.pos) });
@@ -1306,14 +1360,24 @@ mod tests {
         assert_eq!(&e[out - 4..out], &[0xf0, 0x41, 0xff, 0x03]);
         assert!(e.len() < 0x100 && l.len() < 0x100);
 
-        let h = hold_stub(0xaaaa_0000_0000_0001, 0xbbbb_0000_0000_0002, 0xdddd_0000_0000_0004);
+        let h = hold_stub(0xaaaa_0000_0000_0001, 0xbbbb_0000_0000_0002, 0xcccc_0000_0000_0003, 0xdddd_0000_0000_0004);
         assert_eq!(&h[0..12], &[0x48, 0xb8, 1, 0, 0, 0, 0, 0, 0xaa, 0xaa, 0xff, 0xd0]);
         assert_eq!(&h[12..22], &[0x49, 0xbb, 2, 0, 0, 0, 0, 0, 0xbb, 0xbb]);
         assert_eq!(&h[22..25], &[0x49, 0x3b, 0x1b], "cmp rbx, [r11]");
         assert_eq!(h[25], 0x75);
-        let out = 27 + h[26] as usize;
-        assert_eq!(&h[27..out], &[0x41, 0xc6, 0x07, 0x01, 0x41, 0xc7, 0x47, 0x04, 0, 0, 0, 0]);
-        assert_eq!(&h[out..out + 6], &[0xff, 0x25, 0, 0, 0, 0], "the jne lands on the jump back");
+        let ending = 27 + h[26] as usize;
+        // held: result = 1, no failed test, then over the stop part
+        assert_eq!(&h[27..39], &[0x41, 0xc6, 0x07, 0x01, 0x41, 0xc7, 0x47, 0x04, 0, 0, 0, 0]);
+        assert_eq!(h[39], 0xeb);
+        let out = 41 + h[40] as usize;
+        assert_eq!(ending, 41, "the first jne lands on the stop part");
+        // being stopped: result = 0, the failed test's number
+        assert_eq!(&h[41..51], &[0x49, 0xbb, 3, 0, 0, 0, 0, 0, 0xcc, 0xcc]);
+        assert_eq!(&h[51..54], &[0x49, 0x3b, 0x1b]);
+        assert_eq!(h[54], 0x75);
+        assert_eq!(56 + h[55] as usize, out, "both ways out meet at the jump back");
+        assert_eq!(&h[56..out], &[0x41, 0xc6, 0x07, 0x00, 0x41, 0xc7, 0x47, 0x04, END_TEST, 0, 0, 0]);
+        assert_eq!(&h[out..out + 6], &[0xff, 0x25, 0, 0, 0, 0]);
         assert_eq!(&h[out + 6..], &0xdddd_0000_0000_0004u64.to_le_bytes());
     }
 

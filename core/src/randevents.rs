@@ -718,9 +718,13 @@ pub fn start(g: &Game, i: usize, stack: u64) -> String {
 
 /// Menu Stop, Reset everything and unload. The list is taken on the script thread; if the job
 /// does not run, the list is kept for the next try.
-pub fn stop_all() -> String {
-    // an event the game launched for `event start` ends by the game's own hand once it is let go
-    let let_go = crate::eventlaunch::release("event stop");
+pub fn stop_all(g: Option<&Game>) -> String {
+    // an event the game launched for `event start` is ended by the game itself: its hold is let
+    // go and, with the game at hand, its instance fails the game's next condition test
+    let let_go = match g {
+        Some(g) => crate::eventlaunch::stop(g),
+        None => crate::eventlaunch::release("event stop"),
+    };
     let r = st::call_for(WAIT, || {
         let ids = std::mem::take(&mut *started());
         let mut n = 0;
@@ -771,7 +775,7 @@ pub fn help(t: usize) -> &'static str {
 
 pub fn activate(g: &Game, t: usize) -> String {
     match t {
-        STOP => stop_all(),
+        STOP => stop_all(Some(g)),
         AUTO | PRESS => step(t, true),
         RANDOM => start_bg(g, random_event(g), Duration::ZERO, false),
         SPOTS => tr("{n} events and robberies with spots in eventspots.txt").replacen("{n}", &load_spots().to_string(), 1),
@@ -1094,7 +1098,7 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             None => format!("no event {name}"),
         },
         ["event", "scene", rest @ ..] => crate::eventlaunch::scene(g, rest.first().and_then(|r| r.parse::<f32>().ok()).filter(|r| (5.0..=400.0).contains(r)).unwrap_or(60.0), match rest { [_, x, y] => x.parse::<f32>().ok().zip(y.parse::<f32>().ok()).map(|(x, y)| [x, y]), _ => None }),
-        ["event", "stop"] => stop_all(),
+        ["event", "stop"] => stop_all(Some(g)),
         ["event", "spots"] => format!("{} programs with spots", load_spots()),
         ["event", "random"] => start_bg(g, random_event(g), Duration::ZERO, false),
         ["event", "auto", m] => match m.parse::<u64>() {
@@ -1250,7 +1254,7 @@ mod tests {
     fn stop_keeps_the_list_when_the_job_does_not_run() {
         // no script thread in tests: call_for returns None at once
         super::started().push((0, 0xDEAD_0002));
-        assert!(super::stop_all().contains("not stopped"));
+        assert!(super::stop_all(None).contains("not stopped"));
         assert!(super::started().contains(&(0, 0xDEAD_0002)));
         super::started().retain(|s| s.1 != 0xDEAD_0002);
     }
