@@ -96,15 +96,16 @@ mod tests {
 
 const COMP_OF: u64 = 0x04e6_8150;
 const PLATE_AT: u64 = 0x508;
-/// Bytes checked: the text field (8 chars) plus the 8 that follow it, which must stay NUL.
-const PLATE_SPAN: usize = 16;
+/// Bytes checked: the text field (8 chars) plus the 4 that follow it, which must stay NUL. The u32
+/// at +0x514 after those is another field (seen nonzero on a live banshee) and is not looked at.
+const PLATE_SPAN: usize = 12;
 pub const PLATE_MAX: usize = 8;
 
 fn plate_char(c: u8) -> bool {
     c.is_ascii_uppercase() || c.is_ascii_digit() || c == b' '
 }
 
-/// The text in `b` (the 16 bytes at +0x508) when they look like a plate: 1..=8 plate characters,
+/// The text in `b` (the 12 bytes at +0x508) when they look like a plate: 1..=8 plate characters,
 /// not all spaces, then only NULs.
 pub fn plate_of(b: &[u8]) -> Option<String> {
     if b.len() < PLATE_SPAN {
@@ -180,6 +181,9 @@ mod plate_tests {
         assert_eq!(plate_of(&field(b"AF3  92K")).as_deref(), Some("AF3  92K"));
         assert_eq!(plate_of(&field(b"7H3 KING")).as_deref(), Some("7H3 KING"));
         assert_eq!(plate_of(&field(b"ABC")).as_deref(), Some("ABC"));
+        // the 16 bytes read at +0x508 on a live banshee: the u32 after the 4 NULs is another field
+        let live = [0x43, 0x53, 0x39, 0x20, 0x20, 0x32, 0x37, 0x56, 0, 0, 0, 0, 0xe4, 0xa4, 0x5a, 0x4c];
+        assert_eq!(plate_of(&live).as_deref(), Some("CS9  27V"));
     }
 
     #[test]
@@ -192,7 +196,7 @@ mod plate_tests {
         assert_eq!(plate_of(&field(b"AF3  92K1")), None);
         assert_eq!(plate_of(&field(b"    ")), None);
         let mut tail = field(b"AF3  92K");
-        tail[15] = 1;
+        tail[11] = 1;
         assert_eq!(plate_of(&tail), None);
     }
 
