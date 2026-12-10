@@ -576,6 +576,49 @@ fn profile_row(i: usize) -> Option<(String, Profile)> {
     (PROFILE0..PROFILE0 + PROFILE_ROWS).contains(&i).then(|| with_profiles(|v| v.get(i - PROFILE0).cloned())).flatten()
 }
 
+// ---------- first run tip ----------
+
+/// This build's version: the tip shows once for each.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version whose tip was shown (settings.txt `tip_seen`); empty: never.
+static TIP_SEEN: Mutex<String> = Mutex::new(String::new());
+
+/// The tip is due when the stamp is not this version (a first run has no stamp).
+fn tip_due(seen: &str, now: &str) -> bool {
+    seen.trim() != now
+}
+
+/// Three lines: what to read first.
+fn tip_text() -> String {
+    [tr("worldsmith {v}: new here or just updated?").replacen("{v}", VERSION, 1), tr("/help lists the chat commands a page at a time").into(), tr("/help search <word> finds one; every feature: docs/FEATURES.md").into()].join("\n")
+}
+
+/// The menu just opened: the tip, once per version, and only once the settings are loaded (the
+/// stamp is saved with them, so it is not shown again after a restart).
+pub fn first_open_tip(settings_loaded: bool) -> Option<String> {
+    if !settings_loaded {
+        return None;
+    }
+    let mut seen = TIP_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !tip_due(&seen, VERSION) {
+        return None;
+    }
+    *seen = VERSION.to_string();
+    crate::log!("trainerp: first run tip for {VERSION}");
+    Some(tip_text())
+}
+
+pub fn to_settings() -> String {
+    format!("tip_seen={}\n", TIP_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
+pub fn from_settings(get: &dyn Fn(&str) -> Option<String>) {
+    let v = get("tip_seen").unwrap_or_default();
+    let v = v.trim();
+    let ok = v.len() <= 32 && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
+    *TIP_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = if ok { v.to_string() } else { String::new() };
+}
+
 // ---------- menu glue ----------
 
 /// The menu shows an outfit row only when an outfit is saved there.
@@ -770,6 +813,36 @@ mod tests {
         assert_eq!(profile_cmd("zap"), PROFILE_USAGE);
         assert!(profile_cmd("save bad;name").contains("a name is 1 to 24"));
         assert_eq!(free_profile_name::<u8>(&[]), "Profile 1");
+    }
+
+    #[test]
+    fn the_first_run_tip_shows_once_per_version() {
+        assert!(tip_due("", "1.2.3"), "a first run");
+        assert!(tip_due("1.2.2", "1.2.3"), "an update");
+        assert!(!tip_due("1.2.3", "1.2.3"));
+        assert!(!tip_due(" 1.2.3 ", "1.2.3"));
+        let set = |v: &str| {
+            let v = v.to_string();
+            from_settings(&move |k| (k == "tip_seen").then(|| v.clone()));
+        };
+        set("0.0.1");
+        assert_eq!(first_open_tip(false), None, "not before the settings are loaded");
+        assert_eq!(to_settings(), "tip_seen=0.0.1\n", "and the stamp is left alone");
+        let tip = crate::lang::english(|| first_open_tip(true)).expect("the first open after an update");
+        assert_eq!(tip.lines().count(), 3);
+        assert!(tip.contains("/help lists") && tip.contains("/help search") && tip.contains("docs/FEATURES.md") && tip.contains(VERSION), "{tip}");
+        assert_eq!(first_open_tip(true), None, "never again");
+        // saved and read back (a restart): still not shown
+        let saved = to_settings();
+        assert_eq!(saved, format!("tip_seen={VERSION}\n"));
+        set(saved.trim().trim_start_matches("tip_seen="));
+        assert_eq!(first_open_tip(true), None);
+        // no stamp (a first run) and a bad one both show it
+        from_settings(&|_| None);
+        assert!(first_open_tip(true).is_some());
+        set("x\ty;z");
+        assert!(first_open_tip(true).is_some(), "a bad stamp counts as none");
+        assert_eq!(first_open_tip(true), None);
     }
 
     #[test]
