@@ -159,6 +159,52 @@ pub(crate) fn nap(d: Duration) -> bool {
 /// the unload executes freed code and takes the game down.
 static BACKGROUND: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
+/// The game this core found, for unload.
+static RUN_GAME: Mutex<Option<locate::Game>> = Mutex::new(None);
+/// Size and time of the core file the loader watches (dev setups: the path in worldsmith.dev) when
+/// this core started. Changed by unload: the loader is swapping cores.
+static START_STAMP: Mutex<Option<(std::time::SystemTime, u64)>> = Mutex::new(None);
+
+fn watched_core_stamp() -> Option<(std::time::SystemTime, u64)> {
+    let dev = std::fs::read_to_string(log::beside("worldsmith.dev")?).ok()?;
+    let m = std::fs::metadata(dev.trim()).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// A hot swap: the watched core file is not the one this core was started from, so the next core
+/// starts within seconds and applies settings.txt again. Anything else (unload on request, no dev
+/// path) is a real unload.
+fn is_hot_swap(start: Option<(std::time::SystemTime, u64)>, now: Option<(std::time::SystemTime, u64)>) -> bool {
+    start.is_some() && now.is_some() && start != now
+}
+
+/// Real unload: god mode, infinite ammo, stamina and never wanted go back to the game's, or the
+/// maximum wanted level stays 0 for the rest of the session. The flags stay as they are, so
+/// settings.txt still has them for the next load. A hot swap keeps them: the next core sets them again.
+fn player_back_at_unload() {
+    let hot = is_hot_swap(*START_STAMP.lock().unwrap(), watched_core_stamp());
+    let Some(g) = *RUN_GAME.lock().unwrap() else { return };
+    let on = |f: &std::sync::atomic::AtomicBool| f.load(Ordering::Relaxed);
+    let any = on(&player::GOD) || on(&player::AMMO) || on(&player::STAMINA) || on(&wanted::NEVER);
+    if !any {
+        return;
+    }
+    if hot {
+        log!("unload: hot swap, god mode and never wanted stay for the next core");
+        return;
+    }
+    let Ok(ped) = game::player_ped(&g) else { return };
+    for (f, set) in [(&player::GOD, player::set_god as fn(&locate::Game, u64, bool)), (&player::AMMO, player::set_ammo), (&player::STAMINA, player::set_stamina)] {
+        if on(f) {
+            set(&g, ped, false);
+        }
+    }
+    if on(&wanted::NEVER) {
+        wanted::release(&g);
+    }
+    log!("unload: god mode, ammo, stamina and never wanted back to the game's");
+}
+
 pub(crate) fn background(f: impl FnOnce() + Send + 'static) -> bool {
     let mut v = BACKGROUND.lock().unwrap_or_else(|p| p.into_inner());
     v.retain(|h| !h.is_finished());
@@ -261,6 +307,7 @@ pub unsafe extern "C" fn ws_start(dir: *const u16) -> i32 {
     let len = (0..).take_while(|&i| unsafe { *dir.add(i) } != 0).count();
     let dir = PathBuf::from(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(dir, len) }));
     log::init(dir);
+    *START_STAMP.lock().unwrap() = watched_core_stamp();
     // dev: a `load` row in stress.tsv (hot-reload leak check, see stress.rs)
     guard("stress load row", || stress::mark("load"));
     STOP.store(false, Ordering::Relaxed);
@@ -298,6 +345,7 @@ pub extern "C" fn ws_stop() {
     toggles::shutdown();
     camerafov::shutdown();
     worldx::shutdown();
+    guard("player back at unload", player_back_at_unload);
     combat::shutdown();
     toggles::vignette_off();
     fov::remove();
@@ -345,6 +393,7 @@ fn run() {
             return;
         }
     };
+    *RUN_GAME.lock().unwrap() = Some(g);
     log!("game build {} at {:#x}; F8 = menu, F6 = act on its prompt (dev: F5 = player snapshot, F11 = spawn the selected prop, Ctrl+F11 = remove the last spawn, F12 / Shift+F12 = next / previous prop)", g.build.name, g.base);
     gamethread::install(&g);
     scriptthread::install(&g);
@@ -456,6 +505,20 @@ pub extern "C" fn ws_notice() -> *const u8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_changed_core_file_is_a_hot_swap() {
+        use std::time::{Duration, SystemTime};
+        let a = Some((SystemTime::UNIX_EPOCH + Duration::from_secs(10), 100));
+        let b = Some((SystemTime::UNIX_EPOCH + Duration::from_secs(20), 100));
+        let c = Some((SystemTime::UNIX_EPOCH + Duration::from_secs(10), 200));
+        assert!(super::is_hot_swap(a, b), "newer file");
+        assert!(super::is_hot_swap(a, c), "other size");
+        assert!(!super::is_hot_swap(a, a), "unload on request: same file");
+        assert!(!super::is_hot_swap(None, a), "no stamp at start");
+        assert!(!super::is_hot_swap(a, None), "file gone");
+        assert!(!super::is_hot_swap(None, None), "release install");
+    }
+
     #[test]
     fn background_join_is_bounded() {
         use std::sync::atomic::{AtomicBool, Ordering};
