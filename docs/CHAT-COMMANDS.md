@@ -1,6 +1,6 @@
 # Chat commands
 
-Press `/` in the game to open the chat box (`/chatkey t` moves it to T). Type a command and press Enter. Tab completes a command name. `/help` lists the commands and `/help <command>` shows how to use one.
+Press `/` in the game to open the chat box (`/chatkey t` moves it to T). Type a command and press Enter. Tab completes a command name. `/help` lists the commands a page at a time, `/help <command>` shows how to use one and `/help search <word>` finds commands.
 
 This table comes from `core/src/chat.rs` (the `COMMANDS` and `USAGE` lists). A unit test in that file fails when a command is missing here.
 
@@ -16,7 +16,7 @@ Notes:
 
 | Command | Aliases | Usage | What it does |
 |---|---|---|---|
-| `/help` | `/?`, `/commands` | `/help [command]` | Lists every command, or shows how to use one. |
+| `/help` | `/?`, `/commands` | `/help [page\|command]`, `/help search <word>` | Lists the commands a page at a time (`/help 2` for the next page; a page fits the chat), shows how to use one command, or with `search` (or `find`) lists every command whose name, alias or usage holds all the words typed (up to 8 lines). |
 | `/clear` | | `/clear` | Empties the chat log. |
 | `/chatkey` | | `/chatkey slash\|t\|<vk hex>` | Sets the key that opens the chat. |
 | `/bind` | | `/bind <key> <command>` | Binds a chat command to a key: F1 to F12, Num0 to Num9, Num*, Num/, Insert, Delete, Pause. The key runs the command while the menu and the chat are closed. The trainer's own keys (menu, prompt, chat, first person, map and Lua keys, and the menu's navigation keys Num8, Num2, Num4, Num6, Num5, Num0, Home, End, Page Up, Page Down) are refused. Up to 12, saved. |

@@ -651,7 +651,9 @@ fn run(g: &Game, line: &str) -> String {
     let args: Vec<&str> = low.iter().map(String::as_str).collect();
     let rest = name;
     match (cmd.as_str(), args.as_slice()) {
-        ("help" | "?" | "commands", []) => HELP.iter().map(|s| s.to_string()).chain(crate::plugin::verb_help()).collect::<Vec<_>>().join("\n"),
+        ("help" | "?" | "commands", []) => help_page(1, &crate::plugin::verb_help()),
+        ("help" | "?" | "commands", ["search" | "find", ..]) => help_search(after_first_word(rest)),
+        ("help" | "?" | "commands", [n]) if n.parse::<usize>().is_ok() => help_page(n.parse().unwrap_or(1), &crate::plugin::verb_help()),
         ("help" | "?" | "commands", [c, ..]) => help_for(c),
         ("clear", _) => {
             chat().log.clear();
@@ -873,7 +875,7 @@ pub(crate) fn split_args(s: &str) -> Vec<String> {
 
 /// Usage of every command and alias (`/help <command>`), aliases sharing one line.
 const USAGE: &[(&[&str], &str)] = &[
-    (&["help", "?", "commands"], "/help [command]: every command, or how to use one"),
+    (&["help", "?", "commands"], "/help [page|command], /help search <word>: the command list a page at a time, how to use one command, or every command whose name or usage holds the word"),
     (&["clear"], "/clear: empties the chat log"),
     (&["e", "emote"], "/e <emote> | list [filter] | stop | <dance family> [n|list|random] (twerk, pole, dance...)"),
     (&["emotes"], "/emotes [filter]: lists the emotes"),
@@ -991,6 +993,55 @@ fn help_for(cmd: &str) -> String {
         Some((_, u)) => u.to_string(),
         None => format!("unknown command /{c} (/help)"),
     }
+}
+
+/// Lines of /help one page shows: the chat keeps LINES on screen, the last for the page line.
+const HELP_PAGE_LINES: usize = LINES - 1;
+
+/// The text after the first word, as typed.
+fn after_first_word(s: &str) -> &str {
+    s.trim_start().split_once(char::is_whitespace).map_or("", |(_, r)| r.trim())
+}
+
+/// `/help [n]`: page n of the command list (HELP, then the plugins' lines `extra`), wrapped as the
+/// chat shows it, with a last line saying where you are. A page past the end shows the last.
+fn help_page(n: usize, extra: &[String]) -> String {
+    let lines: Vec<String> = HELP.iter().map(|s| s.to_string()).chain(extra.iter().cloned()).flat_map(|l| wrap(&l)).collect();
+    let pages = lines.len().div_ceil(HELP_PAGE_LINES).max(1);
+    let n = n.clamp(1, pages);
+    let mut out: Vec<String> = lines.iter().skip((n - 1) * HELP_PAGE_LINES).take(HELP_PAGE_LINES).cloned().collect();
+    let next = if n < pages { format!(", /help {} {}", n + 1, tr("for the next")) } else { String::new() };
+    out.push(format!("{} {n}/{pages}{next}; /help search <{}>, /help <command>", tr("help page"), tr("word")));
+    out.join("\n")
+}
+
+/// The most usage lines `/help search` shows.
+const SEARCH_MAX: usize = 8;
+
+/// `/help search <word>`: the usage lines whose command names, aliases or text hold every word
+/// typed (any case).
+fn help_search(q: &str) -> String {
+    let words: Vec<String> = q.split_whitespace().map(|w| w.trim_start_matches('/').to_lowercase()).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return "usage: /help search <word>".into();
+    }
+    let hits: Vec<&str> = USAGE
+        .iter()
+        .filter(|(names, text)| {
+            let hay = format!("{} {}", names.join(" "), text).to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .map(|(_, text)| *text)
+        .collect();
+    if hits.is_empty() {
+        return format!("{} \"{}\" (/help)", tr("no command matches"), words.join(" "));
+    }
+    let mut out = vec![format!("{} {}:", hits.len(), tr("commands match"))];
+    out.extend(hits.iter().take(SEARCH_MAX).map(|s| s.to_string()));
+    if hits.len() > SEARCH_MAX {
+        out.push(format!("... {} {}", hits.len() - SEARCH_MAX, tr("more: add a word to narrow it")));
+    }
+    out.join("\n")
 }
 
 /// trainerx time scale step nearest to x (0 = 1.0x, then 0.8 .. 0.1).
@@ -1159,6 +1210,42 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, CONFIRM_VERBS.len());
+    }
+
+    #[test]
+    fn help_comes_in_pages() {
+        let one = help_page(1, &[]);
+        let lines: Vec<&str> = one.lines().collect();
+        assert!(lines.len() <= LINES, "a page fits the chat: {}", lines.len());
+        assert!(lines.last().is_some_and(|l| l.starts_with("help page 1/") && l.contains("/help 2")));
+        let all: usize = HELP.iter().map(|l| wrap(l).len()).sum();
+        let pages = all.div_ceil(HELP_PAGE_LINES);
+        let last = help_page(pages, &["plugin line".into()]);
+        assert!(last.contains("plugin line") || help_page(pages + 1, &["plugin line".into()]).contains("plugin line"), "the plugins' lines come last");
+        assert_eq!(help_page(999, &[]), help_page(pages, &[]), "past the end: the last page");
+        assert_eq!(help_page(0, &[]), one);
+        // every HELP line is on some page
+        let shown: String = (1..=pages).map(|n| help_page(n, &[])).collect::<Vec<_>>().join("\n");
+        for l in HELP {
+            for w in wrap(l) {
+                assert!(shown.contains(&w), "{w}");
+            }
+        }
+        assert_eq!(after_first_word("search  car spawn "), "car spawn");
+    }
+
+    #[test]
+    fn help_search_finds_names_aliases_and_text() {
+        let r = help_search("cruise");
+        assert!(r.contains("commands match") && r.contains("/cruise ["), "{r}");
+        assert!(help_search("armour").contains("/armor"), "an alias");
+        assert!(help_search("/TELEPORT").contains("/tp ["), "slash and case ignored");
+        let r = help_search("vehicle spawn");
+        assert!(r.lines().skip(1).all(|l| { let l = l.to_lowercase(); l.contains("vehicle") && l.contains("spawn") || l.starts_with("...") }), "{r}");
+        assert!(help_search("zzzzqq").starts_with("no command matches"));
+        assert!(help_search("").starts_with("usage"));
+        let many = help_search("the");
+        assert!(many.lines().count() <= SEARCH_MAX + 2 && many.contains("more: add a word"), "{many}");
     }
 
     #[test]
