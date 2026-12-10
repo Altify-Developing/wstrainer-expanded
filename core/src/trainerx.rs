@@ -620,6 +620,35 @@ mod tests {
     }
 
     #[test]
+    fn loadout_file_tolerates_hand_edits() {
+        // empty file, blank lines, Windows line ends, junk tokens and a bare slot number
+        assert_eq!(parse_loadout("", 0), None);
+        assert_eq!(parse_loadout("\n\n", 0), None);
+        assert_eq!(parse_loadout("1 aa zz *qq bb\r\n", 0), Some((vec![0xaa, 0xbb], None)), "bad tokens are skipped");
+        assert_eq!(parse_loadout("1\n", 0), Some((vec![], None)), "a slot with nothing saved");
+        assert_eq!(parse_loadout("  2   0000000a  *0000000b ", 1), Some((vec![0xa], Some(0xb))));
+        assert_eq!(parse_loadout("10 aa\n", 0), None, "slot 10 is not slot 1");
+        assert_eq!(parse_loadout("1 100000000\n", 0), Some((vec![], None)), "a hash too big for 32 bits is dropped");
+        // saving drops blank lines and the old line of that slot, keeps the others in order
+        assert_eq!(with_loadout("\n3 cc\r\n1 aa\n", 0, "1 dd"), "1 dd\n3 cc\n");
+        assert_eq!(with_loadout("", 2, &loadout_line(2, &[], None)), "3\n");
+        // the slot row and saving wrap to the 3 slots
+        assert_eq!(loadout_line(0, &[1], None), "1 00000001");
+    }
+
+    #[test]
+    fn airstrike_spots_ring_the_hit() {
+        let at = [100.0, -50.0, 10.0];
+        let s = strike_spots(at);
+        assert_eq!(s[0], at, "the hit itself first");
+        for p in &s[1..] {
+            let d = (p[0] - at[0]).hypot(p[1] - at[1]);
+            assert!((d - STRIKE_SPREAD).abs() < 0.05 && p[2] == at[2], "{p:?}");
+        }
+        assert!(STRIKE_DELAYS_MS.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
     fn rows_switch_and_reset() {
         assert!(toggle_auto_flip().ends_with(crate::worldx::on_off(true)));
         assert!(on(AUTO_FLIP) && !on(FORCE_FIELD));

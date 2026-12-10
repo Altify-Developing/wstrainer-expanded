@@ -690,6 +690,32 @@ mod tests {
     }
 
     #[test]
+    fn preset_lines_refuse_malformed_fields() {
+        let ok = "2 0000000000000001 00000002 00000003 car 00000004,00000005";
+        assert_eq!(from_line(ok).map(|x| (x.0, x.1.items)), Some((2, vec![4, 5])));
+        for bad in [
+            "",
+            "2 1 2 3",
+            "x 1 2 3 car",
+            "-1 1 2 3 car",
+            "2 zz 2 3 car",
+            "2 1 100000000 3 car",
+            "2 1 2 3 car 4,zz",
+            "2 10000000000000000 2 3 car",
+        ] {
+            assert!(from_line(bad).is_none(), "{bad:?}");
+        }
+        // an empty item list and stray commas are fine; extra fields after the items are ignored
+        assert_eq!(from_line("0 1 2 3 car ,,").map(|x| x.1.items), Some(vec![]));
+        assert_eq!(from_line("0 1 2 3 car 1 extra").map(|x| x.1.items), Some(vec![1]));
+        // a saved name with spaces comes back with underscores, an empty one as "-"
+        let p = Preset { model: 1, paint: 0, finish: 0, name: " a\tb ".into(), items: vec![] };
+        assert_eq!(from_line(&to_line(4, &p)).unwrap().1.name, "_a_b_");
+        let p = Preset { name: String::new(), ..p };
+        assert_eq!(from_line(&to_line(4, &p)).unwrap().1.name, "-");
+    }
+
+    #[test]
     fn saving_a_slot_keeps_the_others() {
         let p = |name: &str| Preset { model: 1, paint: 2, finish: 3, name: name.into(), items: vec![4] };
         let text = format!("{}\n{}\n", to_line(0, &p("a")), to_line(2, &p("c")));

@@ -502,6 +502,38 @@ mod tests {
     }
 
     #[test]
+    fn chat_names_are_complete_and_unique() {
+        // /walk and /mood pick by name: a repeated name would hide a style
+        // English: another test may switch the menu language for a moment
+        let (w, m) = crate::lang::english(|| (walk_names(), mood_names()));
+        assert_eq!(w.len(), N);
+        assert_eq!(m.len(), MOODS.len() + 1);
+        for list in [&w, &m] {
+            for (i, a) in list.iter().enumerate() {
+                assert!(list[..i].iter().all(|b| !b.eq_ignore_ascii_case(a)), "{a} twice");
+            }
+        }
+        // every style has exactly one way to be applied, and slider ends agree with the tables
+        for k in 0..N {
+            let ways = usize::from(loco_hash(k).is_some()) + usize::from(preset_hash(k).is_some()) + usize::from((STROLL..=DRUNK).contains(&k));
+            assert_eq!(ways, usize::from(k != GAME), "style {k}");
+        }
+        // the same in every menu language (the chat matches the shown names)
+        for l in crate::lang::LANGS {
+            let shown = |k: &&'static str| -> &'static str { l.strings.binary_search_by_key(k, |e| e.0).map_or(*k, |i| l.strings[i].1) };
+            for list in [&w, &m] {
+                let t: Vec<&str> = list.iter().map(shown).collect();
+                for (i, a) in t.iter().enumerate() {
+                    assert!(t[..i].iter().all(|b| !b.eq_ignore_ascii_case(a)), "{}: {a} twice", l.code);
+                }
+            }
+        }
+        assert_eq!(slider(MOOD), Some((Some(FACE.load(Ordering::Relaxed)), MOODS.len() + 1)));
+        assert_eq!(slider(YOU).map(|x| x.1), Some(N));
+        assert!(IDS.iter().all(|&i| (BASE..END).contains(&i) && !help(i).is_empty()));
+    }
+
+    #[test]
     fn director6_keys_round_trip() {
         for k in 0..N {
             assert_eq!(parse_key(key(k)), Some(k), "{}", key(k));
