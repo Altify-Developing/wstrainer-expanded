@@ -538,8 +538,8 @@ pub fn run_line(g: &Game, w: &[&str]) -> String {
         // dev: puts the map waypoint at a point (for testing the waypoint teleports without the map)
         ["waypoint", x, y] => match (x.parse::<f32>(), y.parse::<f32>()) {
             (Ok(x), Ok(y)) if x.is_finite() && y.is_finite() => {
-                let at = crate::scriptthread::v3([x, y, 0.0]);
-                crate::scriptthread::call(move || crate::scriptthread::native(0x43D5_F41A_ED04_7FF0, &[at[0], at[1], 0, 0]));
+                // the command takes x and y as two cells (seen live: a packed vector gave y = 0)
+                crate::scriptthread::call(move || crate::scriptthread::native(0x43D5_F41A_ED04_7FF0, &[u64::from(x.to_bits()), u64::from(y.to_bits()), 0, 0]));
                 format!("waypoint now {:?}", crate::spawn::waypoint(g))
             }
             _ => "waypoint x y".into(),

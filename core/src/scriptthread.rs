@@ -47,6 +47,22 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static ELECTED: AtomicU64 = AtomicU64::new(u64::MAX);
 static ELECTED_SEEN: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// When the elected script thread last ran our hook, in ms on `clock_ms` (0 = never).
+static SEEN_MS: AtomicU64 = AtomicU64::new(0);
+/// After this long without a script frame the game is not running scripts at all (title screen,
+/// a loading screen, a prompt that pauses the game): `call_for` then answers None at once.
+const SILENT_MS: u64 = 3000;
+
+fn clock_ms() -> u64 {
+    static T0: OnceLock<std::time::Instant> = OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// Whether a job that may be dropped should not even be queued: no script frame for `SILENT_MS`
+/// (or none yet). `seen` and `now` are on `clock_ms`.
+pub(crate) fn silent(seen: u64, now: u64) -> bool {
+    seen == 0 || now.saturating_sub(seen) >= SILENT_MS
+}
 
 thread_local! {
     /// Set while this thread is inside our hook (queued jobs and the per-frame work run there).
@@ -175,6 +191,7 @@ fn elected() -> bool {
         }
         ELECTED.store(id, Ordering::SeqCst);
         *seen = Some(now);
+        SEEN_MS.store(clock_ms(), Ordering::Relaxed);
         return true;
     }
     false
@@ -308,6 +325,11 @@ pub fn call_for<R: Send + 'static>(wait: Duration, f: impl FnOnce() -> R + Send 
     if !OPEN.load(Ordering::SeqCst) {
         return None;
     }
+    // the game runs no scripts right now: waiting would only hold the caller (the worker's
+    // sections each waited their full time on the title screen, a tick took up to 8 s)
+    if silent(SEEN_MS.load(Ordering::Relaxed), clock_ms()) {
+        return None;
+    }
     let live = std::sync::Arc::new(AtomicBool::new(true));
     let alive = live.clone();
     let (tx, rx) = mpsc::channel();
@@ -437,6 +459,14 @@ pub const IS_PED_SITTING_IN_ANY_VEHICLE: u64 = 0x1246_0107_7D95_5A79;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn droppable_jobs_are_not_queued_while_the_game_runs_no_scripts() {
+        assert!(super::silent(0, 5), "no script frame yet");
+        assert!(!super::silent(1000, 1000 + super::SILENT_MS - 1), "a hitch");
+        assert!(super::silent(1000, 1000 + super::SILENT_MS));
+        assert!(!super::silent(2000, 1000), "the clock read before the frame's stamp");
+    }
+
     use super::*;
 
     #[test]
