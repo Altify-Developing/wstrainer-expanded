@@ -878,6 +878,48 @@ pub fn group_stop(g: &Game, peds: &[u64]) {
 
 static GROUP: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
+/// The peds to put back at reset: every posed one and the menu's own, once each, still in the game.
+fn to_put_back(posed: &[u64], mine: u64, live: impl Fn(u64) -> bool) -> Vec<u64> {
+    let mut v: Vec<u64> = posed.iter().copied().chain((mine != 0).then_some(mine)).filter(|&p| p != 0 && live(p)).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// Reset everything and unload (the skeleton hook and this DLL's list of runs go away): every
+/// pose, move, group and workout ends, and each ped still in the game is unfrozen with its own
+/// tasks and animation speed back. Returns how many were put back.
+pub fn stop_all(g: &Game) -> usize {
+    let posed: Vec<u64> = {
+        let mut r = RUNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let m = r.as_mut();
+        m.map(|m| m.iter_mut().map(|(&p, run)| {
+            run.stopping = true;
+            p
+        }).collect())
+        .unwrap_or_default()
+    };
+    let mine = MINE.swap(0, Ordering::Relaxed);
+    GROUP.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    if posed.is_empty() && mine == 0 {
+        return 0;
+    }
+    if !posed.is_empty() {
+        // the hook restores the written bone lanes on its next update
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    if let Some(m) = RUNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+        m.clear();
+    }
+    ACTIVE.store(false, Ordering::SeqCst);
+    let peds = to_put_back(&posed, mine, |p| ptr_ok(p) && st::slot_live(p) && crate::game::world_position(p).is_some());
+    for &p in &peds {
+        unfreeze(g, p);
+        rate(g, p, 1.0);
+    }
+    peds.len()
+}
+
 fn run_group(g: &Game, me: u64, gi: usize) -> String {
     let old = std::mem::take(&mut *GROUP.lock().unwrap());
     group_stop(g, &old);
@@ -1491,6 +1533,14 @@ fn euler(r: [f32; 3]) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_puts_back_live_peds_once() {
+        let live = |p: u64| p != 0x30;
+        assert_eq!(to_put_back(&[0x20, 0x10, 0x30], 0x10, live), [0x10, 0x20], "the gone one is not touched");
+        assert_eq!(to_put_back(&[], 0x40, live), [0x40], "a workout on you");
+        assert!(to_put_back(&[], 0, live).is_empty());
+    }
 
     #[test]
     fn signs() {
