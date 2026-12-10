@@ -993,8 +993,9 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
         },
         ["undress"] => crate::outfit::toggle(g),
         ["restore"] => crate::outfit::restore_all(g),
+        // a mistyped number used to turn the player to 0 degrees / set the clock to noon
         ["heading", d] => {
-            let d: f32 = d.parse().unwrap_or(0.0);
+            let Some(d) = d.parse::<f32>().ok().filter(|d| d.is_finite()) else { return "heading <degrees>".into() };
             match crate::game::current_player_ped(g) {
                 Ok(me) => format!("{:?}", crate::scriptthread::entity_cmd(g.base, me, 0xBA3B_9AE4_30D4_63F9, &[u64::from(d.to_bits())])),
                 Err(e) => e,
@@ -1040,10 +1041,13 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
             (Ok(me), Ok(x), Ok(y), Ok(z)) => format!("{}", crate::spawn::teleport(g, me, [x, y, z])),
             _ => "bad".into(),
         },
-        ["hour", h] => {
-            crate::player::set_time(g, h.parse().unwrap_or(12));
-            "set".into()
-        }
+        ["hour", h] => match hour_arg(h) {
+            Some(h) => {
+                crate::player::set_time(g, h);
+                "set".into()
+            }
+            None => "hour <0-23>".into(),
+        },
         ["back"] => crate::swap::back_to_me(),
         ["lead"] => crate::swap::switch_lead(),
         ["skin", rest @ ..] => skin(g, rest),
@@ -1082,6 +1086,11 @@ pub(crate) fn run_line(g: &Game, line: &str) -> String {
         ["mark", ..] => String::new(),
         _ => "unknown".into(),
     }
+}
+
+/// `hour <h>`: a whole hour 0 to 23, else nothing.
+fn hour_arg(h: &str) -> Option<i32> {
+    h.parse::<i32>().ok().filter(|h| (0..24).contains(h))
 }
 
 /// The stored step `size <part> <k>` gives: `k` held inside the part's range.
@@ -2905,6 +2914,20 @@ mod tests {
 
     /// Tests that take or mark size slots run one at a time (the slots are statics).
     static SLOT_TESTS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_mistyped_hour_or_heading_changes_nothing() {
+        assert_eq!(hour_arg("7"), Some(7));
+        assert_eq!(hour_arg("0"), Some(0));
+        assert_eq!(hour_arg("23"), Some(23));
+        for bad in ["24", "-1", "noon", "7pm", ""] {
+            assert_eq!(hour_arg(bad), None, "{bad}");
+        }
+        // no game here: the words are checked before the player is looked up
+        let g = crate::locate::Game { base: 0, build: &crate::build::BUILDS[0] };
+        assert_eq!(run_line(&g, "hour x"), "hour <0-23>");
+        assert_eq!(run_line(&g, "heading north"), "heading <degrees>");
+    }
 
     #[test]
     fn size_codes_round_trip_and_slots_are_per_ped() {
