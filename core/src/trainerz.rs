@@ -3,7 +3,8 @@
 //! Trainer extras, part 3 (ids 4400..4440, its own block; menu.rs dispatch): the open gaps of
 //! TRAINER-GAPS.md that build on commands worldsmith already calls elsewhere: seat switch, each
 //! door on its own, cruise control, wanted level hold,
-//! ammo refill for the weapon in hand, back into your last vehicle, speedometer units.
+//! ammo refill for the weapon in hand, back into your last vehicle, speedometer units,
+//! a key binder for chat commands.
 //! Experimental: not tested in game.
 //!
 //! Each feature is also a plain `pub fn` so chat commands can call it.
@@ -65,8 +66,10 @@ pub const AMMO: usize = BASE + 5;
 pub const LAST_CAR: usize = BASE + 6;
 /// Speedometer units: km/h and mph, km/h only, mph only (slider; saved).
 pub const SPEED_UNITS: usize = BASE + 7;
-pub const END: usize = BASE + 8;
-pub const IDS: [usize; 8] = [SEAT, DOOR, DOOR_GO, CRUISE, WANTED_HOLD, AMMO, LAST_CAR, SPEED_UNITS];
+/// Key bindings: lists them (they are made with /bind).
+pub const BINDS_ROW: usize = BASE + 8;
+pub const END: usize = BASE + 9;
+pub const IDS: [usize; 9] = [SEAT, DOOR, DOOR_GO, CRUISE, WANTED_HOLD, AMMO, LAST_CAR, SPEED_UNITS, BINDS_ROW];
 
 /// Door indices as the natives number them: front left, front right, rear left, rear right,
 /// hood, trunk.
@@ -97,6 +100,29 @@ const UNITS: usize = 3;
 const KMH_PER_MPH: f32 = 1.609_344;
 const MPH_TOPS: [f32; 5] = [100.0, 120.0, 160.0, 200.0, 250.0];
 static UNITS_K: AtomicUsize = AtomicUsize::new(0);
+
+/// Keys a chat command can be bound to (virtual key, name). Letters, digits and the mouse are the
+/// game's; the arrows, Enter, Backspace and Tab drive the menu.
+const BIND_KEYS: [(u16, &str); 31] = [
+    (0x70, "F1"), (0x71, "F2"), (0x72, "F3"), (0x73, "F4"), (0x74, "F5"), (0x75, "F6"), (0x76, "F7"), (0x77, "F8"), (0x78, "F9"), (0x79, "F10"), (0x7a, "F11"), (0x7b, "F12"),
+    (0x60, "Num0"), (0x61, "Num1"), (0x62, "Num2"), (0x63, "Num3"), (0x64, "Num4"), (0x65, "Num5"), (0x66, "Num6"), (0x67, "Num7"), (0x68, "Num8"), (0x69, "Num9"),
+    (0x2d, "Insert"), (0x2e, "Delete"), (0x24, "Home"), (0x23, "End"), (0x21, "PageUp"), (0x22, "PageDown"), (0x13, "Pause"), (0x6a, "Num*"), (0x6f, "Num/"),
+];
+/// The menu's own navigation keys (Numpad 8 2 4 6 5 0, Page Up / Down, Home, End): taken even
+/// while the menu is closed, so a binding never fires on a key that also moves the menu.
+const MENU_NAV: [u16; 10] = [0x68, 0x62, 0x64, 0x66, 0x65, 0x60, 0x21, 0x22, 0x24, 0x23];
+const MAX_BINDS: usize = 12;
+/// A bound command line is at most this long (the chat box takes about as much).
+const BIND_LINE_MAX: usize = 120;
+/// Bindings (key, chat line) and which of their keys were down at the last worker tick.
+static BINDS: Mutex<Vec<(u16, String)>> = Mutex::new(Vec::new());
+static BIND_DOWN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+
+/// A lock that a panic elsewhere (a test, a game call) does not leave unusable: the menu draws
+/// these rows every frame.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn yes(id: u64, a: &[u64]) -> bool {
     native(id, a).is_some_and(|r| r[0] & 0xff != 0)
@@ -326,7 +352,7 @@ fn kmh(ms: f32) -> String {
 /// Cruise control on at the speed you drive now (`at` None) or at `at` m/s, or off.
 pub fn set_cruise(on: bool, at: Option<f32>) -> String {
     if !on {
-        return match CRUISE_ON.lock().unwrap().take() {
+        return match lock(&CRUISE_ON).take() {
             Some(_) => tr("Cruise control off").into(),
             None => tr("cruise control is off").into(),
         };
@@ -341,7 +367,7 @@ pub fn set_cruise(on: bool, at: Option<f32>) -> String {
         return tr("drive faster than 10 km/h first").into();
     }
     let speed = speed.min(CRUISE_MAX);
-    *CRUISE_ON.lock().unwrap() = Some((v, speed));
+    *lock(&CRUISE_ON) = Some((v, speed));
     format!("{}: {}", tr("Cruise control"), kmh(speed))
 }
 
@@ -349,7 +375,7 @@ pub fn set_cruise(on: bool, at: Option<f32>) -> String {
 pub fn cruise_cmd(arg: &str) -> String {
     let a = arg.trim().to_ascii_lowercase();
     match a.trim_end_matches("kmh").trim_end_matches("km/h").trim() {
-        "" => set_cruise(CRUISE_ON.lock().unwrap().is_none(), None),
+        "" => set_cruise(lock(&CRUISE_ON).is_none(), None),
         "off" | "0" => set_cruise(false, None),
         "on" => set_cruise(true, None),
         n => match n.parse::<f32>().ok().filter(|k| k.is_finite() && (10.0..=250.0).contains(k)) {
@@ -361,10 +387,10 @@ pub fn cruise_cmd(arg: &str) -> String {
 
 /// Script frame: hold the speed; let go on the brake, a crash, or when you leave the wheel.
 fn cruise_frame() {
-    let Some((v, target)) = *CRUISE_ON.lock().unwrap() else { return };
+    let Some((v, target)) = *lock(&CRUISE_ON) else { return };
     let Some(me) = me() else { return };
     if driving(me) != Some(v) {
-        *CRUISE_ON.lock().unwrap() = None;
+        *lock(&CRUISE_ON) = None;
         crate::chat::say(tr("Cruise control off"));
         return;
     }
@@ -375,9 +401,9 @@ fn cruise_frame() {
         Cruise::Push(s) => {
             native(SET_VEHICLE_FORWARD_SPEED, &[v[0], v[1], u64::from(s.to_bits()), 0]);
         }
-        Cruise::Follow(s) => *CRUISE_ON.lock().unwrap() = Some((v, s)),
+        Cruise::Follow(s) => *lock(&CRUISE_ON) = Some((v, s)),
         Cruise::Off => {
-            *CRUISE_ON.lock().unwrap() = None;
+            *lock(&CRUISE_ON) = None;
             crate::chat::say(tr("Cruise control off"));
         }
     }
@@ -592,15 +618,152 @@ pub fn units_cmd(arg: &str) -> String {
     label(SPEED_UNITS)
 }
 
+// ---------- key binder ----------
+
+fn key_by_name(w: &str) -> Option<u16> {
+    let w: String = w.chars().filter(|c| !c.is_whitespace() && *c != '_' && *c != '-').flat_map(char::to_lowercase).collect();
+    let w = w.replace("numpad", "num");
+    let w = match w.as_str() {
+        "ins" => "insert",
+        "del" => "delete",
+        "pgup" => "pageup",
+        "pgdn" | "pgdown" => "pagedown",
+        x => x,
+    };
+    BIND_KEYS.iter().find(|k| k.1.to_ascii_lowercase() == w).map(|k| k.0)
+}
+
+fn key_label(vk: u16) -> String {
+    BIND_KEYS.iter().find(|k| k.0 == vk).map_or_else(|| format!("{vk:#x}"), |k| k.1.to_string())
+}
+
+/// The trainer's own keys now: menu, prompt, chat, first person, the plugins' map and Lua keys,
+/// and the menu's navigation keys.
+fn own_keys() -> Vec<u16> {
+    let mut v = vec![
+        crate::menu::KEY_OPEN.load(Ordering::Relaxed),
+        crate::menu::KEY_ACT.load(Ordering::Relaxed),
+        crate::chat::KEY.load(Ordering::Relaxed),
+        crate::hotkey::KEY_FP.load(Ordering::Relaxed),
+    ];
+    v.extend(crate::tpx::plugin_keys());
+    v.extend(MENU_NAV);
+    v
+}
+
+/// Why a key cannot take a binding, if it cannot: `own` the trainer's keys, `bound` the keys
+/// already bound (a key bound again is replaced, not refused).
+fn bind_problem(vk: u16, line: &str, own: &[u16], bound: usize, replacing: bool) -> Option<&'static str> {
+    let verb = line.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    if own.contains(&vk) {
+        Some(tr("that key is one of the trainer's own keys"))
+    } else if verb.is_empty() {
+        Some(tr("type the command to bind after the key"))
+    } else if matches!(verb.as_str(), "bind" | "unbind" | "binds") {
+        Some(tr("a binding cannot run /bind itself"))
+    } else if line.chars().count() > BIND_LINE_MAX || line.chars().any(char::is_control) {
+        Some(tr("that command line is too long"))
+    } else if !replacing && bound >= MAX_BINDS {
+        Some(tr("all 12 bindings are used: /unbind one first"))
+    } else {
+        None
+    }
+}
+
+/// The chat line a binding runs: what was typed, with one leading slash.
+fn bind_line(s: &str) -> String {
+    format!("/{}", s.trim().trim_start_matches('/').trim())
+}
+
+/// `/bind <key> <command>`: the key runs the chat command while the menu and chat are closed.
+pub fn bind_cmd(rest: &str) -> String {
+    let rest = rest.trim();
+    let (key, cmd) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    if key.is_empty() {
+        return list_binds();
+    }
+    let Some(vk) = key_by_name(key) else { return format!("usage: /bind <key> <command> (keys: {})", BIND_KEYS.iter().map(|k| k.1).collect::<Vec<_>>().join(" ")) };
+    let line = bind_line(cmd);
+    let mut b = lock(&BINDS);
+    let replacing = b.iter().any(|x| x.0 == vk);
+    if let Some(why) = bind_problem(vk, &line, &own_keys(), b.len(), replacing) {
+        return format!("{}: {why}", key_label(vk));
+    }
+    b.retain(|x| x.0 != vk);
+    b.push((vk, line.clone()));
+    b.sort_by_key(|x| x.0);
+    format!("{} {} {line}", key_label(vk), tr("now runs"))
+}
+
+/// `/unbind <key>|all`.
+pub fn unbind_cmd(rest: &str) -> String {
+    let w = rest.trim();
+    let mut b = lock(&BINDS);
+    if w.eq_ignore_ascii_case("all") {
+        let n = b.len();
+        b.clear();
+        return tr("{n} bindings removed").replacen("{n}", &n.to_string(), 1);
+    }
+    let Some(vk) = key_by_name(w) else { return "usage: /unbind <key>|all".into() };
+    let before = b.len();
+    b.retain(|x| x.0 != vk);
+    if b.len() < before { format!("{}: {}", key_label(vk), tr("binding removed")) } else { format!("{}: {}", key_label(vk), tr("nothing bound")) }
+}
+
+/// Every binding, one per line (or that there are none).
+pub fn list_binds() -> String {
+    let b = lock(&BINDS);
+    if b.is_empty() {
+        return tr("no key bindings (/bind F9 /heal)").into();
+    }
+    b.iter().map(|(k, l)| format!("{} = {l}", key_label(*k))).collect::<Vec<_>>().join("\n")
+}
+
+/// Worker tick: a bound key going down queues its chat line (menu and chat closed, game in front).
+fn binds_tick() {
+    let binds: Vec<(u16, String)> = lock(&BINDS).clone();
+    if binds.is_empty() {
+        return;
+    }
+    let quiet = crate::menu::is_open() || crate::chat::typing();
+    let own = own_keys();
+    let mut down = lock(&BIND_DOWN);
+    let was: Vec<u16> = std::mem::take(&mut *down);
+    for (vk, line) in binds {
+        if !crate::pressed(vk) {
+            continue;
+        }
+        down.push(vk);
+        // a key the trainer took for itself since the binding was made does not fire it
+        if !quiet && !was.contains(&vk) && !own.contains(&vk) {
+            crate::log!("trainerz: key {} runs {line}", key_label(vk));
+            crate::chat::queue(&line);
+        }
+    }
+}
+
 // ---------- settings ----------
 
 pub fn to_settings() -> String {
-    format!("wanted_hold={}\nspeedo_units={}\n", HOLD.load(Ordering::Relaxed), UNITS_K.load(Ordering::Relaxed))
+    let binds: String = lock(&BINDS).iter().map(|(k, l)| format!("bind_{k:x}={l}\n")).collect();
+    format!("wanted_hold={}\nspeedo_units={}\n", HOLD.load(Ordering::Relaxed), UNITS_K.load(Ordering::Relaxed)) + &binds
 }
 
 pub fn from_settings(get: &dyn Fn(&str) -> Option<String>) {
     HOLD.store(get("wanted_hold").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&k| k <= HOLD_MAX).unwrap_or(0), Ordering::Relaxed);
     UNITS_K.store(get("speedo_units").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&k| k < UNITS).unwrap_or(0), Ordering::Relaxed);
+    let mut b: Vec<(u16, String)> = BIND_KEYS
+        .iter()
+        .filter_map(|&(k, _)| {
+            let line = bind_line(&get(&format!("bind_{k:x}"))?);
+            // checked as when typed, except the trainer's keys (they may change later; a key the
+            // trainer holds does not fire its binding)
+            bind_problem(k, &line, &[], 0, true).is_none().then_some((k, line))
+        })
+        .collect();
+    b.sort_by_key(|x| x.0);
+    b.truncate(MAX_BINDS);
+    *lock(&BINDS) = b;
 }
 
 // ---------- menu glue ----------
@@ -610,7 +773,7 @@ pub fn label(i: usize) -> String {
         SEAT => tr("Move to the next free seat").into(),
         DOOR => format!("{}: {}", tr("Door"), door_name(DOOR_K.load(Ordering::Relaxed))),
         DOOR_GO => tr("Open / shut that door").into(),
-        CRUISE => match *CRUISE_ON.lock().unwrap() {
+        CRUISE => match *lock(&CRUISE_ON) {
             Some((_, s)) => format!("{}: {}", tr("Cruise control"), kmh(s)),
             None => format!("{}: {}", tr("Cruise control"), tr("off")),
         },
@@ -618,6 +781,7 @@ pub fn label(i: usize) -> String {
         AMMO => tr("Refill ammo of the weapon in hand").into(),
         LAST_CAR => tr("Back into my last vehicle").into(),
         SPEED_UNITS => format!("{}: {}", tr("Speedometer units"), units_name(UNITS_K.load(Ordering::Relaxed))),
+        BINDS_ROW => format!("{}: {}", tr("Key bindings"), lock(&BINDS).len()),
         _ => String::new(),
     }
 }
@@ -632,6 +796,7 @@ pub fn help(i: usize) -> &'static str {
         AMMO => tr("Fills the ammo of the weapon you hold to the most it can carry (/ammo)"),
         LAST_CAR => tr("Puts you back into the vehicle you used last, wherever it is, if it still exists (/lastcar)"),
         SPEED_UNITS => tr("Left / Right: what the speedometer shows: km/h with mph below, km/h only or mph only; saved (/speedo)"),
+        BINDS_ROW => tr("Enter lists them. A free key runs any chat command: /bind F9 /heal, /unbind F9; saved"),
         _ => "",
     }
 }
@@ -669,8 +834,9 @@ pub fn activate(_g: &Game, i: usize, fwd: bool) -> String {
         DOOR_GO => toggle_door(DOOR_K.load(Ordering::Relaxed)),
         AMMO => refill_ammo(),
         LAST_CAR => into_last_vehicle(),
+        BINDS_ROW => list_binds().replace('\n', ", "),
         CRUISE => {
-            let on = CRUISE_ON.lock().unwrap().is_none();
+            let on = lock(&CRUISE_ON).is_none();
             set_cruise(on, None)
         }
         _ => String::new(),
@@ -680,7 +846,7 @@ pub fn activate(_g: &Game, i: usize, fwd: bool) -> String {
 /// Menu > Reset everything: the pickers back to their first value.
 pub fn reset() {
     DOOR_K.store(0, Ordering::Relaxed);
-    *CRUISE_ON.lock().unwrap() = None;
+    *lock(&CRUISE_ON) = None;
     HOLD.store(0, Ordering::Relaxed);
     UNITS_K.store(0, Ordering::Relaxed);
 }
@@ -693,6 +859,7 @@ pub fn shutdown() {
 /// Worker tick (worldx::tick).
 pub fn tick(g: &Game) {
     hold_tick(g);
+    binds_tick();
 }
 
 /// Every script frame (worldx::frame).
@@ -800,10 +967,10 @@ mod tests {
         assert!(cruise_cmd("5").starts_with("usage"), "below 10 km/h");
         assert!(cruise_cmd("fast").starts_with("usage"));
         assert_eq!(cruise_cmd("off"), tr("cruise control is off"));
-        *CRUISE_ON.lock().unwrap() = Some(([1, 2], 25.0));
+        *lock(&CRUISE_ON) = Some(([1, 2], 25.0));
         assert!(label(CRUISE).ends_with("90 km/h"), "{}", label(CRUISE));
         reset();
-        assert!(CRUISE_ON.lock().unwrap().is_none(), "Reset everything turns it off");
+        assert!(lock(&CRUISE_ON).is_none(), "Reset everything turns it off");
     }
 
     #[test]
@@ -886,6 +1053,65 @@ mod tests {
         assert_eq!(UNITS_K.load(Ordering::Relaxed), 1);
         reset();
         assert_eq!(slider(SPEED_UNITS), Some((Some(0), UNITS)));
+    }
+
+    #[test]
+    fn bind_key_names() {
+        assert_eq!(key_by_name("F9"), Some(0x78));
+        assert_eq!(key_by_name("f12"), Some(0x7b));
+        assert_eq!(key_by_name("Numpad7"), Some(0x67));
+        assert_eq!(key_by_name("num 3"), Some(0x63));
+        assert_eq!(key_by_name("ins"), Some(0x2d));
+        assert_eq!(key_by_name("Insert"), Some(0x2d));
+        assert_eq!(key_by_name("del"), Some(0x2e));
+        assert_eq!(key_by_name("PgDn"), Some(0x22));
+        assert_eq!(key_by_name("w"), None, "the game's keys are not offered");
+        assert_eq!(key_by_name("F13"), None);
+        assert!(BIND_KEYS.iter().all(|k| key_by_name(k.1) == Some(k.0)), "every key by its own name");
+        assert_eq!(key_label(0x78), "F9");
+    }
+
+    #[test]
+    fn bindings_check_conflicts() {
+        let own = [0x77, 0x75, 0x68];
+        assert!(bind_problem(0x78, "/heal", &own, 0, false).is_none());
+        assert_eq!(bind_problem(0x77, "/heal", &own, 0, false), Some(tr("that key is one of the trainer's own keys")), "the menu key");
+        assert_eq!(bind_problem(0x68, "/heal", &own, 0, false), Some(tr("that key is one of the trainer's own keys")), "a menu navigation key");
+        assert!(bind_problem(0x78, "/", &own, 0, false).is_some(), "no command");
+        assert!(bind_problem(0x78, "/bind F10 /heal", &own, 0, false).is_some());
+        assert!(bind_problem(0x78, &format!("/{}", "x".repeat(200)), &own, 0, false).is_some());
+        assert!(bind_problem(0x78, "/heal", &own, MAX_BINDS, false).is_some(), "full");
+        assert!(bind_problem(0x78, "/heal", &own, MAX_BINDS, true).is_none(), "replacing one when full");
+        assert!(MENU_NAV.iter().all(|k| BIND_KEYS.iter().any(|b| b.0 == *k)), "the menu keys are refused, not unknown");
+        assert_eq!(bind_line("heal"), "/heal");
+        assert_eq!(bind_line(" //car  Grotti "), "/car  Grotti");
+    }
+
+    #[test]
+    fn bindings_save_and_load() {
+        let _s = serial();
+        lock(&BINDS).clear();
+        // the defaults: F8 menu, F6 prompt, F5 first person; the F-keys up from F9 are free
+        assert!(bind_cmd("F9 /car Grotti Cheetah").ends_with("/car Grotti Cheetah"), "case kept");
+        assert!(bind_cmd("numpad1 heal").ends_with("/heal"));
+        assert!(bind_cmd("F8 /heal").contains(tr("that key is one of the trainer's own keys")));
+        assert!(bind_cmd("Q /heal").starts_with("usage"));
+        assert_eq!(lock(&BINDS).len(), 2);
+        bind_cmd("F9 /fix");
+        assert_eq!(lock(&BINDS).len(), 2, "binding a key again replaces it");
+        let saved = to_settings();
+        assert!(saved.contains("bind_61=/heal\n") && saved.contains("bind_78=/fix\n"), "{saved}");
+        assert_eq!(list_binds(), "Num1 = /heal\nF9 = /fix");
+        reset();
+        assert_eq!(lock(&BINDS).len(), 2, "Reset everything keeps the bindings (saved data)");
+        assert!(unbind_cmd("f9").ends_with(tr("binding removed")));
+        assert!(unbind_cmd("f9").ends_with(tr("nothing bound")));
+        from_settings(&|k| saved.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::to_string));
+        assert_eq!(*lock(&BINDS), vec![(0x61, "/heal".to_string()), (0x78, "/fix".to_string())], "restored");
+        from_settings(&|k| (k == "bind_79").then(|| "/bind F2 /heal".to_string()));
+        assert!(lock(&BINDS).is_empty(), "a bad saved binding is dropped");
+        assert_eq!(unbind_cmd("all"), tr("{n} bindings removed").replacen("{n}", "0", 1));
+        assert_eq!(list_binds(), tr("no key bindings (/bind F9 /heal)"));
     }
 
     #[test]

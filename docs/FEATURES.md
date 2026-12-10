@@ -183,6 +183,7 @@ All untested in game. Built only from game commands the trainer already uses els
 - **Loadout names:** `/loadout name <1-3> <text>` names a weapon loadout slot (up to 24 characters; no text clears it), `/loadout list` shows every slot. The name shows on Weapons > Weapon loadout slot and is kept in `weapon-loadouts.txt`. Naming is chat only: the menu has no text input.
 - **Back into my last vehicle:** Teleport > Back into my last vehicle, or `/lastcar`. Puts you into the vehicle you used last, wherever it is, if the game still has it and it is not wrecked: the driver's seat if free, else a free passenger seat.
 - **Speedometer units:** Vehicles > Controls > Speedometer units (km/h and mph, km/h only, mph only; saved), or `/speedo both|kmh|mph`. In mph the dial is drawn in mph too.
+- **Key binder:** `/bind <key> <command>` (for example `/bind F9 /heal`, `/bind Num1 /car "Grotti Cheetah"`), `/unbind <key>|all`, `/binds`; Menu > Key bindings lists them. Keys: F1 to F12, Num0 to Num9, Num*, Num/, Insert, Delete, Pause. The trainer's own keys (menu, prompt, chat, first person, the map and Lua plugin keys, the menu's navigation keys) are refused, and a key the trainer takes later stops firing its binding. A bound key runs its command while the menu and the chat are closed. Up to 12, saved; Reset everything keeps them.
 
 ## Other additions
 

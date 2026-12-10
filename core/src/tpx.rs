@@ -100,6 +100,21 @@ fn key_label(k: usize) -> String {
     KEY_LABELS.lock().unwrap_or_else(|p| p.into_inner())[k].clone().unwrap_or_else(|| install_hint(KEY_ROWS[k].1))
 }
 
+/// The F keys the map and Lua plugins hold now, read from their key rows' labels.
+pub(crate) fn plugin_keys() -> Vec<u16> {
+    let labels = KEY_LABELS.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    labels.iter().flatten().flat_map(|l| f_keys_in(l)).collect()
+}
+
+/// `F1`..`F24` words in a label, as virtual keys.
+fn f_keys_in(label: &str) -> Vec<u16> {
+    label
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter_map(|w| w.strip_prefix('F')?.parse::<u16>().ok().filter(|n| (1..=24).contains(n)))
+        .map(|n| 0x6f + n)
+        .collect()
+}
+
 fn set_key_label(k: usize, label: String) {
     KEY_LABELS.lock().unwrap_or_else(|p| p.into_inner())[k] = Some(label);
 }
@@ -573,6 +588,10 @@ mod tests {
         assert_eq!(super::label(super::LUA_KEY), "Lua console key: F4");
         assert!(super::label(super::MAP_KEY).contains(super::MAP_DLL) || !super::label(super::MAP_KEY).is_empty());
         assert_eq!(super::KEY_ROWS.map(|r| r.0), ["mapkey", "luakey"]);
+        assert_eq!(super::f_keys_in("Map key: F10"), [0x79]);
+        assert_eq!(super::f_keys_in("Lua console key: F4 (F12 free)"), [0x73, 0x7b]);
+        assert!(super::f_keys_in("Install the plugin: altify_map.dll -> mods").is_empty());
+        assert!(super::f_keys_in("F0 F25 Fx").is_empty());
     }
 
     #[test]
