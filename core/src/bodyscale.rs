@@ -609,7 +609,7 @@ struct Hook {
     /// Last (original, written) scale and shift per (ped, bone hash, lane kind), whatever the pool
     /// address: a lane that holds exactly what was last written for that bone was copied from a
     /// scaled pose (a new or rebuilt pose pool, as after a clothes change) and is not natural.
-    last: HashMap<(usize, u32, u8), ([u32; 3], [u32; 3])>,
+    last: HashMap<(usize, u32, u8), Recent>,
 }
 
 struct Spring {
@@ -1862,7 +1862,7 @@ fn probe_after(ctx: u64) {
 
 /// Bone shift for directional growth (part `push`), and for the chest the lift: pitch the breast bone up about its local z
 /// (local +y points out of the chest, +x up) and shift it slightly up and forward.
-fn lift(pool: u64, bone: &Bone, part: usize, size: f32, steps: f32, extra: [f32; 3], turn: [f32; 4], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>, seen: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>) {
+fn lift(pool: u64, bone: &Bone, part: usize, size: f32, steps: f32, extra: [f32; 3], turn: [f32; 4], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>, seen: Entry<'_, (usize, u32, u8), Recent>) {
     let grow = (size.clamp(STEPS[0], STEPS[STEPS.len() - 1]) - 1.0).max(0.0);
     let side = if part == 0 && !bone.soft {
         // inward (sign of push z) capped near the midline, minus the medial flattening's move out
@@ -1919,10 +1919,10 @@ fn lift(pool: u64, bone: &Bone, part: usize, size: f32, steps: f32, extra: [f32;
 }
 
 /// Position lane = its natural (animated) value + `d`; `d` zero puts the natural value back.
-fn shift_pos(pool: u64, (lane, def): (u64, [f32; 3]), d: [f32; 3], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>, mut seen: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>) {
+fn shift_pos(pool: u64, (lane, def): (u64, [f32; 3]), d: [f32; 3], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>, mut seen: Entry<'_, (usize, u32, u8), Recent>) {
     let slot = pool + lane;
     let Some(cur) = read::<[u32; 3]>(slot) else { return };
-    let orig = orig_of(cur, wrote.get(&slot).copied(), seen_now(&mut seen));
+    let orig = orig_of(cur, wrote.get(&slot).copied(), &seen_now(&mut seen));
     let base: [f32; 3] = std::array::from_fn(|i| if orig[i] == MARK { def[i] } else { f32::from_bits(orig[i]) });
     if d == [0.0; 3] {
         if wrote.get(&slot).is_some_and(|&(_, w)| w == cur) {
@@ -2385,9 +2385,9 @@ const UP_SIDE_MAX_M: f32 = 0.022;
 
 /// The natural (game-posed) scale of a bone before this file's write, as a volume mean: the
 /// recorded original while the lane still holds what was written, else the lane itself.
-fn natural_scale(slot: u64, def: [f32; 3], wrote: &HashMap<u64, ([u32; 3], [u32; 3])>, seen: Option<([u32; 3], [u32; 3])>) -> Option<f32> {
+fn natural_scale(slot: u64, def: [f32; 3], wrote: &HashMap<u64, ([u32; 3], [u32; 3])>, seen: Option<Recent>) -> Option<f32> {
     let cur = read::<[u32; 3]>(slot)?;
-    let o = orig_of(cur, wrote.get(&slot).copied(), seen);
+    let o = orig_of(cur, wrote.get(&slot).copied(), &seen.unwrap_or_default());
     let v: [f32; 3] = std::array::from_fn(|i| if o[i] == MARK { def[i] } else { f32::from_bits(o[i]) });
     v.iter().all(|&x| sane(x)).then(|| (v[0] * v[1] * v[2]).cbrt())
 }
@@ -2492,30 +2492,75 @@ fn axes(f: f32, b: &Bone) -> [f32; 3] {
 /// The lane's natural value: the recorded original while the lane still holds what was written
 /// there, or what was last written for the same bone anywhere (a pose copied from a scaled one),
 /// else the lane itself.
-fn orig_of(cur: [u32; 3], at_slot: Option<([u32; 3], [u32; 3])>, seen: Option<([u32; 3], [u32; 3])>) -> [u32; 3] {
-    match (at_slot, seen) {
-        (Some((o, w)), _) if w == cur => o,
-        (_, Some((o, w))) if w == cur && o != w => o,
-        _ => cur,
+///
+/// "Holds what was written" allows float rounding: a ped can be posed by more than one pose block
+/// a frame (aiming adds an upper body pass), and a block built from an already scaled one holds
+/// the written value blended with itself, which can be a bit or two off. With an exact match that
+/// lane was taken as natural and scaled once more, so an enlarged part grew to about its size
+/// squared while aiming. Each bone also keeps the last few writes, one per pose block, instead of
+/// only the latest, so a block whose natural value differs from the other's is still recognised.
+fn orig_of(cur: [u32; 3], at_slot: Option<([u32; 3], [u32; 3])>, seen: &Recent) -> [u32; 3] {
+    if let Some((o, w)) = at_slot
+        && near(w, cur)
+    {
+        return o;
+    }
+    seen.0.iter().flatten().find(|(o, w)| o != w && near(*w, cur)).map_or(cur, |&(o, _)| o)
+}
+
+/// Same three lanes, or the same values within float rounding (the "bone default" mark only
+/// matches itself).
+fn near(a: [u32; 3], b: [u32; 3]) -> bool {
+    (0..3).all(|i| {
+        if a[i] == b[i] {
+            return true;
+        }
+        if a[i] == MARK || b[i] == MARK {
+            return false;
+        }
+        let (x, y) = (f32::from_bits(a[i]), f32::from_bits(b[i]));
+        x.is_finite() && y.is_finite() && (x - y).abs() <= NEAR_TOL * x.abs().max(y.abs()).max(1e-3)
+    })
+}
+
+/// Relative tolerance for "holds what was written": far above float rounding, far below any
+/// size step or shift this file writes.
+const NEAR_TOL: f32 = 1e-5;
+
+/// Writes kept per bone and lane kind (more than the pose blocks a ped gets in one frame).
+const RECENT: usize = 4;
+
+/// The last (original, written) pairs for one bone and lane kind, newest first.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Recent([Option<([u32; 3], [u32; 3])>; RECENT]);
+
+impl From<([u32; 3], [u32; 3])> for Recent {
+    fn from(p: ([u32; 3], [u32; 3])) -> Self {
+        let mut r = Recent::default();
+        r.0[0] = Some(p);
+        r
     }
 }
 
-fn seen_now(e: &mut Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>) -> Option<([u32; 3], [u32; 3])> {
-    match e {
-        Entry::Occupied(o) => Some(*o.get()),
-        Entry::Vacant(_) => None,
+impl Recent {
+    /// A new write: replaces the pair with the same original (the same block next frame), else
+    /// goes in front and the oldest drops out.
+    fn push(&mut self, orig: [u32; 3], new: [u32; 3]) {
+        let at = self.0.iter().position(|e| e.is_some_and(|(o, _)| o == orig)).unwrap_or(RECENT - 1);
+        self.0.copy_within(0..at, 1);
+        self.0[0] = Some((orig, new));
     }
 }
 
-fn remember(e: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>, orig: [u32; 3], new: [u32; 3]) {
+fn seen_now(e: &mut Entry<'_, (usize, u32, u8), Recent>) -> Recent {
     match e {
-        Entry::Occupied(mut o) => {
-            o.insert((orig, new));
-        }
-        Entry::Vacant(v) => {
-            v.insert((orig, new));
-        }
+        Entry::Occupied(o) => *o.get(),
+        Entry::Vacant(_) => Recent::default(),
     }
+}
+
+fn remember(e: Entry<'_, (usize, u32, u8), Recent>, orig: [u32; 3], new: [u32; 3]) {
+    e.or_default().push(orig, new);
 }
 
 /// Clothes changed on the ped at entity address `ped` (outfit.rs): that ped's next pose update
@@ -2657,10 +2702,10 @@ fn forget_ped(h: &mut Hook, who: usize) {
     h.last.retain(|k, _| k.0 != who);
 }
 
-fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>, mut seen: Entry<'_, (usize, u32, u8), ([u32; 3], [u32; 3])>) {
+fn apply(slot: u64, def: [f32; 3], f: [f32; 3], wrote: &mut HashMap<u64, ([u32; 3], [u32; 3])>, mut seen: Entry<'_, (usize, u32, u8), Recent>) {
     let Some(cur) = read::<[u32; 3]>(slot) else { return };
     let prev = wrote.get(&slot).copied();
-    let orig = orig_of(cur, prev, seen_now(&mut seen));
+    let orig = orig_of(cur, prev, &seen_now(&mut seen));
     if f == [1.0; 3] {
         if let Some((o, w)) = prev {
             if w == cur {
@@ -3075,14 +3120,94 @@ mod tests {
         let w = [1.5f32, 1.65, 1.35].map(f32::to_bits);
         let other = [1.2f32, 1.0, 1.0].map(f32::to_bits);
         // same slot still holding our write: the recorded original (unchanged behaviour)
-        assert_eq!(orig_of(w, Some((n, w)), None), n);
+        assert_eq!(orig_of(w, Some((n, w)), &Recent::default()), n);
         // a fresh natural value: itself, whatever was written before
-        assert_eq!(orig_of(other, Some((n, w)), Some((n, w))), other);
-        assert_eq!(orig_of(other, None, None), other);
+        assert_eq!(orig_of(other, Some((n, w)), &(n, w).into()), other);
+        assert_eq!(orig_of(other, None, &Recent::default()), other);
         // a new pool holding exactly the last value written for this bone: the original, not a second 1.5x
-        assert_eq!(orig_of(w, None, Some((n, w))), n);
+        assert_eq!(orig_of(w, None, &(n, w).into()), n);
         // nothing written (orig == written) is no evidence of a copy
-        assert_eq!(orig_of(n, None, Some((n, n))), n);
+        assert_eq!(orig_of(n, None, &(n, n).into()), n);
+    }
+
+    /// One pose lane in memory the hook can read and write, as the game's pose pool holds it.
+    fn lane(v: [f32; 3]) -> Box<[u32; 4]> {
+        let v = v.map(f32::to_bits);
+        Box::new([v[0], v[1], v[2], 0])
+    }
+
+    fn lane_now(b: &[u32; 4]) -> [f32; 3] {
+        [b[0], b[1], b[2]].map(f32::from_bits)
+    }
+
+    #[test]
+    fn the_hook_twice_on_one_bone_in_a_frame_is_the_same_as_once() {
+        let mut wrote = HashMap::default();
+        let mut last: HashMap<(usize, u32, u8), Recent> = HashMap::default();
+        let natural = [1.0, 1.1, 0.9];
+        let f = [2.0; 3];
+        let want = [2.0, 2.2, 1.8];
+        // the same pool updated twice
+        let a = lane(natural);
+        let at = a.as_ptr() as u64;
+        apply(at, [1.0; 3], f, &mut wrote, last.entry((0, 7, 0)));
+        assert_eq!(lane_now(&a), want);
+        apply(at, [1.0; 3], f, &mut wrote, last.entry((0, 7, 0)));
+        assert_eq!(lane_now(&a), want, "a second pass must set, not multiply");
+        // an aiming pass in another pool, built from the scaled pose: the written value blended
+        // with itself, a rounding step off
+        let blended = want.map(|x: f32| f32::from_bits(x.to_bits() + 1));
+        let b = lane(blended);
+        apply(b.as_ptr() as u64, [1.0; 3], f, &mut wrote, last.entry((0, 7, 0)));
+        for (got, w) in lane_now(&b).iter().zip(want) {
+            assert!((got - w).abs() < 1e-4, "aim pass scaled the scaled lane again: {:?}", lane_now(&b));
+        }
+    }
+
+    #[test]
+    fn two_pose_blocks_with_their_own_natural_sizes_are_both_recognised() {
+        let mut wrote = HashMap::default();
+        let mut last: HashMap<(usize, u32, u8), Recent> = HashMap::default();
+        let f = [3.0; 3];
+        // block A (natural 1.0) and block B (natural 1.2) of the same ped, same frame
+        let a = lane([1.0; 3]);
+        let b = lane([1.2; 3]);
+        apply(a.as_ptr() as u64, [1.0; 3], f, &mut wrote, last.entry((0, 7, 0)));
+        apply(b.as_ptr() as u64, [1.0; 3], f, &mut wrote, last.entry((0, 7, 0)));
+        // next frame both pools moved and each holds a copy of its own scaled output
+        let a2 = lane(lane_now(&a));
+        let b2 = lane(lane_now(&b));
+        let mut fresh = HashMap::default();
+        apply(a2.as_ptr() as u64, [1.0; 3], f, &mut fresh, last.entry((0, 7, 0)));
+        apply(b2.as_ptr() as u64, [1.0; 3], f, &mut fresh, last.entry((0, 7, 0)));
+        assert_eq!(lane_now(&a2), [3.0; 3]);
+        for x in lane_now(&b2) {
+            assert!((x - 3.6).abs() < 1e-4, "{x}");
+        }
+        // a value far from anything written is natural
+        let c = lane([1.5; 3]);
+        apply(c.as_ptr() as u64, [1.0; 3], f, &mut fresh, last.entry((0, 7, 0)));
+        assert_eq!(lane_now(&c), [4.5; 3]);
+    }
+
+    #[test]
+    fn near_allows_rounding_only() {
+        let a = [1.5f32, 2.0, 0.5].map(f32::to_bits);
+        assert!(near(a, a));
+        assert!(near(a, a.map(|x| x + 2)));
+        assert!(!near(a, [1.51f32, 2.0, 0.5].map(f32::to_bits)));
+        assert!(!near([MARK; 3], [1.0f32; 3].map(f32::to_bits)));
+        assert!(near([MARK; 3], [MARK; 3]));
+    }
+
+    #[test]
+    fn recent_keeps_one_pair_per_block() {
+        let p = |x: u32| ([x; 3], [x + 100; 3]);
+        let mut r = Recent::default();
+        for x in [1, 2, 1, 3, 4, 5] {
+            r.push(p(x).0, p(x).1);
+        }
+        assert_eq!(r.0, [Some(p(5)), Some(p(4)), Some(p(3)), Some(p(1))]);
     }
 
     #[test]
@@ -3108,8 +3233,8 @@ mod tests {
         let c = |who| Cache { tracks: 1, who, age: 0, parts: Vec::new(), face: Vec::new() };
         h.cache.insert(1, c(0));
         h.cache.insert(2, c(1));
-        h.last.insert((0, 7, 0), ([1; 3], [2; 3]));
-        h.last.insert((1, 7, 0), ([1; 3], [2; 3]));
+        h.last.insert((0, 7, 0), ([1; 3], [2; 3]).into());
+        h.last.insert((1, 7, 0), ([1; 3], [2; 3]).into());
         h.springs.insert((0, 5), Spring { p: [0.0; 3], v: [0.0; 3], at: std::time::Instant::now() });
         h.springs.insert((1, 5), Spring { p: [0.0; 3], v: [0.0; 3], at: std::time::Instant::now() });
         forget_ped(&mut h, 1);
@@ -3126,7 +3251,7 @@ mod tests {
         let (me, puppet) = (2, 3);
         for who in [me, puppet] {
             h.wrote[who].insert(0x10, ([1; 3], [2; 3]));
-            h.last.insert((who, 7, 0), ([1; 3], [2; 3]));
+            h.last.insert((who, 7, 0), ([1; 3], [2; 3]).into());
             DIRTY[who].store(true, Ordering::Relaxed);
         }
         back_to_game(&mut h, puppet);
