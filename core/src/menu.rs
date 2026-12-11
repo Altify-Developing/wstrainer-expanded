@@ -2310,7 +2310,7 @@ const ROW: u32 = 0x0c0612;
 const PANEL: u32 = 0x1a0f26;
 const DIM: u32 = 0xa898bc;
 
-fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
+fn render(client_h: i32) -> Option<(i32, i32, Arc<Vec<u32>>)> {
     {
         let (title, lines, sel, total, first, win, status, hint, foot_keys) = {
             let m = MENU.lock().unwrap();
@@ -2380,13 +2380,16 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             crate::padmenu::active(),
             crate::lang::code()
         );
-        static FRAME: Mutex<Option<(String, (i32, i32, Vec<u32>))>> = Mutex::new(None);
+        // The same picture is handed back shared, not copied: at 4K the menu is about 1.5 million
+        // pixels, and the copy plus `upload` comparing it with the last one pixel by pixel cost
+        // about 2 ms a frame; `upload` now sees the same Arc and stops at once.
+        static FRAME: Mutex<Option<(String, (i32, i32, Arc<Vec<u32>>))>> = Mutex::new(None);
         if let Some((k, f)) = FRAME.lock().unwrap().as_ref()
             && *k == key
         {
             return Some(f.clone());
         }
-        let out = paint_menu(client_h, title, lines, sel, total, first, win, hint, foot_keys, toast);
+        let out = paint_menu(client_h, title, lines, sel, total, first, win, hint, foot_keys, toast).map(|(w, h, px)| (w, h, Arc::new(px)));
         *FRAME.lock().unwrap() = out.clone().map(|f| (key, f));
         out
     }
@@ -2966,7 +2969,7 @@ unsafe fn draw_inner(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let hud_only = !open && banner.is_none() && gauge.is_none();
         let chat = !open && crate::chat::visible();
         let frame = if open {
-            render(client_h).map(|(w, hh, px)| (w, hh, Arc::new(px)))
+            render(client_h)
         } else if chat {
             crate::chat::render(client_h).map(|(w, hh, px)| (w, hh, Arc::new(px)))
         } else if let Some((t, keys)) = banner {
@@ -3040,7 +3043,7 @@ unsafe fn upload(h: HWND, dst: POINT, w: i32, hh: i32, pixels: Arc<Vec<u32>>) {
 pub fn snapshot(name: &str, client_h: i32) -> String {
     let Some((w, h, px)) = render(client_h) else { return "render failed".into() };
     let mut rgb = Vec::with_capacity(px.len() * 3);
-    for p in px {
+    for &p in px.iter() {
         let a = p >> 24;
         let c = |sh: u32| (((p >> sh) & 0xff) + 0x50 * (255 - a) / 255) as u8;
         rgb.extend([c(16), c(8), c(0)]);
@@ -3451,6 +3454,74 @@ mod tests {
             assert!(old > 30.0 * tick, "the old queue kept stepping {old} s");
             assert!(new <= tick + 0.01, "now one tick at most: {new}");
         }
+    }
+
+    /// cargo test --release -- --ignored --nocapture menu_frame_cost: what one overlay frame of
+    /// the open menu costs at 4K (2160 high) on every page, when nothing changed (the common case:
+    /// the overlay asks every 50 ms) and when the picture is painted anew.
+    #[test]
+    #[ignore]
+    fn menu_frame_cost() {
+        let t = std::time::Instant::now;
+        {
+            let mut m = MENU.lock().unwrap();
+            m.sel = vec![0];
+            rebuild(&mut m);
+        }
+        let mut worst = (0.0f64, String::new());
+        let (mut sum, mut old_sum) = (0.0, 0.0);
+        let mut labels_worst = (0.0f64, String::new());
+        for k in 0..SECTIONS.len() {
+            {
+                let mut m = MENU.lock().unwrap();
+                m.section = Some(k);
+                m.sel = vec![0, 0];
+                rebuild(&mut m);
+            }
+            let a = t();
+            render(2160);
+            let paint = a.elapsed().as_secs_f64() * 1e3;
+            // what draw + upload did with an unchanged frame before: a copy of the cached picture,
+            // then a pixel by pixel compare with the one the window has
+            let mut last = render(2160).unwrap().2;
+            let a = t();
+            for _ in 0..10 {
+                let f = Arc::new((*render(2160).unwrap().2).clone());
+                assert!(Arc::ptr_eq(&last, &f) || *last == *f);
+                last = f;
+            }
+            let old = a.elapsed().as_secs_f64() * 1e3 / 10.0;
+            let mut last = render(2160).unwrap().2;
+            let a = t();
+            let mut px = 0;
+            for _ in 0..10 {
+                let f = render(2160).unwrap().2;
+                assert!(Arc::ptr_eq(&last, &f) || *last == *f);
+                px = f.len();
+                last = f;
+            }
+            let hit = a.elapsed().as_secs_f64() * 1e3 / 10.0;
+            old_sum += old;
+            let a = t();
+            {
+                let m = MENU.lock().unwrap();
+                for r in &m.rows {
+                    let _ = row_label(&m, r);
+                }
+            }
+            let labels = a.elapsed().as_secs_f64() * 1e3;
+            let name = SECTIONS[k].0;
+            println!("{name:32} paint {paint:6.2} ms  unchanged frame {old:5.2} ms before, {hit:5.3} ms now  row labels {labels:5.2} ms  ({px} px)");
+            sum += hit;
+            if hit > worst.0 {
+                worst = (hit, name.into());
+            }
+            if labels > labels_worst.0 {
+                labels_worst = (labels, name.into());
+            }
+        }
+        let n = SECTIONS.len() as f64;
+        println!("unchanged frame: {:.2} ms average before, {:.3} ms now (worst now {:.3} ms, {}); worst row labels {:.2} ms ({})", old_sum / n, sum / n, worst.0, worst.1, labels_worst.0, labels_worst.1);
     }
 
     #[test]
