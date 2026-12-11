@@ -2981,7 +2981,7 @@ unsafe fn draw_inner(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let huds = if open { Vec::new() } else { crate::plugin::render_huds(client_w, client_h) };
         let Some((w, hh, pixels)) = frame else {
             if !huds.is_empty() {
-                upload(h, origin, client_w, client_h, Arc::new(crate::plugin::compose(client_w, client_h, None, &huds)));
+                upload(h, origin, client_w, client_h, crate::plugin::compose_shared(client_w, client_h, None, &huds));
             } else if crate::plugin::overlay_visible() {
                 // a HUD layer with nothing to show: clear what it showed before
                 upload(h, origin, 1, 1, Arc::new(vec![0]));
@@ -2994,7 +2994,7 @@ unsafe fn draw_inner(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let dst = POINT { x: if c & 1 == 1 { origin.x + client_w - w - m } else { origin.x + m }, y: if c & 2 == 2 { origin.y + client_h - hh - m } else { origin.y + m } };
         if !huds.is_empty() {
             let base = (dst.x - origin.x, dst.y - origin.y, w, hh, &pixels[..]);
-            return upload(h, origin, client_w, client_h, Arc::new(crate::plugin::compose(client_w, client_h, Some(base), &huds)));
+            return upload(h, origin, client_w, client_h, crate::plugin::compose_shared(client_w, client_h, Some(base), &huds));
         }
         upload(h, dst, w, hh, pixels);
     }

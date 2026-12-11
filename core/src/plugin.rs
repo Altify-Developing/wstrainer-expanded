@@ -2009,6 +2009,36 @@ pub fn compose(client_w: i32, client_h: i32, base: Option<(i32, i32, i32, i32, &
     out
 }
 
+/// As [`compose`], shared: the same client size, menu picture and HUD layers as the last call give
+/// back the last picture itself. A full client picture at 4K is 33 MB; composing it anew on every
+/// overlay tick and then comparing it with the window's pixel by pixel cost tens of milliseconds
+/// while nothing changed (a speedometer or prompt under a HUD that had not redrawn).
+pub fn compose_shared(client_w: i32, client_h: i32, base: Option<(i32, i32, i32, i32, &[u32])>, huds: &[Arc<Vec<u32>>]) -> Arc<Vec<u32>> {
+    struct Last {
+        size: (i32, i32),
+        at: Option<(i32, i32, i32, i32)>,
+        base: Vec<u32>,
+        huds: Vec<std::sync::Weak<Vec<u32>>>,
+        out: Arc<Vec<u32>>,
+    }
+    static LAST: Mutex<Option<Last>> = Mutex::new(None);
+    let at = base.map(|b| (b.0, b.1, b.2, b.3));
+    let base_px = base.map_or(&[][..], |b| b.4);
+    let mut last = lock(&LAST);
+    if let Some(l) = last.as_ref()
+        && l.size == (client_w, client_h)
+        && l.at == at
+        && l.huds.len() == huds.len()
+        && l.huds.iter().zip(huds).all(|(w, h)| std::ptr::eq(w.as_ptr(), Arc::as_ptr(h)) && w.strong_count() > 0)
+        && l.base == base_px
+    {
+        return l.out.clone();
+    }
+    let out = Arc::new(compose(client_w, client_h, base, huds));
+    *last = Some(Last { size: (client_w, client_h), at, base: base_px.to_vec(), huds: huds.iter().map(Arc::downgrade).collect(), out: out.clone() });
+    out
+}
+
 /// Overlay window thread (menu.rs draw): the first visible full-screen plugin overlay's picture.
 pub fn render(client_w: i32, client_h: i32) -> Option<(i32, i32, Arc<Vec<u32>>)> {
     if !OPEN.load(Ordering::SeqCst) || client_w <= 0 || client_h <= 0 {
@@ -2450,6 +2480,62 @@ mod tests {
         assert_eq!(compose(4, 2, None, &[wrong]), vec![0; 8], "a HUD of another size is skipped");
         let off = compose(2, 1, Some((1, 0, 2, 1, &base)), &[]);
         assert_eq!(off, [0, 0xff00_00ff], "clipped at the edge");
+    }
+
+    #[test]
+    fn an_unchanged_hud_frame_is_not_composed_again() {
+        // one test drives LAST: other tests use compose only
+        let hud = Arc::new(vec![0u32, 0xffff_ffff, 0, 0, 0, 0, 0, 0]);
+        let base = [0xff00_00ffu32, 0x8000_0080];
+        let a = compose_shared(4, 2, Some((1, 1, 2, 1, &base)), std::slice::from_ref(&hud));
+        let b = compose_shared(4, 2, Some((1, 1, 2, 1, &base.clone())), std::slice::from_ref(&hud));
+        assert!(Arc::ptr_eq(&a, &b), "same inputs: the same picture");
+        assert_eq!(*a, compose(4, 2, Some((1, 1, 2, 1, &base)), std::slice::from_ref(&hud)));
+        let moved = compose_shared(4, 2, Some((0, 1, 2, 1, &base)), std::slice::from_ref(&hud));
+        assert!(!Arc::ptr_eq(&a, &moved) && moved[4] == 0xff00_00ff, "the menu picture moved");
+        let other = [0xff00_ff00u32, 0x8000_0080];
+        let c = compose_shared(4, 2, Some((0, 1, 2, 1, &other)), std::slice::from_ref(&hud));
+        assert_eq!(c[4], 0xff00_ff00, "new menu pixels");
+        let redrawn = Arc::new((*hud).clone());
+        let d = compose_shared(4, 2, Some((0, 1, 2, 1, &other)), std::slice::from_ref(&redrawn));
+        assert!(!Arc::ptr_eq(&c, &d), "a HUD that drew again is composed again");
+        let e = compose_shared(4, 2, Some((0, 1, 2, 1, &other)), &[]);
+        assert_eq!(e[1], 0, "the HUD gone");
+    }
+
+    /// cargo test --release -- --ignored --nocapture hud_frame_cost: one overlay tick with a
+    /// plugin HUD layer at 3840 x 2160 and the speedometer, nothing changed since the last tick.
+    #[test]
+    #[ignore]
+    fn hud_frame_cost() {
+        let (w, h) = (3840, 2160);
+        let mut px = vec![0u32; (w * h) as usize];
+        for y in 100..140 {
+            for x in 1800..2040 {
+                px[(y * w + x) as usize] = 0xc020_2020;
+            }
+        }
+        let hud = Arc::new(px);
+        let gauge = vec![0x8010_1010u32; 300 * 300];
+        let base = Some((3400, 1700, 300, 300, &gauge[..]));
+        let huds = [hud];
+        let t = std::time::Instant::now();
+        let mut last = Arc::new(compose(w, h, base, &huds));
+        for _ in 0..10 {
+            let f = Arc::new(compose(w, h, base, &huds));
+            assert!(*f == *last);
+            last = f;
+        }
+        let before = t.elapsed().as_secs_f64() * 100.0;
+        let mut last = compose_shared(w, h, base, &huds);
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            let f = compose_shared(w, h, base, &huds);
+            assert!(Arc::ptr_eq(&f, &last) || *f == *last);
+            last = f;
+        }
+        let now = t.elapsed().as_secs_f64() * 100.0;
+        println!("4K HUD frame, nothing changed: {before:.2} ms before (compose + compare), {now:.3} ms now");
     }
 
     #[test]
