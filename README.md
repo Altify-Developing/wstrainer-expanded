@@ -140,8 +140,7 @@ cargo build --release --locked
 `worldsmith_core.dll` (the trainer, hot-reloaded while the game runs: put a `worldsmith.dev` file
 holding the core's path beside the loader). The player release is one DLL with the core built in:
 `python tools\package.py`. It carries no data lists: those are made from the game, so they are
-never in this repository or a release (`--data <folder>` builds them in for a private build). CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))
-runs the same test and build on every push.
+never in this repository or a release (`--data <folder>` builds them in for a private build).
 
 ## Credits
 

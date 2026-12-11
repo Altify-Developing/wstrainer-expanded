@@ -128,8 +128,8 @@ Why you can check it instead of trusting it:
 
 - All of the source is public under the GPL: this repository and the three plugin repositories.
   `Install.cmd` and `Uninstall.cmd` are short text files; right-click > Edit to read them.
-- The plugin DLLs on the Releases pages are built by GitHub Actions from the tagged source and
-  come with `SHA-256SUMS.txt`. Check a download with `certutil -hashfile altify_mp.dll SHA256`.
+- The plugin DLLs on the Releases pages are built from the tagged source with `cargo build
+  --release --locked` and come with `SHA-256SUMS.txt`. Check a download with `certutil -hashfile altify_mp.dll SHA256`.
 - The trainer's player zip is built with `tools/package.py` from the tagged source, without any
   data from the game, and comes with its SHA-256 hash. You can build the same code yourself
   (README, Building).

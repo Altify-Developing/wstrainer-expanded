@@ -23,7 +23,7 @@ The other agent rule files here only point to it. Read it before you change anyt
 - Names from the game (people, vehicles, places, the game's own terms) are never passed to `tr`
   and never translated.
 - `cargo test --release` fails (test `every_language_has_every_string`) and lists the lines
-  each language is missing. CI runs it on every pull request. Do not weaken or skip that test.
+  each language is missing. Run it before every pull request. Do not weaken or skip that test.
 - A new language: see [`CONTRIBUTING.md`](CONTRIBUTING.md). It must be complete too.
 
 ## 2. Nothing from the game's files
@@ -42,7 +42,7 @@ Not in code, comments, docs, file names, commits or logs. Say "the game".
 `core/`, `loader/`, `tools/`, `assets/`, `Cargo.*` are exported from the maintainer's source on
 every release and replaced as a whole. Pull requests that change them are welcome; the maintainer
 ports the change into the source (with credit) rather than merging the files as they are. README,
-CONTRIBUTING, these rule files, `translations/` and CI are edited here directly.
+CONTRIBUTING, these rule files, and `translations/` are edited here directly.
 
 ## 5. Attribution: credit "worldsmith by worldsmithh"
 
