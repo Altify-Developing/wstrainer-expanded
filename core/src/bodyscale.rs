@@ -884,7 +884,7 @@ fn tick_now(g: &Game) {
     if diag {
         let f: Vec<Vec<f32>> = (0..2).map(|w| FACTOR[w].iter().map(|x| f32::from_bits(x.load(Ordering::Relaxed))).collect()).collect();
         log!(
-            "body sizes: diag kept/lost scale {}/{} pos {}/{} rot {}/{} hooked={} calls={} target_hits={} scale_writes={} last_x={}->{} distinct_ctx_last_500ms={} peds=[{:#x},{:#x}] models=[{:08x},{:08x}] targets=[{:#x},{:#x}] factors_you={:?} factors_partner={:?} natural_you={:?}",
+            "body sizes: diag kept/lost scale {}/{} pos {}/{} rot {}/{} hooked={} calls={} target_hits={} scale_writes={} last_x={}->{} distinct_ctx_last_500ms={} peds=[{:#x},{:#x}] models=[{:08x},{:08x}] targets=[{:#x},{:#x}] factors_you={:?} factors_partner={:?} natural_you={:?} mat_pad_nan={}",
             KEPT[0].load(Ordering::Relaxed),
             LOST[0].load(Ordering::Relaxed),
             KEPT[1].load(Ordering::Relaxed),
@@ -906,7 +906,8 @@ fn tick_now(g: &Game) {
             TARGET[1].load(Ordering::Relaxed),
             f[0],
             f[1],
-            [0, 2].map(|p| (f32::from_bits(NATURAL[0][p].load(Ordering::Relaxed)), natural_share(0, p)))
+            [0, 2].map(|p| (f32::from_bits(NATURAL[0][p].load(Ordering::Relaxed)), natural_share(0, p))),
+            MAT_PAD.load(Ordering::Relaxed)
         );
         // the plugin peds with sizes of their own: target, hook hits, chest / arms / hands / head factors
         let slots: Vec<String> = (2..SLOTS)
@@ -1587,7 +1588,7 @@ fn before(ctx: u64, args: [u64; 3]) {
             }
         }
     }
-    let mat = read::<[f32; 16]>(read::<u64>(ctx + 0xd0).unwrap_or(0)).filter(|m| m.iter().all(|x| x.is_finite()));
+    let mat = read::<[f32; 16]>(read::<u64>(ctx + 0xd0).unwrap_or(0)).and_then(entity_matrix);
     let Hook { cache, wrote, springs, last } = h;
     let wrote = &mut wrote[who];
     if springs.len() > 64 {
@@ -1713,6 +1714,33 @@ static PT_BY: AtomicU32 = AtomicU32::new(0);
 /// Same 4x4 entity matrix within `tol` per element (translation included).
 fn same_matrix(a: &[f32; 16], b: &[f32; 16], tol: f32) -> bool {
     a.iter().chain(b).all(|x| x.is_finite()) && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol)
+}
+
+/// The floats of the entity matrix that hold the transform: x, y, z of the three axis rows and
+/// of the position row. The fourth float of each row is padding the game does not keep as a
+/// number, and it can hold a NaN bit pattern (after a teleport, for one).
+const MAT_LANES: [usize; 12] = [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14];
+
+/// Pose updates whose entity matrix had a non-finite padding float (counted, used anyway).
+static MAT_PAD: AtomicU64 = AtomicU64::new(0);
+
+/// The entity matrix as the pose hook uses it, or None when the transform itself is not finite.
+/// The padding floats are set to 0 0 0 1. They used to count: a NaN in any of them turned off the
+/// whole natural shaping of the frame (gravity sag, the inward and cheek turns, the springs and the
+/// forward projection past 2x) while the plain scale went on, so every body grew without the
+/// shape that keeps it off the arms and out of the clothes, for as long as the padding stayed NaN.
+fn entity_matrix(mut m: [f32; 16]) -> Option<[f32; 16]> {
+    if !MAT_LANES.iter().all(|&i| m[i].is_finite()) {
+        return None;
+    }
+    if [3, 7, 11, 15].iter().any(|&i| !m[i].is_finite()) {
+        MAT_PAD.fetch_add(1, Ordering::Relaxed);
+    }
+    m[3] = 0.0;
+    m[7] = 0.0;
+    m[11] = 0.0;
+    m[15] = 1.0;
+    Some(m)
 }
 
 /// The pose block belongs to the probed ped: its matrix pointer is the ped's (ent + 0x40), or
@@ -2934,6 +2962,45 @@ mod tests {
 
     /// Tests that take or mark size slots run one at a time (the slots are statics).
     static SLOT_TESTS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn padding_nan_in_the_entity_matrix_keeps_the_natural_shape() {
+        // an upright entity at (10, 20, 5) whose row padding holds NaN bit patterns
+        let mut m = [1.0, 0.0, 0.0, f32::NAN, 0.0, 1.0, 0.0, f32::from_bits(u32::MAX), 0.0, 0.0, 1.0, f32::INFINITY, 10.0, 20.0, 5.0, f32::NAN];
+        let e = entity_matrix(m).expect("a NaN in the padding must not turn the shaping off");
+        assert_eq!([e[3], e[7], e[11], e[15]], [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!([e[12], e[13], e[14]], [10.0, 20.0, 5.0]);
+        // the shaping it feeds: a 3x chest gets its gravity sag, its turn and its forward
+        // projection, and a 3x butt its cheek turn (rotation lanes written, not only scale)
+        let bone = Bone {
+            soft: false,
+            hash: 0xB9F6_05FE,
+            lower: false,
+            counter: false,
+            chain: vec![(None, QI)],
+            own: (None, QI),
+            rest: [0.1, -0.1, 1.3],
+            zout: 1.0,
+            spring: false,
+            gain: 0.62,
+            share: 0.6,
+            push: [0.0; 3],
+            rot: None,
+            pos: None,
+            shape: EVEN,
+            slot: 0,
+            def: [1.0; 3],
+        };
+        let mut sp = Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() };
+        let (d, turn) = natural(0, &bone, 0, 3.0, 0.0, 1.0, 1.0, 1.0, &e, &mut sp);
+        assert!(d.iter().any(|x| x.abs() > 1e-4), "chest sag shift {d:?}");
+        assert!(turn != QI, "chest turn");
+        let (_, bt) = natural(0, &bone, 2, 3.0, 0.0, 1.0, 1.0, 1.0, &e, &mut sp);
+        assert!(bt != QI, "butt turn");
+        // a broken transform is still refused
+        m[13] = f32::NAN;
+        assert!(entity_matrix(m).is_none());
+    }
 
     #[test]
     fn a_mistyped_hour_or_heading_changes_nothing() {
