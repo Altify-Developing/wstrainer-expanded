@@ -1685,6 +1685,25 @@ pub fn tick(g: &Game) {
 /// Most presses one worker tick takes (each may run a job).
 const MAX_PRESSES: usize = 8;
 
+/// The worker between its ticks (lib.rs naps): takes the presses waiting in the open menu at
+/// once instead of at the next tick, without running the rest of the tick.
+pub fn keys_between(g: &Game) {
+    let mut took = false;
+    for _ in 0..MAX_PRESSES {
+        if !key_waiting() {
+            break;
+        }
+        let keys = MENU.lock().unwrap().keys;
+        if !press_tick(g, keys) {
+            break;
+        }
+        took = true;
+    }
+    if took {
+        wake(MENU.lock().unwrap().open);
+    }
+}
+
 /// Takes one waiting press (and the open key's edge); false when the menu is closed.
 fn press_tick(g: &Game, now: [bool; 6]) -> bool {
     let press = KEYS.lock().unwrap().pop_front();
