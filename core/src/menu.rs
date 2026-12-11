@@ -92,6 +92,32 @@ fn key_of(vk: u16, typing: bool) -> Option<Key> {
     }
 }
 
+/// Keys the menu saw go down and not yet up: a second key down for one of them is the keyboard's
+/// auto repeat, not a new press.
+static HELD_VK: [std::sync::atomic::AtomicBool; 256] = [const { std::sync::atomic::AtomicBool::new(false) }; 256];
+/// Whether the key event the hook is handling is an auto repeat (the hook runs on one thread).
+static REPEAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Notes a key going down or up; true for a down of a key already down (auto repeat).
+fn held(vk: u16, down: bool) -> bool {
+    let Some(h) = HELD_VK.get(usize::from(vk)) else { return false };
+    if down { h.swap(true, Ordering::Relaxed) } else { h.store(false, Ordering::Relaxed); false }
+}
+
+/// Whether a key down joins the queue. A held key repeats about 30 times a second while the
+/// worker takes keys about 10 times a second: queued repeats came out for seconds after the key
+/// was let go (a body size slider kept stepping 3 s after it hit its end). A repeat now only
+/// joins an empty queue, so holding a key steps as fast as the menu can and stops when let go;
+/// separate presses still queue, up to a few.
+fn admit(q: &std::collections::VecDeque<Key>, repeat: bool) -> bool {
+    if repeat { q.is_empty() } else { q.len() < 8 }
+}
+
+/// Whether the menu has a key press waiting (the worker cuts its nap short for it).
+pub(crate) fn key_waiting() -> bool {
+    OPEN.load(Ordering::Relaxed) && KEYS.try_lock().is_ok_and(|q| !q.is_empty())
+}
+
 unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match std::panic::catch_unwind(|| unsafe { keyboard_inner(code, wp, lp) }) {
         Ok(r) => r,
@@ -100,6 +126,13 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
 }
 
 unsafe fn keyboard_inner(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // every key's up and down, whoever takes it: a key let go while the chat or a plugin had it
+    // must not look held to the menu later
+    if code == HC_ACTION as i32 {
+        let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
+        let down = wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize;
+        REPEAT.store(held(k.vkCode as u16, down), Ordering::Relaxed);
+    }
     // plugins first (plugin.rs: Altify M.A.P, the Lua console): a plugin's key handler may
     // capture the key, and while its overlay is open it takes every key
     if code == HC_ACTION as i32 && crate::game_focused() {
@@ -124,8 +157,9 @@ unsafe fn keyboard_inner(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
         let (vk, down, typing) = (k.vkCode as u16, wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize, TYPING.load(Ordering::Relaxed));
         let alt = k.flags & LLKHF_ALTDOWN != 0;
+        let repeat = REPEAT.load(Ordering::Relaxed);
         if let Some(m) = key_of(vk, typing).filter(|_| !alt) {
-            if down && let Ok(mut q) = KEYS.try_lock() && q.len() < 32 {
+            if down && let Ok(mut q) = KEYS.try_lock() && admit(&q, repeat) {
                 q.push_back(m);
             }
             if down || matches!(m, Key::Move(_)) {
@@ -1605,13 +1639,9 @@ fn row_key(r: &Row) -> usize {
     }
 }
 
-// empty branches of an else-if chain are on purpose: their conditions do the work (take, pop)
-#[allow(clippy::if_same_then_else)]
 pub fn tick(g: &Game) {
     crate::handling::remember(g);
     let now = [crate::pressed(KEY_OPEN.load(Ordering::Relaxed)), false, false, false, false, false];
-    let press = KEYS.lock().unwrap().pop_front();
-    let mut job: Option<Box<dyn FnOnce() -> String>> = None;
     crate::outfit::note_player(g);
     crate::perf::time(&crate::perf::SECTIONS[crate::perf::S_BODY], || crate::bodyscale::tick(g));
     crate::perf::time(&crate::perf::SECTIONS[crate::perf::S_HEIGHT], || crate::height::tick(g));
@@ -1633,6 +1663,51 @@ pub fn tick(g: &Game) {
             HELD.store(false, Ordering::Relaxed);
         }
     }
+    // every press waiting, not one a tick: a tick is 60 to 100 ms and longer while a section
+    // waits on the game, so taking one let presses wait behind each other for seconds
+    for _ in 0..MAX_PRESSES {
+        if !press_tick(g, now) {
+            wake(false);
+            return;
+        }
+        if !key_waiting() {
+            break;
+        }
+    }
+    if MONEY_DIRTY.swap(false, Ordering::Relaxed) {
+        crate::wallet::refresh(g);
+    }
+    wake(MENU.lock().unwrap().open);
+}
+
+/// Most presses one worker tick takes (each may run a job).
+const MAX_PRESSES: usize = 8;
+
+/// The worker between its ticks (lib.rs naps): takes the presses waiting in the open menu at
+/// once instead of at the next tick, without running the rest of the tick.
+pub fn keys_between(g: &Game) {
+    let mut took = false;
+    for _ in 0..MAX_PRESSES {
+        if !key_waiting() {
+            break;
+        }
+        let keys = MENU.lock().unwrap().keys;
+        if !press_tick(g, keys) {
+            break;
+        }
+        took = true;
+    }
+    if took {
+        wake(MENU.lock().unwrap().open);
+    }
+}
+
+/// Takes one waiting press (and the open key's edge); false when the menu is closed.
+// empty branches of an else-if chain are on purpose: their conditions do the work (take, pop)
+#[allow(clippy::if_same_then_else)]
+fn press_tick(g: &Game, now: [bool; 6]) -> bool {
+    let press = KEYS.lock().unwrap().pop_front();
+    let mut job: Option<Box<dyn FnOnce() -> String>> = None;
     {
         let mut m = MENU.lock().unwrap();
         let mut edge: Vec<bool> = (0..6).map(|k| now[k] && !m.keys[k]).collect();
@@ -1665,8 +1740,7 @@ pub fn tick(g: &Game) {
             }
         }
         if !m.open {
-            wake(false);
-            return;
+            return false;
         }
         if m.search.is_some() {
             job = search_key(g, &mut m, press);
@@ -1704,10 +1778,7 @@ pub fn tick(g: &Game) {
         log!("menu: {s}");
         MENU.lock().unwrap().status = s;
     }
-    if MONEY_DIRTY.swap(false, Ordering::Relaxed) {
-        crate::wallet::refresh(g);
-    }
-    wake(MENU.lock().unwrap().open);
+    true
 }
 
 fn start_search(m: &mut Menu) {
@@ -2239,7 +2310,7 @@ const ROW: u32 = 0x0c0612;
 const PANEL: u32 = 0x1a0f26;
 const DIM: u32 = 0xa898bc;
 
-fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
+fn render(client_h: i32) -> Option<(i32, i32, Arc<Vec<u32>>)> {
     {
         let (title, lines, sel, total, first, win, status, hint, foot_keys) = {
             let m = MENU.lock().unwrap();
@@ -2309,13 +2380,16 @@ fn render(client_h: i32) -> Option<(i32, i32, Vec<u32>)> {
             crate::padmenu::active(),
             crate::lang::code()
         );
-        static FRAME: Mutex<Option<(String, (i32, i32, Vec<u32>))>> = Mutex::new(None);
+        // The same picture is handed back shared, not copied: at 4K the menu is about 1.5 million
+        // pixels, and the copy plus `upload` comparing it with the last one pixel by pixel cost
+        // about 2 ms a frame; `upload` now sees the same Arc and stops at once.
+        static FRAME: Mutex<Option<(String, (i32, i32, Arc<Vec<u32>>))>> = Mutex::new(None);
         if let Some((k, f)) = FRAME.lock().unwrap().as_ref()
             && *k == key
         {
             return Some(f.clone());
         }
-        let out = paint_menu(client_h, title, lines, sel, total, first, win, hint, foot_keys, toast);
+        let out = paint_menu(client_h, title, lines, sel, total, first, win, hint, foot_keys, toast).map(|(w, h, px)| (w, h, Arc::new(px)));
         *FRAME.lock().unwrap() = out.clone().map(|f| (key, f));
         out
     }
@@ -2895,7 +2969,7 @@ unsafe fn draw_inner(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let hud_only = !open && banner.is_none() && gauge.is_none();
         let chat = !open && crate::chat::visible();
         let frame = if open {
-            render(client_h).map(|(w, hh, px)| (w, hh, Arc::new(px)))
+            render(client_h)
         } else if chat {
             crate::chat::render(client_h).map(|(w, hh, px)| (w, hh, Arc::new(px)))
         } else if let Some((t, keys)) = banner {
@@ -2907,7 +2981,7 @@ unsafe fn draw_inner(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let huds = if open { Vec::new() } else { crate::plugin::render_huds(client_w, client_h) };
         let Some((w, hh, pixels)) = frame else {
             if !huds.is_empty() {
-                upload(h, origin, client_w, client_h, Arc::new(crate::plugin::compose(client_w, client_h, None, &huds)));
+                upload(h, origin, client_w, client_h, crate::plugin::compose_shared(client_w, client_h, None, &huds));
             } else if crate::plugin::overlay_visible() {
                 // a HUD layer with nothing to show: clear what it showed before
                 upload(h, origin, 1, 1, Arc::new(vec![0]));
@@ -2920,7 +2994,7 @@ unsafe fn draw_inner(h: HWND, origin: POINT, client_w: i32, client_h: i32) {
         let dst = POINT { x: if c & 1 == 1 { origin.x + client_w - w - m } else { origin.x + m }, y: if c & 2 == 2 { origin.y + client_h - hh - m } else { origin.y + m } };
         if !huds.is_empty() {
             let base = (dst.x - origin.x, dst.y - origin.y, w, hh, &pixels[..]);
-            return upload(h, origin, client_w, client_h, Arc::new(crate::plugin::compose(client_w, client_h, Some(base), &huds)));
+            return upload(h, origin, client_w, client_h, crate::plugin::compose_shared(client_w, client_h, Some(base), &huds));
         }
         upload(h, dst, w, hh, pixels);
     }
@@ -2969,7 +3043,7 @@ unsafe fn upload(h: HWND, dst: POINT, w: i32, hh: i32, pixels: Arc<Vec<u32>>) {
 pub fn snapshot(name: &str, client_h: i32) -> String {
     let Some((w, h, px)) = render(client_h) else { return "render failed".into() };
     let mut rgb = Vec::with_capacity(px.len() * 3);
-    for p in px {
+    for &p in px.iter() {
         let a = p >> 24;
         let c = |sh: u32| (((p >> sh) & 0xff) + 0x50 * (255 - a) / 255) as u8;
         rgb.extend([c(16), c(8), c(0)]);
@@ -3341,6 +3415,131 @@ fn wait_for(t: &JoinHandle<()>, most: std::time::Duration, done: impl Fn() -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A key held 2 s with the keyboard repeating 30 times a second, taken by a worker ticking
+    /// every `tick` seconds: how long the menu keeps stepping after the key is let go.
+    fn after_release(drain_all: bool, coalesce: bool, tick: f64) -> f64 {
+        let mut q: std::collections::VecDeque<Key> = std::collections::VecDeque::new();
+        let (mut t, mut last_step) = (0.0f64, 0.0f64);
+        let mut next_key = 0.0;
+        let mut next_tick = 0.0;
+        while t < 30.0 {
+            if t >= next_key && t < 2.0 {
+                let repeat = next_key > 0.0;
+                if if coalesce { admit(&q, repeat) } else { q.len() < 32 } {
+                    q.push_back(Key::Move(4));
+                }
+                next_key += 1.0 / 30.0;
+            }
+            if t >= next_tick {
+                while q.pop_front().is_some() {
+                    last_step = t;
+                    if !drain_all {
+                        break;
+                    }
+                }
+                next_tick += tick;
+            }
+            t += 0.001;
+        }
+        last_step - 2.0
+    }
+
+    #[test]
+    fn a_held_key_stops_stepping_when_let_go() {
+        for tick in [0.1, 0.5] {
+            let old = after_release(false, false, tick);
+            let new = after_release(true, true, tick);
+            println!("worker tick {tick} s: steps after the key is let go {old:.2} s before, {new:.2} s now");
+            assert!(old > 30.0 * tick, "the old queue kept stepping {old} s");
+            assert!(new <= tick + 0.01, "now one tick at most: {new}");
+        }
+    }
+
+    /// cargo test --release -- --ignored --nocapture menu_frame_cost: what one overlay frame of
+    /// the open menu costs at 4K (2160 high) on every page, when nothing changed (the common case:
+    /// the overlay asks every 50 ms) and when the picture is painted anew.
+    #[test]
+    #[ignore]
+    fn menu_frame_cost() {
+        let t = std::time::Instant::now;
+        {
+            let mut m = MENU.lock().unwrap();
+            m.sel = vec![0];
+            rebuild(&mut m);
+        }
+        let mut worst = (0.0f64, String::new());
+        let (mut sum, mut old_sum) = (0.0, 0.0);
+        let mut labels_worst = (0.0f64, String::new());
+        for k in 0..SECTIONS.len() {
+            {
+                let mut m = MENU.lock().unwrap();
+                m.section = Some(k);
+                m.sel = vec![0, 0];
+                rebuild(&mut m);
+            }
+            let a = t();
+            render(2160);
+            let paint = a.elapsed().as_secs_f64() * 1e3;
+            // what draw + upload did with an unchanged frame before: a copy of the cached picture,
+            // then a pixel by pixel compare with the one the window has
+            let mut last = render(2160).unwrap().2;
+            let a = t();
+            for _ in 0..10 {
+                let f = Arc::new((*render(2160).unwrap().2).clone());
+                assert!(Arc::ptr_eq(&last, &f) || *last == *f);
+                last = f;
+            }
+            let old = a.elapsed().as_secs_f64() * 1e3 / 10.0;
+            let mut last = render(2160).unwrap().2;
+            let a = t();
+            let mut px = 0;
+            for _ in 0..10 {
+                let f = render(2160).unwrap().2;
+                assert!(Arc::ptr_eq(&last, &f) || *last == *f);
+                px = f.len();
+                last = f;
+            }
+            let hit = a.elapsed().as_secs_f64() * 1e3 / 10.0;
+            old_sum += old;
+            let a = t();
+            {
+                let m = MENU.lock().unwrap();
+                for r in &m.rows {
+                    let _ = row_label(&m, r);
+                }
+            }
+            let labels = a.elapsed().as_secs_f64() * 1e3;
+            let name = SECTIONS[k].0;
+            println!("{name:32} paint {paint:6.2} ms  unchanged frame {old:5.2} ms before, {hit:5.3} ms now  row labels {labels:5.2} ms  ({px} px)");
+            sum += hit;
+            if hit > worst.0 {
+                worst = (hit, name.into());
+            }
+            if labels > labels_worst.0 {
+                labels_worst = (labels, name.into());
+            }
+        }
+        let n = SECTIONS.len() as f64;
+        println!("unchanged frame: {:.2} ms average before, {:.3} ms now (worst now {:.3} ms, {}); worst row labels {:.2} ms ({})", old_sum / n, sum / n, worst.0, worst.1, labels_worst.0, labels_worst.1);
+    }
+
+    #[test]
+    fn repeats_join_only_an_empty_queue() {
+        held(0x27, false);
+        assert!(!held(0x27, true), "first down is a press");
+        assert!(held(0x27, true), "second down without an up is a repeat");
+        assert!(!held(0x27, false));
+        assert!(!held(0x27, true), "down after up is a press again");
+        held(0x27, false);
+        let mut q = std::collections::VecDeque::new();
+        assert!(admit(&q, true));
+        q.push_back(Key::Move(4));
+        assert!(!admit(&q, true), "a repeat waits for the queue to empty");
+        assert!(admit(&q, false), "a separate press still queues");
+        q.extend([Key::Move(4); 7]);
+        assert!(!admit(&q, false), "at most 8 presses wait");
+    }
 
     #[test]
     fn unload_wait_ends_with_the_thread_or_the_condition() {

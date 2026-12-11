@@ -127,6 +127,23 @@ pub(crate) fn game_focused() -> bool {
     pid == unsafe { GetCurrentProcessId() }
 }
 
+/// As `nap`, running `between` every 5 ms or so while it sleeps (the worker takes menu key
+/// presses there: waiting for the next tick put 50 to 100 ms on every press).
+fn nap_with(d: Duration, mut between: impl FnMut()) -> bool {
+    let end = std::time::Instant::now() + d;
+    loop {
+        if STOP.load(Ordering::Relaxed) {
+            return false;
+        }
+        between();
+        let now = std::time::Instant::now();
+        if now >= end {
+            return !STOP.load(Ordering::Relaxed);
+        }
+        std::thread::sleep((end - now).min(Duration::from_millis(5)));
+    }
+}
+
 pub(crate) fn nap(d: Duration) -> bool {
     let end = std::time::Instant::now() + d;
     while std::time::Instant::now() < end {
@@ -412,7 +429,7 @@ fn run() {
     let mut prev: Option<Vec<u8>> = None;
     let (mut f5, mut f11, mut f12) = (false, false, false);
     let mut fp = false;
-    while nap(Duration::from_millis(50)) {
+    while nap_with(Duration::from_millis(50), || guard("menu keys", || menu::keys_between(&g))) {
         guard("worker tick", || {
             perf::time(&perf::WORKER, || {
                 perf::time(&perf::SECTIONS[0], || menu::tick(&g));
@@ -486,6 +503,24 @@ pub extern "C" fn ws_notice() -> *const u8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_key_pressed_during_the_nap_is_taken_within_a_few_ms() {
+        // a press lands 20 ms into the worker's 50 ms nap: before, it waited for the next tick
+        use std::time::Duration;
+        let t0 = std::time::Instant::now();
+        let mut taken = None;
+        assert!(super::nap_with(Duration::from_millis(50), || {
+            if taken.is_none() && t0.elapsed() >= Duration::from_millis(20) {
+                taken = Some(t0.elapsed());
+            }
+        }));
+        let waited = taken.expect("taken during the nap") - Duration::from_millis(20);
+        let total = t0.elapsed();
+        println!("press taken {} ms after it came (was up to 50 ms plus the tick); nap {} ms", waited.as_millis(), total.as_millis());
+        assert!(waited < Duration::from_millis(20), "{waited:?}");
+        assert!(total >= Duration::from_millis(50) && total < Duration::from_millis(90), "{total:?}");
+    }
+
     #[test]
     fn only_a_changed_core_file_is_a_hot_swap() {
         use std::time::{Duration, SystemTime};

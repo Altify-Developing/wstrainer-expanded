@@ -133,16 +133,36 @@ const AIR_CLASSES: [u8; 2] = [15, 16];
 
 /// 0 on foot, 1 in a vehicle, 2 in a helicopter or plane.
 fn input_context(g: &crate::locate::Game) -> i32 {
+    // The model of the car is asked for and read back on a later tick instead of waited for:
+    // the wait for a script frame was 30 to 60 ms four times a second while driving, the largest
+    // part of every worker tick (menu keys wait behind it). An answer at most a tick old.
+    use std::sync::atomic::Ordering::Relaxed;
+    static MODEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
     if !crate::toggles::in_vehicle() {
+        // the next car is not taken for the last one
+        MODEL.store(u64::MAX, Relaxed);
         return 0;
     }
-    let hash = crate::scriptthread::call_for(crate::scriptthread::POLL, || {
-        use crate::scriptthread::{PLAYER_PED_ID, native};
-        let p = native(PLAYER_PED_ID, &[])?;
-        let v = native(GET_VEHICLE_PED_IS_USING, &[p[0], p[1], 0]).filter(|r| r[0] != 0)?;
-        native(GET_ENTITY_MODEL, &[v[0], v[1]]).map(|m| m[0] & 0xffff_ffff)
-    })
-    .flatten();
+    // when the last question went out and has no answer yet (asked again after 2 s: a queue
+    // dropped with the script thread never answers)
+    static ASKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut asked = ASKED.lock().unwrap();
+    if asked.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(2))
+        && crate::scriptthread::post(|| {
+            use crate::scriptthread::{PLAYER_PED_ID, native};
+            let m = (|| {
+                let p = native(PLAYER_PED_ID, &[])?;
+                let v = native(GET_VEHICLE_PED_IS_USING, &[p[0], p[1], 0]).filter(|r| r[0] != 0)?;
+                native(GET_ENTITY_MODEL, &[v[0], v[1]]).map(|m| m[0] & 0xffff_ffff)
+            })();
+            MODEL.store(m.unwrap_or(u64::MAX), Relaxed);
+            *ASKED.lock().unwrap() = None;
+        })
+    {
+        *asked = Some(std::time::Instant::now());
+    }
+    drop(asked);
+    let hash = Some(MODEL.load(Relaxed)).filter(|&m| m != u64::MAX);
     let class = hash.and_then(|h| crate::spawn::model_by_hash(g, h)).and_then(|m| crate::spawn::vehicle_class(g, m));
     if class.is_some_and(|c| AIR_CLASSES.contains(&c)) { 2 } else { 1 }
 }

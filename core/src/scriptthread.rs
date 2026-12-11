@@ -319,6 +319,16 @@ pub fn run<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<
 /// next tick asks again, so a stalled script thread costs the menu at most this, not 5 s.
 pub const POLL: Duration = Duration::from_secs(1);
 
+/// Queues `f` for the next script frame and returns at once, without its answer: for reads whose
+/// answer can wait for a later tick. False when no script runs to take it (nothing queued).
+pub fn post(f: impl FnOnce() + Send + 'static) -> bool {
+    if !OPEN.load(Ordering::SeqCst) || silent(SEEN_MS.load(Ordering::Relaxed), clock_ms()) {
+        return false;
+    }
+    QUEUE.lock().unwrap().push(Box::new(f));
+    true
+}
+
 /// As `call`, but waits at most `wait`. A job not started by then is dropped instead of
 /// running later (its inputs, e.g. ped pointers, may be stale by then).
 pub fn call_for<R: Send + 'static>(wait: Duration, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
@@ -483,6 +493,50 @@ mod tests {
     #[test]
     fn handle_of_refuses_null() {
         assert_eq!(handle_of(0, 0), [0, 0]);
+    }
+
+    #[test]
+    fn post_queues_nothing_without_the_hook() {
+        assert!(!post(|| {}), "no hook in tests: nothing would take it");
+        assert!(QUEUE.lock().unwrap().is_empty());
+    }
+
+    /// cargo test --release -- --ignored --nocapture worker_wait_for_a_script_read (alone: it
+    /// opens the queue): what the worker waits for one script thread read with the game's script
+    /// frames 33 ms apart (30 fps), waited for as larp's context check did and posted as now.
+    #[test]
+    #[ignore]
+    fn worker_wait_for_a_script_read() {
+        OPEN.store(true, Ordering::SeqCst);
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let frames = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(33));
+                    SEEN_MS.store(clock_ms(), Ordering::Relaxed);
+                    let jobs = std::mem::take(&mut *QUEUE.lock().unwrap());
+                    jobs.into_iter().for_each(|j| j());
+                }
+            })
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        let n = 20;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            assert_eq!(call_for(POLL, || 7), Some(7));
+        }
+        let waited = t.elapsed().as_secs_f64() * 1e3 / f64::from(n);
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            assert!(post(|| {}));
+        }
+        let posted = t.elapsed().as_secs_f64() * 1e3 / f64::from(n);
+        stop.store(true, Ordering::SeqCst);
+        frames.join().unwrap();
+        OPEN.store(false, Ordering::SeqCst);
+        println!("worker time for one script read: {waited:.1} ms waited, {posted:.4} ms posted");
+        assert!(posted < 1.0 && waited > 5.0);
     }
 
     #[test]
