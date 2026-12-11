@@ -92,6 +92,32 @@ fn key_of(vk: u16, typing: bool) -> Option<Key> {
     }
 }
 
+/// Keys the menu saw go down and not yet up: a second key down for one of them is the keyboard's
+/// auto repeat, not a new press.
+static HELD_VK: [std::sync::atomic::AtomicBool; 256] = [const { std::sync::atomic::AtomicBool::new(false) }; 256];
+/// Whether the key event the hook is handling is an auto repeat (the hook runs on one thread).
+static REPEAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Notes a key going down or up; true for a down of a key already down (auto repeat).
+fn held(vk: u16, down: bool) -> bool {
+    let Some(h) = HELD_VK.get(usize::from(vk)) else { return false };
+    if down { h.swap(true, Ordering::Relaxed) } else { h.store(false, Ordering::Relaxed); false }
+}
+
+/// Whether a key down joins the queue. A held key repeats about 30 times a second while the
+/// worker takes keys about 10 times a second: queued repeats came out for seconds after the key
+/// was let go (a body size slider kept stepping 3 s after it hit its end). A repeat now only
+/// joins an empty queue, so holding a key steps as fast as the menu can and stops when let go;
+/// separate presses still queue, up to a few.
+fn admit(q: &std::collections::VecDeque<Key>, repeat: bool) -> bool {
+    if repeat { q.is_empty() } else { q.len() < 8 }
+}
+
+/// Whether the menu has a key press waiting (the worker cuts its nap short for it).
+pub(crate) fn key_waiting() -> bool {
+    OPEN.load(Ordering::Relaxed) && KEYS.try_lock().is_ok_and(|q| !q.is_empty())
+}
+
 unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match std::panic::catch_unwind(|| unsafe { keyboard_inner(code, wp, lp) }) {
         Ok(r) => r,
@@ -100,6 +126,13 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
 }
 
 unsafe fn keyboard_inner(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // every key's up and down, whoever takes it: a key let go while the chat or a plugin had it
+    // must not look held to the menu later
+    if code == HC_ACTION as i32 {
+        let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
+        let down = wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize;
+        REPEAT.store(held(k.vkCode as u16, down), Ordering::Relaxed);
+    }
     // plugins first (plugin.rs: Altify M.A.P, the Lua console): a plugin's key handler may
     // capture the key, and while its overlay is open it takes every key
     if code == HC_ACTION as i32 && crate::game_focused() {
@@ -124,8 +157,9 @@ unsafe fn keyboard_inner(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
         let (vk, down, typing) = (k.vkCode as u16, wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize, TYPING.load(Ordering::Relaxed));
         let alt = k.flags & LLKHF_ALTDOWN != 0;
+        let repeat = REPEAT.load(Ordering::Relaxed);
         if let Some(m) = key_of(vk, typing).filter(|_| !alt) {
-            if down && let Ok(mut q) = KEYS.try_lock() && q.len() < 32 {
+            if down && let Ok(mut q) = KEYS.try_lock() && admit(&q, repeat) {
                 q.push_back(m);
             }
             if down || matches!(m, Key::Move(_)) {
@@ -1610,8 +1644,6 @@ fn row_key(r: &Row) -> usize {
 pub fn tick(g: &Game) {
     crate::handling::remember(g);
     let now = [crate::pressed(KEY_OPEN.load(Ordering::Relaxed)), false, false, false, false, false];
-    let press = KEYS.lock().unwrap().pop_front();
-    let mut job: Option<Box<dyn FnOnce() -> String>> = None;
     crate::outfit::note_player(g);
     crate::perf::time(&crate::perf::SECTIONS[crate::perf::S_BODY], || crate::bodyscale::tick(g));
     crate::perf::time(&crate::perf::SECTIONS[crate::perf::S_HEIGHT], || crate::height::tick(g));
@@ -1633,6 +1665,30 @@ pub fn tick(g: &Game) {
             HELD.store(false, Ordering::Relaxed);
         }
     }
+    // every press waiting, not one a tick: a tick is 60 to 100 ms and longer while a section
+    // waits on the game, so taking one let presses wait behind each other for seconds
+    for _ in 0..MAX_PRESSES {
+        if !press_tick(g, now) {
+            wake(false);
+            return;
+        }
+        if !key_waiting() {
+            break;
+        }
+    }
+    if MONEY_DIRTY.swap(false, Ordering::Relaxed) {
+        crate::wallet::refresh(g);
+    }
+    wake(MENU.lock().unwrap().open);
+}
+
+/// Most presses one worker tick takes (each may run a job).
+const MAX_PRESSES: usize = 8;
+
+/// Takes one waiting press (and the open key's edge); false when the menu is closed.
+fn press_tick(g: &Game, now: [bool; 6]) -> bool {
+    let press = KEYS.lock().unwrap().pop_front();
+    let mut job: Option<Box<dyn FnOnce() -> String>> = None;
     {
         let mut m = MENU.lock().unwrap();
         let mut edge: Vec<bool> = (0..6).map(|k| now[k] && !m.keys[k]).collect();
@@ -1665,8 +1721,7 @@ pub fn tick(g: &Game) {
             }
         }
         if !m.open {
-            wake(false);
-            return;
+            return false;
         }
         if m.search.is_some() {
             job = search_key(g, &mut m, press);
@@ -1704,10 +1759,7 @@ pub fn tick(g: &Game) {
         log!("menu: {s}");
         MENU.lock().unwrap().status = s;
     }
-    if MONEY_DIRTY.swap(false, Ordering::Relaxed) {
-        crate::wallet::refresh(g);
-    }
-    wake(MENU.lock().unwrap().open);
+    true
 }
 
 fn start_search(m: &mut Menu) {
@@ -3341,6 +3393,63 @@ fn wait_for(t: &JoinHandle<()>, most: std::time::Duration, done: impl Fn() -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A key held 2 s with the keyboard repeating 30 times a second, taken by a worker ticking
+    /// every `tick` seconds: how long the menu keeps stepping after the key is let go.
+    fn after_release(drain_all: bool, coalesce: bool, tick: f64) -> f64 {
+        let mut q: std::collections::VecDeque<Key> = std::collections::VecDeque::new();
+        let (mut t, mut last_step) = (0.0f64, 0.0f64);
+        let mut next_key = 0.0;
+        let mut next_tick = 0.0;
+        while t < 30.0 {
+            if t >= next_key && t < 2.0 {
+                let repeat = next_key > 0.0;
+                if if coalesce { admit(&q, repeat) } else { q.len() < 32 } {
+                    q.push_back(Key::Move(4));
+                }
+                next_key += 1.0 / 30.0;
+            }
+            if t >= next_tick {
+                while q.pop_front().is_some() {
+                    last_step = t;
+                    if !drain_all {
+                        break;
+                    }
+                }
+                next_tick += tick;
+            }
+            t += 0.001;
+        }
+        last_step - 2.0
+    }
+
+    #[test]
+    fn a_held_key_stops_stepping_when_let_go() {
+        for tick in [0.1, 0.5] {
+            let old = after_release(false, false, tick);
+            let new = after_release(true, true, tick);
+            println!("worker tick {tick} s: steps after the key is let go {old:.2} s before, {new:.2} s now");
+            assert!(old > 30.0 * tick, "the old queue kept stepping {old} s");
+            assert!(new <= tick + 0.01, "now one tick at most: {new}");
+        }
+    }
+
+    #[test]
+    fn repeats_join_only_an_empty_queue() {
+        held(0x27, false);
+        assert!(!held(0x27, true), "first down is a press");
+        assert!(held(0x27, true), "second down without an up is a repeat");
+        assert!(!held(0x27, false));
+        assert!(!held(0x27, true), "down after up is a press again");
+        held(0x27, false);
+        let mut q = std::collections::VecDeque::new();
+        assert!(admit(&q, true));
+        q.push_back(Key::Move(4));
+        assert!(!admit(&q, true), "a repeat waits for the queue to empty");
+        assert!(admit(&q, false), "a separate press still queues");
+        q.extend([Key::Move(4); 7]);
+        assert!(!admit(&q, false), "at most 8 presses wait");
+    }
 
     #[test]
     fn unload_wait_ends_with_the_thread_or_the_condition() {
