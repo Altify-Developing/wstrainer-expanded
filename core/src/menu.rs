@@ -1639,8 +1639,6 @@ fn row_key(r: &Row) -> usize {
     }
 }
 
-// empty branches of an else-if chain are on purpose: their conditions do the work (take, pop)
-#[allow(clippy::if_same_then_else)]
 pub fn tick(g: &Game) {
     crate::handling::remember(g);
     let now = [crate::pressed(KEY_OPEN.load(Ordering::Relaxed)), false, false, false, false, false];
@@ -1705,6 +1703,8 @@ pub fn keys_between(g: &Game) {
 }
 
 /// Takes one waiting press (and the open key's edge); false when the menu is closed.
+// empty branches of an else-if chain are on purpose: their conditions do the work (take, pop)
+#[allow(clippy::if_same_then_else)]
 fn press_tick(g: &Game, now: [bool; 6]) -> bool {
     let press = KEYS.lock().unwrap().pop_front();
     let mut job: Option<Box<dyn FnOnce() -> String>> = None;
