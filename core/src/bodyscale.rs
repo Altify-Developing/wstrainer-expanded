@@ -1613,6 +1613,9 @@ fn before(ctx: u64, args: [u64; 3]) {
         }
     }
     c.age += 1;
+    let cd = chest_damp(who);
+    let chest = ChestNow { g: (f[0] - 1.0).max(0.0), shape: f[CSHAPE], cd, steps: f[LIFT] - 1.0, low: lower_extra(&f, cd) };
+    let hem_up = if fem { hem_lift(chest) } else { 0.0 };
     for (p, bones) in c.parts.iter().enumerate() {
         for bone in bones {
             let slot = pool + bone.slot;
@@ -1622,9 +1625,8 @@ fn before(ctx: u64, args: [u64; 3]) {
                 }
                 let mut a = axes(f[p], bone);
                 if p == 0 && fem && !bone.soft {
-                    let (from, pg, _, _) = chest_shape(f[CSHAPE]);
-                    a[1] *= 1.0 + PROJ_SCALE * pg * chest_damp(who) * (f[0] - 1.0 - from).max(0.0);
-                    a[2] *= med_flat((f[0] - 1.0).max(0.0));
+                    // projection, medial flattening and the hem hold trade (see hem_trade)
+                    a = main_axes(a, chest, bone.gain, bone.shape[0], true);
                 }
                 if p == 0 && fem && bone.lower {
                     // natural shape: fuller lower pole (teardrop); implant: less below, round
@@ -1632,6 +1634,12 @@ fn before(ctx: u64, args: [u64; 3]) {
                     // on large natural chests a fuller lower pole is what hangs below a top's hem
                     let lp = if lp > 0.0 { lp * chest_damp(who) } else { lp };
                     a = a.map(|x| x * (1.0 + lp * (f[0] - 1.0).max(0.0)).clamp(0.7, 1.4));
+                    // hem hold: past the 1.5x size the underside grows forward, not down
+                    if let Some((up, fwd)) = body_axes(bone) {
+                        let (v, w) = hem_low(chest.g, bone.share);
+                        a[up] *= v;
+                        a[fwd] *= w;
+                    }
                 }
                 let iso = ISO.load(Ordering::Relaxed);
                 a = a.map(|x| x * shape_mod(bone.hash, &f));
@@ -1650,7 +1658,12 @@ fn before(ctx: u64, args: [u64; 3]) {
             }
             if OFFSETS && (fem || p != 0) && (!bone.soft || bone.push != [0.0; 3]) && (f[p] != 1.0 || p == 0 && f[LIFT] != 1.0) {
                 let steps = if p == 0 && !bone.soft { f[LIFT] - 1.0 } else { 0.0 };
-                let (d, r) = if bone.soft { ([0.0; 3], QI) } else { mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, f[CSHAPE], chest_damp(who), heavy_motion(MODEL[who].load(Ordering::Relaxed)), &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() }))) };
+                let (mut d, r) = if bone.soft { ([0.0; 3], QI) } else { mat.map_or(([0.0; 3], QI), |m| natural(pool, bone, p, f[p], steps, f[CSHAPE], chest_damp(who), heavy_motion(MODEL[who].load(Ordering::Relaxed)), &m, springs.entry((who, bone.slot)).or_insert_with(|| Spring { p: [f32::NAN; 3], v: [0.0; 3], at: std::time::Instant::now() }))) };
+                if p == 0 && !bone.soft {
+                    // hem hold: carry the breast up from the fold (not pose dependent, so it
+                    // also applies when the entity matrix could not be read)
+                    d[0] += hem_up;
+                }
                 lift(pool, bone, p, f[p], steps, d, r, wrote, last.entry((who, bone.hash, 1)));
             }
         }
@@ -2382,6 +2395,142 @@ const DOWN_DAMP: f32 = 0.6;
 const UP_FLAT: f32 = 0.45;
 const UP_SIDE_M: f32 = 0.008;
 const UP_SIDE_MAX_M: f32 = 0.022;
+
+// ---- hem hold (cropped tops) ---------------------------------------------------------------
+// The main breast bone (495 / 502) scales about its own origin at the breast's centre, and the
+// lower breast bone (497 / 504) is its child 6.5 cm below and 4.4 cm in front. So the parent's
+// vertical scale carries the lower bone down, and the lower bone's own growth stretches the
+// underside further down on top of that: at the 5x slider the underside sat about 12 cm lower
+// than at rest (2.6 cm at 1.5x). A top's bottom band is skinned to the rib cage, which does not
+// scale, so the underside came out below and through the band. Above the size of the 1.5x
+// slider (where nothing changes, that look is the approved one) the growth now goes forward
+// rather than down, and the breast is carried up from the fold rather than from its centre:
+// - the main bone trades part of its vertical growth for forward growth (same volume),
+// - the lower bone keeps most of its vertical size from 1.5x and grows forward instead,
+// - the main bone moves up by most of the drop that is still left past the 1.5x drop.
+// The underside then stays within about 1 to 2 cm of where it is at 1.5x up to 10x. Like
+// chest_damp this cannot see the clothes, so it applies nude too.
+/// The slider size up to which the chest is not touched (its effective growth is HEM_FROM).
+const HEM_FROM_SLIDER: f32 = 1.5;
+/// Share of the main bone's vertical growth past HEM_FROM (as an exponent) moved to forward.
+const HEM_V_TRADE: f32 = 0.25;
+/// Share of the lower bone's vertical growth past HEM_FROM held back (the rest grows forward).
+const HEM_LOW_HOLD: f32 = 0.7;
+/// Share of the remaining underside drop past the 1.5x drop that the upward move takes back.
+const HEM_HOLD: f32 = 0.75;
+/// Lucia's rig (bones-all.txt): the lower breast bone's rest offset in the main breast bone's
+/// frame (x up, y forward), and the underside's distance below that bone (an estimate).
+const LOWER_AT: [f32; 2] = [-0.065_032, 0.043_781];
+const UNDER_R_M: f32 = 0.02;
+
+/// Effective chest growth of the 1.5x slider on a body with no natural share (Lucia).
+fn hem_from() -> f32 {
+    knee(HEM_FROM_SLIDER, BONES[0].cap) - 1.0
+}
+
+/// The main breast bone's vertical scale factor (its forward scale takes the inverse): 1 up to
+/// HEM_FROM, then ((1 + g) / (1 + HEM_FROM))^-(trade x gain x vertical exponent).
+fn hem_trade(g: f32, gain: f32, e0: f32) -> f32 {
+    let r = hem_from();
+    if g.is_nan() || g <= r {
+        return 1.0;
+    }
+    ((1.0 + g) / (1.0 + r)).powf(-HEM_V_TRADE * gain * e0)
+}
+
+/// The lower breast bone's (vertical, forward) scale factors for growth `g` and soft share
+/// `share`: the vertical size grows past HEM_FROM at 1 - HEM_LOW_HOLD of the rate, the forward
+/// size takes the square root of what the vertical lost.
+fn hem_low(g: f32, share: f32) -> (f32, f32) {
+    let r = hem_from();
+    if g.is_nan() || g <= r || share <= 0.0 {
+        return (1.0, 1.0);
+    }
+    let (b, br) = (1.0 + share * g, 1.0 + share * r);
+    let v = (br + (b - br) * (1.0 - HEM_LOW_HOLD)) / b;
+    (v, 1.0 / v.sqrt())
+}
+
+/// Which local axes of a bone point most along the body's up and forward (skeleton root space:
+/// z up, -y forward), from its rest rotations; None without a chain or when both are the same.
+fn body_axes(b: &Bone) -> Option<(usize, usize)> {
+    if b.chain.is_empty() {
+        return None;
+    }
+    let q = qmul(b.chain.iter().fold(QI, |acc, c| qmul(acc, c.1)), b.own.1);
+    let near = |d: [f32; 3]| {
+        let l = qrot(conj(q), d);
+        (0..3).max_by(|&x, &y| l[x].abs().total_cmp(&l[y].abs())).unwrap_or(0)
+    };
+    let (up, fwd) = (near([0.0, 0.0, 1.0]), near([0.0, -1.0, 0.0]));
+    (up != fwd).then_some((up, fwd))
+}
+
+/// Chest sliders that move the underside, as the hook sees them: effective growth, the shape
+/// slider value, chest_damp, lift steps and the lower bone's extra factor (lower pole shape and
+/// the underboob slider).
+#[derive(Clone, Copy)]
+struct ChestNow {
+    g: f32,
+    shape: f32,
+    cd: f32,
+    steps: f32,
+    low: f32,
+}
+
+/// The main breast bone's scale per local axis (x up, y forward, z sideways) from its plain size
+/// scale `a`: forward projection past the shape's start, medial flattening, and (with `hem`) the
+/// hem hold trade. Without `hem` this is the approved profile as it was.
+fn main_axes(mut a: [f32; 3], c: ChestNow, gain: f32, e0: f32, hem: bool) -> [f32; 3] {
+    let (from, pg, _, _) = chest_shape(c.shape);
+    a[1] *= 1.0 + PROJ_SCALE * pg * c.cd * (c.g - from).max(0.0);
+    a[2] *= med_flat(c.g);
+    if hem {
+        let t = hem_trade(c.g, gain, e0);
+        a[0] *= t;
+        a[1] /= t;
+    }
+    a
+}
+
+/// Height of the breast's underside in the parent frame of the main breast bone (metres, up is
+/// positive, rest is LOWER_AT[0] - UNDER_R_M) for a standing body: the main bone's scale, sag
+/// pitch, lift and shifts carry the lower bone, whose own scale stretches the underside below
+/// it. `hem` applies the trades but not the upward move (see hem_lift).
+fn underside(c: ChestNow, hem: bool) -> f32 {
+    let p = &BONES[0];
+    let (from, pg, sg, _) = chest_shape(c.shape);
+    let g = c.g.max(0.0);
+    let m = (1.0 + g).powf(p.gain);
+    let a = main_axes([m.powf(p.shape[0]), m.powf(p.shape[1]), m.powf(p.shape[2])], c, p.gain, p.shape[0], hem);
+    let b = (1.0 + UNDER_SHARE * g) * c.low * if hem { hem_low(g, UNDER_SHARE).0 } else { 1.0 };
+    let x = a[0] * (LOWER_AT[0] - b * UNDER_R_M);
+    let y = a[1] * LOWER_AT[1];
+    let lk = (1.0 - 0.12 * c.steps).clamp(0.2, 1.2);
+    let sag_deg = (SAG_DEG * sg * g * lk).min(SAG_MAX_DEG * sg.max(1.0));
+    let th = (sag_deg - LIFT_DEG * c.steps).to_radians();
+    let sag = (SAG_M * sg * g * lk).min(SAG_MAX_M * sg.max(1.0));
+    let k = (g - from).max(0.0) * (pg - 1.0).max(0.0);
+    x * th.cos() - y * th.sin() + GROW_UP_M * g + LIFT_UP_M * c.steps - sag + 2.0 * PROJ_UP_M * k
+}
+
+/// Upward move of the main breast bone (metres along its parent's x): HEM_HOLD of how far the
+/// underside, with the trades, would sit below where it sits at HEM_FROM with the same sliders.
+fn hem_lift(c: ChestNow) -> f32 {
+    let r = hem_from();
+    if c.g.is_nan() || c.g <= r {
+        return 0.0;
+    }
+    let at = underside(ChestNow { g: r, ..c }, true);
+    HEM_HOLD * (at - underside(c, true)).max(0.0)
+}
+
+/// The lower breast bone's extra factor as applied in the hook (lower pole shape, underboob).
+fn lower_extra(f: &[f32; N], cd: f32) -> f32 {
+    let lp = chest_shape(f[CSHAPE]).3;
+    let lp = if lp > 0.0 { lp * cd } else { lp };
+    (1.0 + lp * (f[0] - 1.0).max(0.0)).clamp(0.7, 1.4) * shape_mod(LOWER_BREAST[0], f)
+}
 
 /// The natural (game-posed) scale of a bone before this file's write, as a volume mean: the
 /// recorded original while the lane still holds what was written, else the lane itself.
@@ -3462,6 +3611,114 @@ let _one = SLOT_TESTS.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(top_damp(1.17, 5.0), 1.0);
         // slim chest: never damped
         assert_eq!(top_damp(1.0, 1.5), 1.0);
+    }
+
+    /// The chest as the hook sees it for a body with no natural share at `slider` (Lucia), with
+    /// the default shape, no lift and no underboob change.
+    fn lucia(slider: f32) -> ChestNow {
+        let mut f = [1.0; N];
+        f[0] = knee(slider, BONES[0].cap);
+        f[CSHAPE] = value(CSHAPE, usize::from(CSHAPE_DEF));
+        f[LIFT] = value(LIFT, usize::from(LIFT_ZERO));
+        ChestNow { g: f[0] - 1.0, shape: f[CSHAPE], cd: 1.0, steps: f[LIFT] - 1.0, low: lower_extra(&f, 1.0) }
+    }
+
+    /// Underside height with everything applied, as in the game.
+    fn fixed(c: ChestNow) -> f32 {
+        underside(c, true) + hem_lift(c)
+    }
+
+    #[test]
+    fn hem_hold_leaves_the_approved_sizes_alone() {
+        let r = hem_from();
+        assert!((r - 0.4315).abs() < 1e-3, "{r}");
+        for s in [0.5, 1.0, 1.25, 1.5] {
+            let c = lucia(s);
+            assert!(c.g <= r + 1e-6);
+            assert_eq!(hem_trade(c.g, BONES[0].gain, BREAST[0]), 1.0);
+            assert_eq!(hem_low(c.g, UNDER_SHARE), (1.0, 1.0));
+            assert_eq!(hem_lift(c), 0.0);
+            assert_eq!(underside(c, true), underside(c, false));
+        }
+        // approved 1.5x silhouette: main bone scale per axis and the underside, as before
+        let c = lucia(1.5);
+        let m = (1.0 + c.g).powf(BONES[0].gain);
+        let plain = [m.powf(BREAST[0]), m.powf(BREAST[1]), m.powf(BREAST[2])];
+        let a = main_axes(plain, c, BONES[0].gain, BREAST[0], true);
+        let want = [1.2353, 1.2353, 1.2216 / (1.0 + MED_FLAT * (c.g - MED_FROM))];
+        for i in 0..3 {
+            assert!((a[i] - want[i]).abs() < 2e-3, "axis {i}: {} vs {}", a[i], want[i]);
+        }
+        assert_eq!(a, main_axes(plain, c, BONES[0].gain, BREAST[0], false));
+        let rest = LOWER_AT[0] - UNDER_R_M;
+        let drop = rest - fixed(c);
+        assert!((drop - 0.026).abs() < 0.002, "1.5x underside drop {drop}");
+    }
+
+    #[test]
+    fn hem_hold_keeps_the_underside_above_the_hem_line() {
+        // hem line: the 1.5x underside (approved, no clipping) with 1.5 cm of room; up to 5x the
+        // underside stays above it, and above 2.5 cm of room up to 10x
+        let line = fixed(lucia(1.5));
+        let mut last = f32::INFINITY;
+        for s in [1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 7.5, 10.0] {
+            let c = lucia(s);
+            let now = fixed(c);
+            let room = if s <= 5.0 { 0.015 } else { 0.025 };
+            assert!(now >= line - room, "{s}x: underside {now} vs hem line {line}");
+            // it still moves down a little with size (no jump, no lift above the 1.5x place)
+            assert!(now <= line + 1e-4 && now <= last + 1e-4, "{s}x: {now} (last {last})");
+            last = now;
+            // without the hold the underside crossed the line from 2x up (the reported clip)
+            if s >= 2.0 {
+                assert!(underside(c, false) < line - 0.015, "{s}x old underside {}", underside(c, false));
+            }
+        }
+        // the move up is bounded: at most 5 cm at 5x, 7 cm at 10x
+        assert!(hem_lift(lucia(5.0)) < 0.05 && hem_lift(lucia(10.0)) < 0.07);
+        // the shape sliders keep working with it: lifting the chest leaves less to take back
+        let mut lifted = lucia(5.0);
+        lifted.steps = 5.0;
+        assert!(hem_lift(lifted) < hem_lift(lucia(5.0)));
+        let mut implant = lucia(5.0);
+        implant.shape = 1.0 + 10.0 - f32::from(CSHAPE_DEF);
+        assert!(fixed(implant) >= line - 0.015);
+    }
+
+    #[test]
+    fn hem_hold_trades_down_for_forward() {
+        let c = lucia(5.0);
+        let m = (1.0 + c.g).powf(BONES[0].gain);
+        let plain = [m.powf(BREAST[0]), m.powf(BREAST[1]), m.powf(BREAST[2])];
+        let old = main_axes(plain, c, BONES[0].gain, BREAST[0], false);
+        let new = main_axes(plain, c, BONES[0].gain, BREAST[0], true);
+        assert!(new[0] < old[0] && new[1] > old[1] && new[2] == old[2]);
+        // same volume
+        assert!((new[0] * new[1] - old[0] * old[1]).abs() < 1e-4);
+        // the lower bone holds most of its height and grows forward instead
+        let (v, w) = hem_low(c.g, UNDER_SHARE);
+        assert!(v < 1.0 && w > 1.0 && (w - 1.0 / v.sqrt()).abs() < 1e-6);
+        // and every factor is finite and moves smoothly from 1 at the 1.5x size
+        let r = hem_from();
+        assert!((hem_trade(r + 1e-3, BONES[0].gain, BREAST[0]) - 1.0).abs() < 1e-3);
+        assert!((hem_low(r + 1e-3, UNDER_SHARE).0 - 1.0).abs() < 1e-3);
+        assert!(hem_lift(ChestNow { g: r + 1e-3, ..c }) < 1e-3);
+        for g in [0.0, 0.5, 1.0, 2.0, 9.0] {
+            assert!(hem_lift(ChestNow { g, ..c }).is_finite() && hem_trade(g, 0.62, 0.95).is_finite());
+        }
+    }
+
+    #[test]
+    fn body_axes_follow_the_rest_rotation() {
+        let mut b = Bone { soft: true, hash: LOWER_BREAST[0], lower: true, counter: false, chain: vec![(None, QI)], own: (None, QI), rest: [0.1, -0.1, 1.2], zout: 1.0, spring: false, gain: 1.0, share: UNDER_SHARE, push: [0.0; 3], rot: None, pos: None, shape: EVEN, slot: 0, def: [1.0; 3] };
+        // unrotated: root z is up, -y forward
+        assert_eq!(body_axes(&b), Some((2, 1)));
+        // turned 90 degrees about y: local x now points along root z (up)
+        let h = std::f32::consts::FRAC_PI_4;
+        b.own = (None, [0.0, -h.sin(), 0.0, h.cos()]);
+        assert_eq!(body_axes(&b), Some((0, 1)));
+        b.chain.clear();
+        assert_eq!(body_axes(&b), None);
     }
 
     #[test]
